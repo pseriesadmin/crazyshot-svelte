@@ -2,6 +2,8 @@ import type { Actions, PageServerLoad } from './$types'
 import { resolveGrade } from '$lib/utils/membership'
 import { canManagePost, canDeletePost } from '$lib/utils/crazylogPostPermissions'
 import { sanitizeCrazylogBlocks } from '$lib/server/sanitizeCrazylogHtml'
+import { canPublishRichCrazylogHtml } from '$lib/utils/crazylogRichHtml'
+import { loadAuthorCmsRole } from '$lib/server/crazylogAuthorRole'
 import { countPostView, loadTopViewedPosts } from '$lib/server/crazylogViews'
 
 type PostRow = {
@@ -110,7 +112,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	}
 
 	// 작성자 이름 + 댓글 목록 병렬 조회
-	const [profileResult, commentsResult] = await Promise.all([
+	const [profileResult, commentsResult, authorCmsRole] = await Promise.all([
 		locals.supabase
 			.from('user_profiles')
 			.select('id, full_name, cms_role')
@@ -122,6 +124,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			.eq('post_id', params.slug)
 			.eq('is_public', true)
 			.order('created_at', { ascending: true }),
+		// 작성자의 cms_role — 방문자 세션으로는 RLS 때문에 읽을 수 없어 서버 전용 조회(컬럼 1개). 정화 강도 판정에만 쓰고 내보내지 않는다.
+		loadAuthorCmsRole(postData.user_id),
 	])
 
 	const profileData = profileResult.data as ProfileRow | null
@@ -153,7 +157,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		title:         postData.title,
 		logType:       postData.log_type ?? '',
 		// 본문 HTML은 {@html}로 출력되므로 허용 목록 기준으로 정화해서 내려보낸다(저장형 XSS 방지, 저장값은 그대로)
-		contentBlocks: sanitizeCrazylogBlocks(postData.content_blocks) as unknown[],
+		// 작성자가 CMS 관리자(manager 이상)인 글만 이미지·배치·글자 스타일이 있는 확장 정화를 적용한다 — 작성자의 현재 역할 기준(강등되면 즉시 엄격 정화)
+		contentBlocks: sanitizeCrazylogBlocks(postData.content_blocks, { rich: canPublishRichCrazylogHtml(authorCmsRole) }) as unknown[],
 		keywords:      (postData.keywords ?? []) as string[],
 		createdAt:     postData.created_at,
 		author:        authorName,

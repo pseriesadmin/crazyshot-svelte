@@ -149,11 +149,82 @@ describe('배선 — 다른 방문자에게 보이는 상세 로더만 정화를
   it('상세 로더', () => {
     const s = read('src/routes/crazylog/view/[slug]/+page.server.ts')
     expect(s).toContain("from '$lib/server/sanitizeCrazylogHtml'")
-    expect(s).toContain('contentBlocks: sanitizeCrazylogBlocks(postData.content_blocks)')
+    // 2026-12-01: 작성자가 CMS 관리자(manager 이상)인 글만 확장 정화(rich) — 그 외는 이전과 같은 엄격 정화
+    expect(s).toContain('contentBlocks: sanitizeCrazylogBlocks(postData.content_blocks, { rich: canPublishRichCrazylogHtml(authorCmsRole) })')
   })
   it('작성·수정 로더는 원본을 내려보낸다(2026-10-06) — 정화본을 내려보내면 수정 후 저장 시 원본이 영구 손실된다. 안전성은 에디터가 보장(스키마 변환 + 샌드박스 iframe 미리보기)', () => {
     const s = read('src/routes/crazylog/[slug]/+page.server.ts')
     expect(s).not.toContain('sanitizeCrazylogBlocks(')
     expect(s).toMatch(/existingPost\s*=\s*\{\s*\.\.\.postData\s*\}/)
+  })
+})
+
+describe('관리자 작성 글 확장 정화(rich) — 이미지·배치·글자 스타일은 보이고 위험 요소는 계속 막는다', () => {
+  const rich = (html: string) => sanitizeCrazylogHtml(html, { rich: true })
+
+  it('https 사진은 남기고(지연 로딩·추천인 정보 미전송), 이벤트 속성·srcset·class 는 지운다', () => {
+    const out = rich('<img src="https://x.test/a.png" alt="A" class="evil" onerror="alert(1)" srcset="https://x/b.png 2x" width="300">')
+    expect(out).toContain('src="https://x.test/a.png"')
+    expect(out).toContain('alt="A"')
+    expect(out).toContain('loading="lazy"')
+    expect(out).toContain('referrerpolicy="no-referrer"')
+    expect(out).not.toMatch(/onerror|srcset|class=/)
+  })
+  it('data:·http:·javascript: 주소의 사진은 주소째 지워진다', () => {
+    for (const src of ['data:image/png;base64,AAAA', 'http://x.test/a.png', 'javascript:alert(1)', '//x.test/a.png']) {
+      expect(rich(`<img src="${src}">`)).not.toContain('src=')
+    }
+  })
+  it('그리드·flex·여백·테두리·배경색·글자 스타일은 허용한다', () => {
+    const out = rich('<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;max-width:860px;margin:0 auto;padding:36px 36px 14px;border:1px solid #ddd;background-color:#b0b8c6;color:#fff;font-size:35px;font-weight:900;text-align:center">x</div>')
+    for (const k of ['display:grid', 'grid-template-columns:repeat(auto-fit,minmax(260px,1fr))', 'gap:8px', 'max-width:860px', 'margin:0 auto', 'padding:36px 36px 14px', 'border:1px solid #ddd', 'background-color:#b0b8c6', 'font-size:35px', 'text-align:center']) {
+      expect(out).toContain(k)
+    }
+  })
+  it('위치·z-index·transform·url()·expression() 값은 여전히 지운다', () => {
+    const out = rich('<div style="position:fixed;z-index:9999;transform:scale(9);background:url(https://e.test/x.png);width:expression(alert(1));color:#fff">x</div>')
+    expect(out).not.toMatch(/position|z-index|transform|url\(|expression/)
+    expect(out).toContain('color:#fff')
+  })
+  it('음수 margin·거의 투명한 opacity 는 지운다(투명 덮개로 클릭을 가로채는 오버레이 방지)', () => {
+    const out = rich('<div style="margin:-3000px 0 0 -3000px;opacity:0.01;padding:30px;width:300px">x</div><div style="margin-top:-5000px;opacity:0;color:#fff">y</div><div style="margin:0 auto;opacity:0.8">z</div>')
+    expect(out).not.toMatch(/-3000|-5000|opacity:0\.01|opacity:0;/)
+    expect(out).toContain('padding:30px')
+    expect(out).toContain('margin:0 auto')
+    expect(out).toContain('opacity:0.8')
+  })
+  it('사진은 https 주소일 때만 남는다 — 상대경로·스킴 없는 값·주소 없음은 사진째 지운다', () => {
+    for (const src of ['/api/cms/logout', 'https:evil.test/x.png', '../x.png', 'x.png']) expect(rich(`<p>가<img src="${src}">나</p>`)).not.toContain('<img')
+    expect(rich('<img alt="x">')).not.toContain('<img')
+    expect(rich('<img src="https://x.test/a.png">')).toContain('<img')
+  })
+  it('사진 width·height 속성은 숫자만 남긴다', () => {
+    const out = rich('<img src="https://x.test/a.png" width="300" height="javascript:1">')
+    expect(out).toContain('width="300"')
+    expect(out).not.toContain('height=')
+  })
+  it('grid-template-columns 에 url·var·image-set 식별자가 들어간 값은 지운다', () => {
+    const out = rich('<div style="grid-template-columns:url(a);display:grid">x</div><div style="grid-template-columns:repeat(2,var(--x))">y</div><div style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">z</div>')
+    expect(out).not.toMatch(/url|var\(|image-set/)
+    expect(out).toContain('grid-template-columns:repeat(auto-fit,minmax(260px,1fr))')
+  })
+  it('스크립트·iframe·svg·form·style·link 태그와 javascript: 링크는 지운다', () => {
+    const out = rich('<script>alert(1)</script><iframe src="https://e"></iframe><svg onload="x()"></svg><form action="https://e"><input></form><style>a{}</style><link rel="stylesheet" href="https://e"><a href="javascript:alert(1)">링크</a>')
+    expect(out).not.toMatch(/script|iframe|svg|form|input|style|link|javascript/)
+    expect(out).toContain('링크')
+  })
+  it('옵션을 주지 않으면(일반 사용자 글) 이전과 같이 사진·그리드 스타일까지 지운다', () => {
+    const out = sanitizeCrazylogHtml('<div style="display:grid;color:#fff"><img src="https://x.test/a.png">글</div>')
+    expect(out).not.toMatch(/<img|display:grid/)
+    expect(out).toContain('color:#fff')
+  })
+  it('블록 정화에 rich 를 주면 text·html 블록 모두 확장 정화, 주지 않으면 엄격 정화', () => {
+    const blocks = [{ type: 'text', html: '<div style="display:grid"><img src="https://x.test/a.png"></div>' }, { type: 'html', content: '<img src="https://x.test/b.png">' }]
+    const r = sanitizeCrazylogBlocks(blocks, { rich: true }) as { html?: string; content?: string }[]
+    expect(r[0].html).toContain('<img')
+    expect(r[1].content).toContain('<img')
+    const strict = sanitizeCrazylogBlocks(blocks) as { html?: string; content?: string }[]
+    expect(strict[0].html).not.toContain('<img')
+    expect(strict[1].content).not.toContain('<img')
   })
 })

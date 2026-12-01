@@ -1,6 +1,7 @@
 import { redirect, error } from '@sveltejs/kit'
 import type { PageServerLoad } from './$types'
 import { resolveGrade } from '$lib/utils/membership'
+import { canPublishRichCrazylogHtml } from '$lib/utils/crazylogRichHtml'
 
 function calcLevel(creditScore: number | null): string {
 	const score = creditScore ?? 0
@@ -95,5 +96,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		},
 		existingPost,
 		isAdmin,
+		// CMS 관리자(manager 이상)만 코드 붙여넣기의 원본 HTML 을 그대로 싣는다 — 화면 편의일 뿐이고, 실제 집행은 상세 화면 서버 로더가 작성자 역할로 정화 강도를 정한다
+		canRichHtml: canPublishRichCrazylogHtml(profile?.cms_role),
 	}
 }

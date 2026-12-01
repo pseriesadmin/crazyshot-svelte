@@ -368,7 +368,7 @@
 		<!-- Content editor (워드프로세서형 단일 문서 에디터) -->
 		<div class="m-editor-box">
 			{#if isMobile === true}
-				<RichContentEditor bind:this={editorRef} bind:blocks bind:keywords {uploadPrefix} variant="user" placeholder="내용을 입력하세요" onchange={markTouched} />
+				<RichContentEditor bind:this={editorRef} bind:blocks bind:keywords {uploadPrefix} variant="user" allowRawHtml={data.canRichHtml} placeholder="내용을 입력하세요" onchange={markTouched} />
 			{/if}
 		</div>
 
@@ -545,7 +545,7 @@
 				<!-- Content editor (워드프로세서형 단일 문서 에디터) -->
 				<div class="d-editor-box">
 					{#if isMobile === false}
-						<RichContentEditor bind:this={editorRef} bind:blocks bind:keywords {uploadPrefix} variant="user" placeholder="내용을 입력하세요" onchange={markTouched} />
+						<RichContentEditor bind:this={editorRef} bind:blocks bind:keywords {uploadPrefix} variant="user" allowRawHtml={data.canRichHtml} placeholder="내용을 입력하세요" onchange={markTouched} />
 					{/if}
 				</div>
 

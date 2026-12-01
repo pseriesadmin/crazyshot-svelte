@@ -690,6 +690,37 @@ describe('RichContentEditor — mount', () => {
       expect(out.some((b) => b.type === 'html')).toBe(false)
       expect(JSON.stringify(out)).not.toContain('rc:text')
     })
+    it('원본 HTML 블록은 글자·글자 서식·사진으로 변환돼 들어가고 배치는 빠진다(저장 구성에 html 블록이 없다)', async () => {
+      mountEditor([{ type: 'text', html: '<p></p>' }], { variant: 'user' })
+      await ready()
+      const code = '<!--rc:html-->\n<link rel="stylesheet" href="https://f"><div style="display:grid"><h1>제목</h1><p style="text-align:center"><span style="color:#f00"><strong>빨강</strong></span> 본문</p><img src="https://x/a.png" alt="A"></div>\n'
+      const ev = pasteText(code)
+      expect(ev.defaultPrevented).toBe(true)
+      await wait(500)
+      const out = api.flush().blocks
+      expect(out.some((b) => b.type === 'html')).toBe(false)
+      const text = out.filter((b) => b.type === 'text').map((b) => (b as { html: string }).html).join('')
+      expect(text).toContain('제목')
+      expect(text).toContain('color: rgb(255, 0, 0)') // 글자색 서식 유지(저장 형식은 rgb)
+      expect(text).toContain('빨강')
+      expect(out.some((b) => b.type === 'image' && b.images[0]?.url === 'https://x/a.png')).toBe(true)
+      expect(JSON.stringify(out)).not.toContain('display:grid')
+    })
+    it('관리자(allowRawHtml): 원본 HTML 블록이 변환 없이 원본 그대로(배치·스타일·사진 주소 포함) 저장 구성의 text 블록으로 들어간다', async () => {
+      mountEditor([{ type: 'text', html: '<p></p>' }], { variant: 'user', allowRawHtml: true })
+      await ready()
+      const code = '<!--rc:html-->\n<link rel="stylesheet" href="https://f"><div style="display:grid;gap:8px"><h1 style="font-size:35px">제목</h1><img src="https://x/a.png" alt="A"><script>alert(1)</script></div>\n'
+      const ev = pasteText(code)
+      expect(ev.defaultPrevented).toBe(true)
+      await wait(500)
+      const out = api.flush().blocks
+      const raw = out.filter((b) => b.type === 'text').map((b) => (b as { html: string }).html).join('')
+      expect(raw).toContain('display:grid')
+      expect(raw).toContain('font-size:35px')
+      expect(raw).toContain('https://x/a.png')
+      expect(raw).not.toMatch(/script|<link/)
+      expect(out.some((b) => b.type === 'html')).toBe(false)
+    })
     it('일반 글자·HTML 붙여넣기는 건드리지 않는다', async () => {
       mountEditor([{ type: 'text', html: '<p></p>' }], { variant: 'user' })
       await ready()
