@@ -15,6 +15,15 @@ import {
   restoreUnchangedBlocks,
   looksLikeRcSource,
   filterPastedBlocksForUser,
+  isPastedTextConvertible,
+  convertHtmlBlockForUser,
+  applyUploadedImages,
+  convertPastedBlocksForUser,
+  convertPastedBlocksForAdmin,
+  prepareRawHtmlForAdmin,
+  replaceRawHtmlImageTokens,
+  applyUploadedImagesToRawNodes,
+  PASTE_DATA_IMAGE_MAX,
   normalizeSourceNewlines,
   blocksTextEqual,
 } from '$lib/utils/contentBlocksTiptap'
@@ -378,5 +387,112 @@ describe('코드 붙여넣기 — 일반 사용자 편집기', () => {
     expect(r.blocks.map((b) => b.type)).toEqual(['text', 'image', 'youtube', 'divider'])
     expect((r.blocks[1] as { images: unknown[] }).images).toHaveLength(1)
     expect(r.skipped).toBe(5) // 원본 HTML 1 + 표현 불가 문단 1 + 위험 주소 사진 1 + data 사진 묶음 1 + 잘못된 유튜브 1
+  })
+  it('문단 끝 공백이 있는 실제 상품설명 글자 블록은 불러오기 판정은 엄격해도 붙여넣기에서는 넣을 수 있다', () => {
+    const real = '<p style="text-align: center;"><span style="font-size: 20px;"><strong>두께 7.4mm, 무게 29g의 초슬림 디자인으로 </strong></span></p><p style="text-align: center;"><span style="font-size: 20px;"><strong>언제 어디서나 선명하게!</strong></span></p><p style="text-align: center;"><br></p><p style="text-align: center;">7.4mm 초슬림·29g 초경량 바디에 </p>'
+    expect(classifyBlockFidelity(real).convertible).toBe(false) // 저장본 불러오기: 엄격(원본 보존 블록으로 둔다) — 이 동작은 바꾸지 않는다
+    expect(isPastedTextConvertible(real)).toBe(true)
+    const r = filterPastedBlocksForUser([{ type: 'text', html: real }, { type: 'html', content: '<div style="display:grid">x</div>' }])
+    expect(r.blocks.map((b) => b.type)).toEqual(['text'])
+    expect(r.skipped).toBe(1)
+  })
+  it('붙여넣기에서도 글자가 실제로 바뀌거나 표현 불가 요소가 있으면 건너뛴다', () => {
+    expect(isPastedTextConvertible('<p>가</p><script>alert(1)</script>')).toBe(false)
+    expect(isPastedTextConvertible('<p>가<img src="https://x/a.png"></p>')).toBe(false)
+  })
+  describe('원본 HTML 블록 → 글자·서식·사진 변환', () => {
+    const summary = (c: { content: { type?: string; attrs?: Record<string, unknown>; content?: { text?: string }[] }[] }) =>
+      c.content.map((n) => (n.type === 'imageGroup' ? `img×${(n.attrs?.images as unknown[]).length}` : `${n.type}:${(n.content ?? []).map((t) => t.text ?? '').join('')}`))
+
+    it('글자 서식은 편집기 서식으로 옮기고 사진은 문서 순서대로 사진 묶음이 되며 스크립트·링크 태그·배치는 빠진다', () => {
+      const c = convertHtmlBlockForUser(
+        '<link href="x" rel="stylesheet"><div style="display:grid"><h1>제목</h1><p style="text-align:center"><span style="color:#f00;font-size:20px"><strong>빨강</strong></span> 글</p><div><img src="https://x/a.png" alt="A"><img src="https://x/b.png"></div><p>사이</p><img src="data:image/png;base64,AAAA" alt="D"><script>alert(1)</script></div>',
+      )
+      expect(summary(c)).toEqual(['heading:제목', 'paragraph:빨강 글', 'img×2', 'paragraph:사이', 'img×1'])
+      expect(JSON.stringify(c.content)).toContain('"color":"#f00"') // 글자색 유지
+      expect(JSON.stringify(c.content)).toContain('"textAlign":"center"') // 정렬 유지
+      expect(JSON.stringify(c.content)).not.toContain('alert')
+      expect(c.dataImages).toEqual([{ token: 'rc-pending:2', mime: 'image/png', base64: 'AAAA', alt: 'D' }])
+      expect(c.skipped).toBe(0)
+    })
+    it('문단 중간의 사진은 앞 글·사진·뒤 글로 나뉘고, 위험 주소·허용 밖 형식 사진과 iframe·SVG 는 건너뛴다', () => {
+      const c = convertHtmlBlockForUser('<p>앞 <img src="https://x/c.png"> 뒤</p><img src="javascript:alert(1)"><img src="data:image/gif;base64,AAAA"><iframe src="https://e"></iframe><svg></svg>')
+      expect(summary(c)).toEqual(['paragraph:앞 ', 'img×1', 'paragraph: 뒤'])
+      expect(c.skipped).toBe(4)
+    })
+    it('목록·표 안의 사진은 넣지 않고 글자만 남긴다', () => {
+      const c = convertHtmlBlockForUser('<ul><li><img src="https://x/z.png">목록 글</li></ul>')
+      expect(c.content.map((n) => n.type)).toEqual(['bulletList'])
+      expect(JSON.stringify(c.content)).toContain('목록 글')
+      expect(c.skipped).toBe(1)
+    })
+    it('업로드된 주소로 임시 주소를 바꾸고, 올리지 못한 사진은 빼며 빈 묶음은 지운다', () => {
+      const c = convertHtmlBlockForUser('<img src="data:image/png;base64,AAAA"><p>글</p><img src="data:image/webp;base64,BBBB"><img src="https://x/k.png">')
+      const r = applyUploadedImages(c.content, { 'rc-pending:0': 'https://store/a.webp', 'rc-pending:1': null })
+      expect(summary({ content: r.content })).toEqual(['img×1', 'paragraph:글', 'img×1'])
+      expect(JSON.stringify(r.content)).toContain('https://store/a.webp')
+      expect(r.dropped).toBe(1)
+    })
+    it('블록 순서가 유지되고 원본 HTML 블록은 변환 개수로 알린다', () => {
+      const r = convertPastedBlocksForUser([
+        { type: 'text', html: '<p>첫</p>' },
+        { type: 'html', content: '<div><p>가운데</p><img src="https://x/m.png"></div>' },
+        { type: 'divider' },
+      ])
+      expect(summary({ content: r.content })).toEqual(['paragraph:첫', 'paragraph:가운데', 'img×1', 'horizontalRule:'])
+      expect(r.htmlConverted).toBe(1)
+    })
+  })
+  describe('붙여넣기 변환 보강(상한·고아 업로드·위조 토큰)', () => {
+    it('목록 안 data: 사진은 본문에서 빠지므로 올릴 사진 목록에서도 빠지고, 위조 토큰 글자는 본문에 남지 않는다', () => {
+      const c = convertHtmlBlockForUser('<ul><li><img src="data:image/png;base64,AAAA">글</li></ul><p>⟦RCIMG:7⟧</p><p>끝</p>')
+      expect(c.dataImages).toEqual([])
+      expect(JSON.stringify(c.content)).not.toContain('RCIMG')
+    })
+    it(`한 번에 올릴 data: 사진은 ${PASTE_DATA_IMAGE_MAX}장까지이고 초과분은 건너뛴다`, () => {
+      const imgs = Array.from({ length: PASTE_DATA_IMAGE_MAX + 3 }, () => '<img src="data:image/png;base64,AAAA">').join('')
+      const c = convertHtmlBlockForUser(`<div>${imgs}</div>`)
+      expect(c.dataImages).toHaveLength(PASTE_DATA_IMAGE_MAX)
+      expect(c.skipped).toBe(3)
+    })
+  })
+
+  describe('관리자용 원본 HTML 그대로 싣기', () => {
+    const grid = '<link rel="stylesheet" href="https://f"><div style="display:grid;gap:8px"><h1 style="font-size:35px">제목</h1><img src="https://x/a.png"><img src="data:image/png;base64,AAAA" alt="D"><script>alert(1)</script></div>'
+    it('원본 HTML 블록과 변환 불가 글자 블록은 원본 보존 노드(text 로 저장)로, 배치·스타일은 그대로이며 스크립트·link 는 걷는다', () => {
+      const r = convertPastedBlocksForAdmin([{ type: 'text', html: '<p>일반</p>' }, { type: 'html', content: grid }, { type: 'text', html: '<p>가<img src="https://x/q.png"></p>' }])
+      expect(r.content.map((n) => n.type)).toEqual(['paragraph', 'legacyHtml', 'legacyHtml'])
+      const raw = String((r.content[1].attrs as { html: string }).html)
+      expect(raw).toContain('display:grid')
+      expect(raw).toContain('font-size:35px')
+      expect(raw).toContain('https://x/a.png')
+      expect(raw).not.toMatch(/script|<link/)
+      expect((r.content[1].attrs as { kind: string }).kind).toBe('text')
+      expect(r.rawKept).toBe(2)
+      expect(r.dataImages).toHaveLength(1)
+      expect(raw).toContain(r.dataImages[0].token)
+    })
+    it('업로드된 주소로 바꾸고 올리지 못한 사진은 지운다', () => {
+      const p = prepareRawHtmlForAdmin('<img src="data:image/png;base64,AAAA"><img src="data:image/webp;base64,BBBB">')
+      const ok = replaceRawHtmlImageTokens(p.html, { 'rc-pending:0': 'https://store/a.webp', 'rc-pending:1': null })
+      expect(ok.html).toContain('https://store/a.webp')
+      expect(ok.html.match(/<img/g)).toHaveLength(1)
+      expect(ok.dropped).toBe(1)
+      const nodes = applyUploadedImagesToRawNodes([{ type: 'legacyHtml', attrs: { html: p.html, kind: 'text', id: 'x' } }], { 'rc-pending:0': 'https://store/a.webp', 'rc-pending:1': 'https://store/b.webp' })
+      expect(String((nodes.content[0].attrs as { html: string }).html)).toContain('https://store/b.webp')
+    })
+    it('허용 밖 주소 사진(javascript:·gif·http:)은 지우고 상한을 넘는 data: 사진도 뺀다', () => {
+      const many = Array.from({ length: PASTE_DATA_IMAGE_MAX + 2 }, () => '<img src="data:image/png;base64,AAAA">').join('')
+      const p = prepareRawHtmlForAdmin(`<img src="javascript:alert(1)"><img src="http://x/a.png"><img src="data:image/gif;base64,AAAA">${many}`)
+      expect(p.dataImages).toHaveLength(PASTE_DATA_IMAGE_MAX)
+      expect(p.skipped).toBe(5)
+      expect(p.html).not.toMatch(/javascript|http:|gif/)
+    })
+  })
+  it('올릴 사진 판정은 토큰 정확 일치 — rc-pending:1 이 빠지고 rc-pending:10 만 쓰여도 1 은 올리지 않는다', () => {
+    const imgs = Array.from({ length: 11 }, (_, i) => (i === 1 ? '<ul><li><img src="data:image/png;base64,AAAA">목록</li></ul>' : '<img src="data:image/png;base64,AAAA">')).join('')
+    const c = convertHtmlBlockForUser(imgs)
+    expect(c.dataImages.map((d) => d.token)).not.toContain('rc-pending:1')
+    expect(c.dataImages.map((d) => d.token)).toContain('rc-pending:10')
   })
 })

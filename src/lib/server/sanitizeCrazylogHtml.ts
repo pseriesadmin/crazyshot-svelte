@@ -66,23 +66,102 @@ const OPTIONS: sanitizeHtml.IOptions = {
 	},
 }
 
+// ── 관리자 작성 글용 확장 정화(2026-12-01, Stephen 확정) ─────────────────────────────────────────
+// 작성자가 CMS 관리자(manager 이상, canPublishRichCrazylogHtml)인 글만 이미지·배치·글자 스타일이 있는 원본 HTML 을 보여준다.
+// 판정은 글을 보여줄 때 작성자의 "현재" 역할로 한다(저장값은 그대로) — 작성자가 강등되면 곧바로 위의 엄격 정화로 돌아간다.
+// 여전히 막는 것: 스크립트·iframe·form·svg·style/link 태그, 이벤트 속성, class·id, javascript:·data: 주소, srcset, position·transform·z-index, url()·expression() 값.
+const RICH_TAGS = [
+	...ALLOWED_TAGS,
+	'img', 'figure', 'figcaption', 'section', 'article', 'header', 'footer', 'main', 'aside',
+	'h5', 'h6', 'small', 'sub', 'sup', 'mark', 'pre', 'code', 'dl', 'dt', 'dd', 'caption', 'colgroup', 'col', 'tfoot',
+]
+
+const BOX_LENGTH = /^(auto|0|\d{1,4}(\.\d+)?(px|%|em|rem))$/
+// margin 은 음수 불가 — 음수 margin 으로 앞선 본문 위에 투명 링크 영역을 덮는 클릭 가로채기를 막는다(sp5 SEC-001)
+const BOX_LENGTHS = /^((auto|0|\d{1,4}(\.\d+)?(px|%|em|rem))\s*){1,4}$/
+const BORDER = /^\d{1,2}px\s+(solid|dashed|dotted|none)\s+(#[0-9a-f]{3,8}|rgba?\([\d\s,.]+\)|[a-z]+)$/i
+const GRID_TRACKS = /^(?!.*(url|image-set|var|attr|env))[\w\s(),.%-]{1,200}$/i // repeat(auto-fit,minmax(260px,1fr)) 같은 값 — url·var·image-set 식별자와 콜론·따옴표·세미콜론 불가
+const FLEX_VALUE = /^[\d.\s]{1,12}(px|%|em|rem)?$/
+
+const RICH_ALLOWED_STYLES = {
+	'*': {
+		...ALLOWED_STYLES['*'],
+		'letter-spacing': [/^-?\d{1,2}(\.\d+)?(px|em|rem)$/, /^normal$/],
+		'line-height': [LENGTH, /^\d(\.\d+)?$/, /^normal$/],
+		'text-indent': [BOX_LENGTH],
+		'text-transform': [/^(none|uppercase|lowercase|capitalize)$/],
+		'word-break': [/^(normal|keep-all|break-all|break-word)$/],
+		'margin': [BOX_LENGTHS], 'margin-top': [BOX_LENGTH], 'margin-right': [BOX_LENGTH], 'margin-bottom': [BOX_LENGTH], 'margin-left': [BOX_LENGTH],
+		'padding': [BOX_LENGTHS], 'padding-top': [BOX_LENGTH], 'padding-right': [BOX_LENGTH], 'padding-bottom': [BOX_LENGTH], 'padding-left': [BOX_LENGTH],
+		'border': [BORDER], 'border-top': [BORDER], 'border-right': [BORDER], 'border-bottom': [BORDER], 'border-left': [BORDER],
+		'border-radius': [BOX_LENGTHS],
+		'width': [BOX_LENGTH], 'max-width': [BOX_LENGTH], 'min-width': [BOX_LENGTH], 'height': [BOX_LENGTH], 'max-height': [BOX_LENGTH], 'min-height': [BOX_LENGTH],
+		'box-sizing': [/^(border-box|content-box)$/],
+		'display': [/^(block|inline|inline-block|flex|inline-flex|grid)$/],
+		'flex-direction': [/^(row|row-reverse|column|column-reverse)$/],
+		'flex-wrap': [/^(nowrap|wrap|wrap-reverse)$/],
+		'flex': [FLEX_VALUE], 'flex-grow': [/^\d{1,2}$/], 'flex-shrink': [/^\d{1,2}$/], 'flex-basis': [BOX_LENGTH],
+		'justify-content': [/^(flex-start|flex-end|center|space-between|space-around|space-evenly|start|end|stretch)$/],
+		'align-items': [/^(flex-start|flex-end|center|baseline|stretch|start|end)$/],
+		'align-content': [/^(flex-start|flex-end|center|space-between|space-around|stretch|start|end)$/],
+		'align-self': [/^(auto|flex-start|flex-end|center|baseline|stretch|start|end)$/],
+		'gap': [BOX_LENGTHS], 'row-gap': [BOX_LENGTH], 'column-gap': [BOX_LENGTH],
+		'grid-template-columns': [GRID_TRACKS], 'grid-template-rows': [GRID_TRACKS],
+		'grid-column': [/^[\w\s/-]{1,30}$/], 'grid-row': [/^[\w\s/-]{1,30}$/],
+		'order': [/^-?\d{1,2}$/],
+		'overflow': [/^(hidden|visible)$/],
+		'object-fit': [/^(cover|contain|fill|none)$/],
+		'opacity': [/^(1|0?\.[5-9]\d?)$/], // 거의 투명(0.5 미만)한 덮개를 막는다
+		'vertical-align': [/^(top|middle|bottom|baseline)$/],
+	},
+}
+
+const RICH_OPTIONS: sanitizeHtml.IOptions = {
+	...OPTIONS,
+	allowedTags: RICH_TAGS,
+	allowedAttributes: {
+		a: ['href', 'target', 'rel'],
+		img: ['src', 'alt', 'width', 'height', 'loading', 'referrerpolicy'],
+		th: ['colspan', 'rowspan', 'style'],
+		td: ['colspan', 'rowspan', 'style'],
+		col: ['span', 'style'],
+		table: ['style'],
+		'*': ['style'],
+	},
+	allowedClasses: {},
+	allowedStyles: RICH_ALLOWED_STYLES,
+	// 사진은 https 만(data:·http: 불가) — 추적 픽셀 완화를 위해 추천인 정보를 보내지 않고 지연 로딩
+	allowedSchemesByTag: { img: ['https'] },
+	transformTags: {
+		a: sanitizeHtml.simpleTransform('a', { target: '_blank', rel: 'noopener noreferrer nofollow ugc' }),
+		img: (tagName, attribs) => {
+			const out: Record<string, string> = { ...attribs, loading: 'lazy', referrerpolicy: 'no-referrer' }
+			// 크기 속성은 숫자만 — 그 외 값은 지운다
+			for (const k of ['width', 'height']) if (out[k] !== undefined && !/^\d{1,4}$/.test(out[k])) delete out[k]
+			return { tagName, attribs: out }
+		},
+	},
+	// 사진은 https 주소만 — 주소가 없거나 스킴 없는 상대경로(`/api/…`, `https:evil`)·허용 밖 스킴이면 사진째 지운다(같은 사이트 GET 호출 방지, sp5 L1)
+	exclusiveFilter: (frame) => frame.tag === 'img' && !/^https:\/\//i.test(frame.attribs.src ?? ''),
+}
+
 /** 본문 HTML 문자열 하나를 정화한다. 문자열이 아니면 빈 문자열. */
-export function sanitizeCrazylogHtml(html: unknown): string {
+export function sanitizeCrazylogHtml(html: unknown, opts?: { rich?: boolean }): string {
 	if (typeof html !== 'string' || html === '') return ''
-	return sanitizeHtml(html, OPTIONS)
+	return sanitizeHtml(html, opts?.rich ? RICH_OPTIONS : OPTIONS)
 }
 
 /**
  * content_blocks 배열에서 HTML을 담는 블록(text.html · html.content)만 정화하고 나머지(이미지·유튜브·구분선 등)는 그대로 둔다.
  * 원본 배열·객체는 바꾸지 않고 새 배열을 돌려준다. 배열이 아니면 그대로 반환.
  */
-export function sanitizeCrazylogBlocks(blocks: unknown): unknown {
+export function sanitizeCrazylogBlocks(blocks: unknown, opts?: { rich?: boolean }): unknown {
 	if (!Array.isArray(blocks)) return blocks
 	return blocks.map((block) => {
 		if (!block || typeof block !== 'object') return block
 		const b = block as Record<string, unknown>
-		if (b.type === 'text') return { ...b, html: sanitizeCrazylogHtml(b.html) }
-		if (b.type === 'html') return { ...b, content: sanitizeCrazylogHtml(b.content) }
+		if (b.type === 'text') return { ...b, html: sanitizeCrazylogHtml(b.html, opts) }
+		if (b.type === 'html') return { ...b, content: sanitizeCrazylogHtml(b.content, opts) }
 		// 이미지 묶음의 폭·정렬은 화면 스타일로 쓰이므로 허용 범위로 한정(없으면 그대로 둠)
 		if (b.type === 'image' && ('width' in b || 'align' in b)) {
 			const { width: _w, align: _a, ...rest } = b

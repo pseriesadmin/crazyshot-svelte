@@ -40,6 +40,8 @@
     readonly?: boolean
     /** 내용이 바뀔 때(디바운스 후 blocks 갱신 시) 호출 */
     onchange?: () => void
+    /** 크레이지로그에서 CMS 관리자(manager 이상)가 쓸 때만 true — 코드 붙여넣기의 원본 HTML 블록·변환 불가 글자 블록을 변환하지 않고 원본 그대로 싣는다(서버가 작성자 역할로 확장 정화) */
+    allowRawHtml?: boolean
     /** 지정하면 삽입 도구줄 오른쪽 끝에 '미리보기'가 생기고, 누르면 이 주소(고객 화면)를 새 브라우저 창으로 연다 */
     previewHref?: string
   }
@@ -55,6 +57,7 @@
     readonly = false,
     onchange,
     previewHref,
+    allowRawHtml = false,
   }: Props = $props()
 
   function openPreview() {
@@ -391,21 +394,65 @@
       .replace(/mso-[^;"]*;?/gi, '')
   }
 
-  /** 표식 코드를 본문으로 변환해 커서 위치에 넣는다. 넣을 수 없는 블록(원본 HTML 등)은 건너뛰고 안내한다. 처리했으면 true */
+  /** 표식 코드를 본문으로 변환해 커서 위치에 넣는다. 형식이 맞지 않으면 false(일반 글자 붙여넣기). 처리를 시작했으면 true(사진 올리기는 이어서 비동기) */
   function pasteRcCode(text: string): boolean {
     if (!editor || !conv) return false
     const r = conv.sourceToBlocks(text)
-    if (!r.ok) return false // 형식이 맞지 않으면 일반 글자 붙여넣기로 둔다
-    const { blocks: ok, skipped } = conv.filterPastedBlocksForUser(r.blocks)
-    if (ok.length === 0) {
-      csToast.warning('붙여넣은 코드에서 넣을 수 있는 내용이 없어요.')
-      return true
-    }
-    const content = conv.blocksToDoc(ok).content ?? []
-    editor.chain().focus().insertContent(content).run()
-    if (skipped > 0) csToast.warning(`붙여넣은 코드 중 ${skipped}개 블록은 이 화면에 넣을 수 없어 건너뛰었어요.`)
-    else csToast.success('코드를 본문으로 변환했어요.')
+    if (!r.ok) return false
+    void finishRcPaste(r.blocks)
     return true
+  }
+
+  async function finishRcPaste(parsed: ContentBlock[]) {
+    try {
+      await runRcPaste(parsed)
+    } catch (e) {
+      csToast.error(e instanceof Error && e.message ? `코드를 넣지 못했어요. ${e.message}` : '코드를 넣지 못했어요. 다시 시도해주세요.')
+    }
+  }
+
+  async function runRcPaste(parsed: ContentBlock[]) {
+    if (!editor || !conv) return
+    const c = conv
+    const admin = allowRawHtml
+    const conversion = admin ? c.convertPastedBlocksForAdmin(parsed) : c.convertPastedBlocksForUser(parsed)
+    const { dataImages } = conversion
+    let content = conversion.content
+    let skipped = conversion.skipped
+    const rawKept = 'rawKept' in conversion ? conversion.rawKept : 0
+    const htmlConverted = 'htmlConverted' in conversion ? conversion.htmlConverted : 0
+    if (dataImages.length > 0) {
+      // 코드 안에 직접 들어 있는 사진(data:)은 이 글의 사진 저장소에 올린 뒤 그 주소로 바꿔 넣는다(한 번에 최대 PASTE_DATA_IMAGE_MAX 장)
+      uploading += dataImages.length
+      const urlByToken: Record<string, string | null> = {}
+      for (const im of dataImages) {
+        try {
+          const bytes = Uint8Array.from(atob(im.base64), (ch) => ch.charCodeAt(0))
+          const ext = im.mime === 'image/jpeg' ? 'jpg' : im.mime.slice(6)
+          const item = await uploadOne(new File([bytes], `pasted.${ext}`, { type: im.mime }))
+          urlByToken[im.token] = item?.url ?? null
+        } catch {
+          urlByToken[im.token] = null
+        } finally {
+          uploading -= 1
+        }
+      }
+      const applied = admin ? c.applyUploadedImagesToRawNodes(content, urlByToken) : c.applyUploadedImages(content, urlByToken)
+      content = applied.content
+      skipped += applied.dropped
+    }
+    if (!editor) return
+    if (content.length === 0) {
+      csToast.warning('붙여넣은 코드에서 넣을 수 있는 내용이 없어요.')
+      return
+    }
+    insertMedia(content) // 업로드를 기다리는 사이 사진 묶음이 선택돼도 덮어쓰지 않는다
+    const notes: string[] = []
+    if (rawKept > 0) notes.push('원본 HTML을 그대로 넣었어요. 크레이지로그 화면에는 작성자(관리자) 권한으로 확장 정화되어 보여요.')
+    if (htmlConverted > 0) notes.push('원본 HTML의 글자·글자 서식·사진은 넣었고, 배치(그리드·여백 등)는 이 화면에서 지원되지 않아 제외했어요.')
+    if (skipped > 0) notes.push(`${skipped}개 항목은 넣을 수 없어 건너뛰었어요.`)
+    if (notes.length > 0) csToast.warning(notes.join(' '))
+    else csToast.success('코드를 본문으로 변환했어요.')
   }
 
   // ── 사진 더블클릭 → 공통 이미지 뷰어(편집 포함) ──────────────

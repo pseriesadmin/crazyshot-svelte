@@ -423,6 +423,18 @@ export function looksLikeRcSource(text: string): boolean {
 }
 
 /**
+ * 붙여넣은 글자 블록을 새 서식으로 옮길 수 있는지(표현 불가 요소·속성이 없고, 공백을 뺀 글자가 같은지).
+ * 편집기가 저장본을 불러올 때의 엄격한 판정(classifyBlockFidelity)과 달리, 문단 끝 공백(`…으로 </strong></p>`)처럼 문단 사이 공백만 달라지는 경우는 통과시킨다 —
+ * 엄격 판정은 이런 실제 상품설명 문단을 '변환 불가'로 보아 붙여넣을 내용이 하나도 없게 만들었다. 불러오기 판정은 바꾸지 않는다(저장된 구성 보호).
+ */
+export function isPastedTextConvertible(html: string): boolean {
+  const normalized = normalizeLegacyHtml(html)
+  if (findUnsupported(normalized)) return false
+  const doc = generateJSON(normalized, exts()) as JSONContent
+  return squash(textFingerprint(html)) === squash(textFingerprint(generateHTML(doc, exts())))
+}
+
+/**
  * 외부에서 붙여넣은 코드의 블록 중 일반 사용자 화면에 안전하게 넣을 수 있는 것만 남긴다.
  * 서식 문단·사진 묶음(http/https 주소만)·유튜브·구분선만 허용하고, 원본 HTML 블록과 표현 불가 문단은 건너뛴다.
  */
@@ -432,7 +444,7 @@ export function filterPastedBlocksForUser(blocks: ContentBlock[]): { blocks: Con
   for (const b of blocks) {
     if (b.type === 'text') {
       if (!b.html.trim()) continue
-      if (classifyBlockFidelity(b.html).convertible) kept.push(b)
+      if (isPastedTextConvertible(b.html)) kept.push(b)
       else skipped++
     } else if (b.type === 'image') {
       const images = b.images.filter((im) => /^https?:\/\//i.test(im.url))
@@ -449,4 +461,303 @@ export function filterPastedBlocksForUser(blocks: ContentBlock[]): { blocks: Con
     }
   }
   return { blocks: kept, skipped }
+}
+
+// ── 크레이지로그 코드 붙여넣기: 원본 HTML 블록을 글자·글자 서식·사진으로 변환 ─────────────
+//
+// 원본 HTML 블록은 그대로 넣을 수 없다(스크립트·배치 스타일 등, 크레이지로그 서버 정화가 최종 방어선). 대신 편집기가 표현할 수 있는 것은 전부 옮긴다:
+//   · 글자와 글자 서식(굵게·기울임·밑줄·글자색·글자 크기·배경색·서체·정렬·제목·목록·표·링크)은 편집기 변환 그대로
+//   · 사진(<img>)은 문서 순서대로 사진 묶음으로 — http/https 주소는 그대로, data:(png·jpeg·webp) 사진은 호출부가 저장소에 올린 뒤 주소를 바꿔 넣는다
+//   · 스크립트·스타일·링크 태그, 동영상·iframe·SVG, 컨테이너 배치(그리드·flex·여백·테두리)는 제외한다
+
+export interface PastedDataImage {
+  /** 문서 안에서 이 사진을 가리키는 임시 주소(rc-pending:N) — 업로드 뒤 실제 주소로 바꾼다 */
+  token: string
+  mime: 'image/png' | 'image/jpeg' | 'image/webp'
+  base64: string
+  alt: string
+}
+
+export interface PastedHtmlConversion {
+  content: JSONContent[]
+  dataImages: PastedDataImage[]
+  /** 넣지 못한 사진·동영상 등의 개수 */
+  skipped: number
+}
+
+const PASTE_IMG_TOKEN = /⟦RCIMG:(\d+)⟧/g
+const PASTE_DATA_IMG = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i
+const PASTE_GROUP_MAX = 30
+/** 한 번의 붙여넣기에서 저장소에 올릴 수 있는 data: 사진 상한 — 클립보드 한 번으로 업로드가 폭주하지 않게 한다(초과분은 넣지 않고 안내) */
+export const PASTE_DATA_IMAGE_MAX = 20
+
+function pieceHasText(nodes: JSONContent[]): boolean {
+  return nodes.some((n) => n.type === 'text' && (n.text ?? '').trim().length > 0)
+}
+
+/** 원본 안에 이미 들어 있는 내부 토큰 모양(⟦RCIMG:N⟧) 글자는 위조일 수 있으므로 미리 지운다 */
+function stripForgedImageTokens(root: HTMLElement): void {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const hits: Text[] = []
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (PASTE_IMG_TOKEN.test(n.nodeValue ?? '')) hits.push(n as Text)
+    PASTE_IMG_TOKEN.lastIndex = 0
+  }
+  hits.forEach((t) => {
+    t.nodeValue = (t.nodeValue ?? '').replace(PASTE_IMG_TOKEN, '')
+  })
+}
+
+export function convertHtmlBlockForUser(html: string): PastedHtmlConversion {
+  const dom = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  const root = dom.body
+  let skipped = 0
+  root.querySelectorAll('script, style, link, meta, title, noscript, template').forEach((el) => el.remove())
+  root.querySelectorAll('iframe, video, audio, canvas, object, embed, svg').forEach((el) => {
+    skipped++
+    el.remove()
+  })
+
+  stripForgedImageTokens(root)
+  const refs: ({ url: string; alt: string } | { data: PastedDataImage })[] = []
+  let dataCount = 0
+  Array.from(root.querySelectorAll('img')).forEach((img) => {
+    const src = (img.getAttribute('src') ?? '').trim()
+    const alt = img.getAttribute('alt') ?? ''
+    if (/^https?:\/\//i.test(src)) {
+      img.replaceWith(dom.createTextNode(`⟦RCIMG:${refs.push({ url: src, alt }) - 1}⟧`))
+      return
+    }
+    const m = PASTE_DATA_IMG.exec(src)
+    if (m && dataCount < PASTE_DATA_IMAGE_MAX) {
+      dataCount++
+      const i = refs.length
+      refs.push({ data: { token: `rc-pending:${i}`, mime: m[1].toLowerCase() as PastedDataImage['mime'], base64: m[2].replace(/\s+/g, ''), alt } })
+      img.replaceWith(dom.createTextNode(`⟦RCIMG:${i}⟧`))
+      return
+    }
+    skipped++
+    img.remove()
+  })
+
+  const doc = generateJSON(normalizeLegacyHtml(root.innerHTML), exts()) as JSONContent
+  const dataImages = refs.flatMap((r) => ('data' in r ? [r.data] : []))
+  const out: JSONContent[] = []
+  let group: ImageItem[] = []
+  const flushGroup = () => {
+    for (let i = 0; i < group.length; i += PASTE_GROUP_MAX) {
+      out.push({ type: 'imageGroup', attrs: { layout: 'individual', images: group.slice(i, i + PASTE_GROUP_MAX) } })
+    }
+    group = []
+  }
+  const refToItem = (i: number): ImageItem | null => {
+    const r = refs[i]
+    if (!r) return null
+    return 'data' in r ? { url: r.data.token, alt: r.data.alt } : { url: r.url, alt: r.alt }
+  }
+
+  for (const node of doc.content ?? []) {
+    if (node.type !== 'paragraph') {
+      // 문단 밖(목록·표·인용·제목)에 있던 사진은 넣지 않는다 — 글자만 남긴다
+      const text = JSON.stringify(node)
+      const stripped = text.replace(PASTE_IMG_TOKEN, () => {
+        skipped++
+        return ''
+      })
+      flushGroup()
+      out.push(JSON.parse(stripped) as JSONContent)
+      continue
+    }
+    let cur: JSONContent[] = []
+    let hadImage = false
+    let sawToken = false
+    const flushPara = () => {
+      if (pieceHasText(cur)) {
+        flushGroup()
+        out.push({ ...node, content: cur })
+      }
+      cur = []
+    }
+    for (const part of node.content ?? []) {
+      if (part.type !== 'text') {
+        if (pieceHasText(cur)) cur.push(part)
+        continue
+      }
+      const text = part.text ?? ''
+      let last = 0
+      for (const m of text.matchAll(PASTE_IMG_TOKEN)) {
+        const before = text.slice(last, m.index)
+        if (before) cur.push({ ...part, text: before })
+        flushPara()
+        sawToken = true
+        const item = refToItem(Number(m[1]))
+        if (item) {
+          group.push(item)
+          hadImage = true
+        }
+        last = (m.index ?? 0) + m[0].length
+      }
+      const rest = text.slice(last)
+      if (rest && (rest.trim() || !hadImage || pieceHasText(cur))) cur.push({ ...part, text: rest })
+    }
+    if (pieceHasText(cur)) {
+      flushPara()
+    } else if (!hadImage && !sawToken) {
+      // 사진 없는 빈 문단(<p><br></p>)은 그대로 둔다 — 사진 묶음 사이를 끊는다
+      flushGroup()
+      out.push(node.content && node.content.length === 0 ? node : { ...node, content: node.content ?? [] })
+    }
+  }
+  flushGroup()
+  // 목록·표·인용 안에 있어 본문에서 빠진 사진은 올리지 않는다(저장소에 쓸 일 없는 파일이 쌓이지 않게)
+  const used = JSON.stringify(out)
+  return { content: out, dataImages: dataImages.filter((d) => used.includes(`"${d.token}"`)), skipped }
+}
+
+/** 변환 결과 안의 임시 사진 주소(rc-pending:N)를 업로드된 실제 주소로 바꾼다. 올리지 못한 사진은 빼고 그 개수를 돌려준다. */
+export function applyUploadedImages(content: JSONContent[], urlByToken: Record<string, string | null>): { content: JSONContent[]; dropped: number } {
+  let dropped = 0
+  const next: JSONContent[] = []
+  for (const node of content) {
+    if (node.type !== 'imageGroup') {
+      next.push(node)
+      continue
+    }
+    const images = ((node.attrs?.images as ImageItem[]) ?? []).flatMap((im) => {
+      if (!im.url.startsWith('rc-pending:')) return [im]
+      const real = urlByToken[im.url]
+      if (!real) {
+        dropped++
+        return []
+      }
+      return [{ ...im, url: real }]
+    })
+    if (images.length > 0) next.push({ ...node, attrs: { ...node.attrs, images } })
+  }
+  return { content: next, dropped }
+}
+
+/**
+ * 붙여넣은 블록들을 일반 사용자 편집기에 넣을 본문(JSON)으로 만든다 — 순서 유지.
+ * 원본 HTML 블록은 위 변환으로 글자·서식·사진을 옮기고(htmlConverted 로 개수를 알림), 나머지는 filterPastedBlocksForUser 와 같은 규칙.
+ */
+export function convertPastedBlocksForUser(blocks: ContentBlock[]): { content: JSONContent[]; dataImages: PastedDataImage[]; skipped: number; htmlConverted: number } {
+  const content: JSONContent[] = []
+  const dataImages: PastedDataImage[] = []
+  let skipped = 0
+  let htmlConverted = 0
+  for (const b of blocks) {
+    if (b.type === 'html') {
+      if (!b.content.trim()) continue
+      const c = convertHtmlBlockForUser(b.content)
+      content.push(...c.content)
+      dataImages.push(...c.dataImages)
+      skipped += c.skipped
+      htmlConverted++
+      continue
+    }
+    const f = filterPastedBlocksForUser([b])
+    skipped += f.skipped
+    if (f.blocks.length > 0) content.push(...(blocksToDoc(f.blocks).content ?? []))
+  }
+  return { content, dataImages, skipped, htmlConverted }
+}
+
+
+// ── 관리자 작성 글: 원본 HTML 을 그대로(이미지·배치·글자 스타일) 싣는 경로 ─────────────────────────────
+// 크레이지로그 편집기에서 CMS 관리자(manager 이상)가 코드를 붙이면, 원본 HTML 블록과 편집기로 옮길 수 없는 글자 블록을 "원본 보존 블록"(legacyHtml, 저장은 text 블록)으로 그대로 넣는다.
+// 보여줄 때는 서버가 작성자의 현재 역할로 확장 정화를 적용한다(sanitizeCrazylogHtml rich) — 여기서는 스크립트류만 미리 걷어내고, 코드에 직접 들어 있는 data: 사진은 저장소로 올려 주소를 바꾼다.
+
+export interface PreparedRawHtml {
+  html: string
+  dataImages: PastedDataImage[]
+  skipped: number
+}
+
+/** 원본 HTML 에서 스크립트·스타일·링크·iframe 등을 걷어내고, data: 사진(png·jpeg·webp)은 임시 주소(rc-pending:N)로 바꾼다. 상한을 넘는 사진·허용 밖 주소 사진은 뺀다. */
+export function prepareRawHtmlForAdmin(html: string, startIndex = 0, maxData = PASTE_DATA_IMAGE_MAX): PreparedRawHtml {
+  const dom = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  const root = dom.body
+  let skipped = 0
+  root.querySelectorAll('script, style, link, meta, title, noscript, template, base').forEach((el) => el.remove())
+  root.querySelectorAll('iframe, video, audio, canvas, object, embed, svg, form, input, button').forEach((el) => {
+    skipped++
+    el.remove()
+  })
+  const dataImages: PastedDataImage[] = []
+  Array.from(root.querySelectorAll('img')).forEach((img) => {
+    const src = (img.getAttribute('src') ?? '').trim()
+    const alt = img.getAttribute('alt') ?? ''
+    if (/^https:\/\//i.test(src)) return
+    const m = PASTE_DATA_IMG.exec(src)
+    if (m && dataImages.length < maxData) {
+      const token = `rc-pending:${startIndex + dataImages.length}`
+      dataImages.push({ token, mime: m[1].toLowerCase() as PastedDataImage['mime'], base64: m[2].replace(/\s+/g, ''), alt })
+      img.setAttribute('src', token)
+      img.removeAttribute('srcset')
+      return
+    }
+    skipped++
+    img.remove()
+  })
+  return { html: root.innerHTML, dataImages, skipped }
+}
+
+/** 원본 HTML 안의 임시 사진 주소를 업로드된 주소로 바꾼다. 올리지 못한 사진은 지우고 개수를 돌려준다. */
+export function replaceRawHtmlImageTokens(html: string, urlByToken: Record<string, string | null>): { html: string; dropped: number } {
+  if (!html.includes('rc-pending:')) return { html, dropped: 0 }
+  const dom = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  let dropped = 0
+  dom.body.querySelectorAll('img').forEach((img) => {
+    const src = img.getAttribute('src') ?? ''
+    if (!src.startsWith('rc-pending:')) return
+    const real = urlByToken[src]
+    if (real) img.setAttribute('src', real)
+    else {
+      dropped++
+      img.remove()
+    }
+  })
+  return { html: dom.body.innerHTML, dropped }
+}
+
+/** 관리자용: 붙여넣은 블록을 편집기에 넣을 본문(JSON)으로 만든다. 원본 HTML·표현 불가 글자 블록은 원본 보존 노드로, 나머지는 convertPastedBlocksForUser 와 같은 규칙. */
+export function convertPastedBlocksForAdmin(blocks: ContentBlock[]): { content: JSONContent[]; dataImages: PastedDataImage[]; skipped: number; rawKept: number } {
+  const content: JSONContent[] = []
+  const dataImages: PastedDataImage[] = []
+  let skipped = 0
+  let rawKept = 0
+  const keepRaw = (html: string) => {
+    if (!html.trim()) return
+    const p = prepareRawHtmlForAdmin(html, dataImages.length, PASTE_DATA_IMAGE_MAX - dataImages.length)
+    dataImages.push(...p.dataImages)
+    skipped += p.skipped
+    rawKept++
+    content.push({ type: 'legacyHtml', attrs: { html: p.html, kind: 'text', id: `lg-paste-${rawKept}-${Date.now().toString(36)}` } })
+  }
+  for (const b of blocks) {
+    if (b.type === 'html') {
+      keepRaw(b.content)
+    } else if (b.type === 'text' && b.html.trim() && !isPastedTextConvertible(b.html)) {
+      keepRaw(b.html)
+    } else {
+      const part = convertPastedBlocksForUser([b])
+      content.push(...part.content)
+      dataImages.push(...part.dataImages)
+      skipped += part.skipped
+    }
+  }
+  return { content, dataImages, skipped, rawKept }
+}
+
+/** 변환 결과(JSON) 안의 원본 보존 노드 HTML 에 들어 있는 임시 사진 주소를 일괄 교체한다. */
+export function applyUploadedImagesToRawNodes(content: JSONContent[], urlByToken: Record<string, string | null>): { content: JSONContent[]; dropped: number } {
+  let dropped = 0
+  const next = content.map((node) => {
+    if (node.type !== 'legacyHtml') return node
+    const r = replaceRawHtmlImageTokens(String(node.attrs?.html ?? ''), urlByToken)
+    dropped += r.dropped
+    return { ...node, attrs: { ...node.attrs, html: r.html } }
+  })
+  return { content: next, dropped }
 }
