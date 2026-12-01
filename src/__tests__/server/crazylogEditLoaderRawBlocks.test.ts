@@ -29,4 +29,12 @@ describe('buildSandboxedPreviewDoc — 원본 미리보기 문서', () => {
     expect(doc).not.toMatch(/script-src|frame-src|connect-src/)
     expect(doc).toContain('Content-Security-Policy')
   })
+
+  it('어차피 막히는 <link>·<iframe> 은 미리보기 문서에서 빼고 CSP 는 유지한다', () => {
+    const doc = buildSandboxedPreviewDoc('<link href="https://fonts.googleapis.com/css2?family=X" rel="stylesheet"><p>글</p><iframe src="https://www.youtube-nocookie.com/embed/abc"></iframe>')
+    expect(doc).not.toMatch(/<link\b[^>]*fonts\.googleapis/)
+    expect(doc).not.toContain('youtube-nocookie')
+    expect(doc).toContain('<p>글</p>')
+    expect(doc).toContain("default-src 'none'")
+  })
 })

@@ -28,6 +28,8 @@ export function sanitizeForPreview(html: string): string {
  * 정화(파싱→직렬화)와 달리 원본을 한 글자도 바꾸지 않고 보여주며, 정화 우회(mXSS)에도 영향받지 않는다.
  */
 export function buildSandboxedPreviewDoc(html: string): string {
+  // 어차피 CSP가 막는 외부 스타일시트(<link>)·프레임(<iframe>)은 미리보기 문서에서만 빼서 콘솔 경고가 쌓이지 않게 한다(저장값·보안 판단과 무관 — 방어선은 아래 CSP·sandbox)
+  html = html.replace(/<link\b[^>]*>/gi, '').replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
   const csp = "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; font-src data:"
   return (
     '<!doctype html><html><head><meta charset="utf-8">' +

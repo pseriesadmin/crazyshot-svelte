@@ -188,9 +188,13 @@
 		// link-entry 블록은 저장 대상에서 제외 (미완성 입력폼)
 		const submitBlocks = (flushed?.blocks ?? blocks).filter(b => b.type !== 'link-entry')
 
+		// 관리자가 붙여넣은 원본 HTML 블록(html·text) 안의 https 사진도 이미지로 인정한다
+		const RAW_IMG = /<img\b[^>]*\bsrc\s*=\s*["']https:\/\//i
 		const hasImage = submitBlocks.some(
-			b => b.type === 'image' && Array.isArray((b as { images?: { url: string }[] }).images) &&
-				(b as { images: { url: string }[] }).images.some(img => img.url)
+			b => (b.type === 'image' && Array.isArray((b as { images?: { url: string }[] }).images) &&
+				(b as { images: { url: string }[] }).images.some(img => img.url)) ||
+				(b.type === 'html' && RAW_IMG.test(b.content)) ||
+				(b.type === 'text' && RAW_IMG.test(b.html))
 		)
 		if (!hasImage) {
 			errorMsg = '1개 이상 이미지를 등록하세요.'
