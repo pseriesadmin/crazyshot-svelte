@@ -151,11 +151,19 @@ export function classifyBlockFidelity(html: string): FidelityResult {
   return r.json ? { convertible: true } : { convertible: false, reason: r.reason }
 }
 
-/** 강제 변환 미리보기용 — 판정과 무관하게 변환 결과 HTML과 글자 일치 여부를 돌려준다. */
-export function previewConversion(html: string): { html: string; doc: JSONContent; textMatches: boolean } {
+/** 글자가 아닌 시각 요소(이미지·SVG·동영상 등) 개수 — 새 서식(문단·제목·표)은 이런 요소를 담지 못해 변환하면 사라진다. */
+export function countMediaElements(html: string): number {
+  if (!html) return 0
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  return doc.body.querySelectorAll('img, picture, svg, video, audio, canvas, iframe, object, embed').length
+}
+
+/** 강제 변환 미리보기용 — 판정과 무관하게 변환 결과 HTML과 글자 일치 여부, 사라지는 이미지·동영상 개수를 돌려준다. */
+export function previewConversion(html: string): { html: string; doc: JSONContent; textMatches: boolean; lostMedia: number } {
   const doc = generateJSON(normalizeLegacyHtml(html), exts()) as JSONContent
   const back = generateHTML(doc, exts())
-  return { html: back, doc, textMatches: textFingerprint(html) === textFingerprint(back) }
+  const lostMedia = Math.max(0, countMediaElements(html) - countMediaElements(back))
+  return { html: back, doc, textMatches: textFingerprint(html) === textFingerprint(back), lostMedia }
 }
 
 // ── blocks → doc ────────────────────────────────────────────
@@ -278,4 +286,167 @@ export function verifySerialization(doc: JSONContent): { ok: boolean; blocks: Co
 /** 두 블록 배열의 글자가 같은지(공백 무시) — 감사 스크립트·테스트용. */
 export function blocksTextEqual(a: ContentBlock[], b: ContentBlock[]): boolean {
   return squash(blocksChunks(a).join('')) === squash(blocksChunks(b).join(''))
+}
+
+// ── HTML 코드 모드: 블록 ↔ 코드 문자열 (무손실 왕복) ─────────────
+//
+// 코드 모드는 본문 전체를 "블록 표식 + 원본 내용"으로 펼친 한 덩어리 문자열이다.
+//   <!--rc:text-->\n(문단 HTML)\n          ← 일반 서식 블록(text)
+//   <!--rc:html-->\n(원본 HTML)\n          ← 원본 보존 블록(html)
+//   <!--rc:image {…}-->\n                  ← 사진 묶음 · youtube · divider · link-entry 도 같은 형식(JSON)
+// 저장된 블록을 코드로 바꾸는 순간 되돌려 비교해, 한 글자라도 달라지면 코드 모드로 들어가지 않는다(null).
+
+type SourceType = 'text' | 'html' | 'image' | 'youtube' | 'divider' | 'link-entry'
+const SOURCE_MARK = /<!--rc:(text|html|image|youtube|divider|link-entry)(?: (\{[\s\S]*?\}))?-->\n?/g
+
+/** 키 순서와 무관하게 같은 값이면 같은 문자열 — 왕복 일치 검사용 */
+function stableStringify(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`).join(',')}}`
+  }
+  return JSON.stringify(v) ?? 'null'
+}
+
+function blocksToSourceRaw(blocks: ContentBlock[]): string {
+  return blocks
+    .map((b) => {
+      if (b.type === 'text') return `<!--rc:text-->\n${b.html ?? ''}\n`
+      if (b.type === 'html') return `<!--rc:html-->\n${b.content ?? ''}\n`
+      const { type, ...rest } = b
+      const payload = Object.keys(rest).length > 0 ? ` ${JSON.stringify(rest).replace(/>/g, '\\u003e')}` : ''
+      return `<!--rc:${type}${payload}-->\n`
+    })
+    .join('')
+}
+
+export type SourceParseResult = { ok: true; blocks: ContentBlock[] } | { ok: false; error: string }
+
+/** 코드 문자열 → 블록. 표식 없는 앞부분(외부에서 붙여넣은 HTML)은 원본 보존 블록(html)으로 담아 한 글자도 바꾸지 않는다. */
+export function sourceToBlocks(source: string): SourceParseResult {
+  const blocks: ContentBlock[] = []
+  const trimOne = (s: string) => (s.endsWith('\n') ? s.slice(0, -1) : s)
+  const pushRaw = (type: 'text' | 'html', raw: string) => {
+    const body = trimOne(raw)
+    if (type === 'text') blocks.push({ type: 'text', html: body })
+    else blocks.push({ type: 'html', content: body })
+  }
+  let last = 0
+  let cur: { type: SourceType; payload?: string } | null = null
+  const closeCur = (end: number): SourceParseResult | null => {
+    const seg = source.slice(last, end)
+    if (!cur) {
+      if (seg.trim()) pushRaw('html', seg) // 표식 앞의 맨 앞 내용
+      return null
+    }
+    if (cur.type === 'text' || cur.type === 'html') {
+      pushRaw(cur.type, seg)
+      return null
+    }
+    let data: Record<string, unknown> = {}
+    if (cur.payload) {
+      try {
+        const parsed: unknown = JSON.parse(cur.payload)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not-object')
+        data = parsed as Record<string, unknown>
+      } catch {
+        return { ok: false, error: `<!--rc:${cur.type} …--> 표식의 값 형식이 올바르지 않아요.` }
+      }
+    }
+    if (cur.type === 'image') {
+      const layoutOk = data.layout === 'individual' || data.layout === 'collage' || data.layout === 'slide'
+      const imagesOk = Array.isArray(data.images) && data.images.every((x) => !!x && typeof x === 'object' && typeof (x as { url?: unknown }).url === 'string')
+      if (!layoutOk || !imagesOk) return { ok: false, error: '<!--rc:image …--> 표식에는 layout(individual·collage·slide)과 images(주소 목록)가 있어야 해요.' }
+    }
+    if (cur.type === 'youtube' && typeof data.videoId !== 'string') return { ok: false, error: '<!--rc:youtube …--> 표식에는 videoId가 있어야 해요.' }
+    blocks.push({ type: cur.type, ...data } as ContentBlock)
+    if (seg.trim()) pushRaw('html', seg) // 사진·구분선 뒤에 직접 적은 내용은 원본 보존 블록으로 둔다
+    return null
+  }
+  SOURCE_MARK.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = SOURCE_MARK.exec(source))) {
+    const err = closeCur(m.index)
+    if (err) return err
+    cur = { type: m[1] as SourceType, payload: m[2] }
+    last = m.index + m[0].length
+  }
+  const err = closeCur(source.length)
+  if (err) return err
+  return { ok: true, blocks }
+}
+
+/** 저장된 블록 → 코드 문자열. 되돌려 비교해 한 글자라도 달라지면 null(코드 모드 진입 불가 — 원본은 건드리지 않는다). */
+export function blocksToSource(blocks: ContentBlock[]): string | null {
+  const source = blocksToSourceRaw(blocks)
+  const back = sourceToBlocks(source)
+  if (!back.ok) return null
+  return stableStringify(back.blocks) === stableStringify(blocks) ? source : null
+}
+
+const toLF = (s: string): string => s.replace(/\r\n?/g, '\n')
+
+/** 입력칸은 줄바꿈을 LF로 통일하므로, 코드 화면용 문자열도 같게 맞춘다(원본 블록은 건드리지 않는다). */
+export function normalizeSourceNewlines(source: string): string {
+  return toLF(source)
+}
+
+/**
+ * 코드에서 되돌린 블록 중 줄바꿈(CRLF→LF) 외에는 원본과 같은 블록은 원본 값 그대로 되돌려 놓는다 —
+ * 고치지 않은 블록의 바이트가 코드 화면을 거치며 바뀌지 않게 한다. 고친 블록은 입력한 그대로.
+ */
+export function restoreUnchangedBlocks(parsed: ContentBlock[], original: ContentBlock[]): ContentBlock[] {
+  const pool = new Map<string, ContentBlock[]>()
+  for (const o of original) {
+    const k = stableStringify(normalizeBlockLF(o))
+    pool.set(k, [...(pool.get(k) ?? []), o])
+  }
+  return parsed.map((p) => {
+    const k = stableStringify(normalizeBlockLF(p))
+    const q = pool.get(k)
+    return q && q.length > 0 ? (q.shift() as ContentBlock) : p
+  })
+}
+
+function normalizeBlockLF(b: ContentBlock): ContentBlock {
+  if (b.type === 'text') return { ...b, html: toLF(b.html ?? '') }
+  if (b.type === 'html') return { ...b, content: toLF(b.content ?? '') }
+  return b
+}
+
+// ── 코드 붙여넣기(일반 사용자 편집기) ───────────────────────────
+
+/** 붙여넣은 글자가 코드 모드 표식 코드인지(맨 앞이 `<!--rc:` 표식) */
+export function looksLikeRcSource(text: string): boolean {
+  return /^\s*<!--rc:(text|html|image|youtube|divider|link-entry)[ >-]/.test(text)
+}
+
+/**
+ * 외부에서 붙여넣은 코드의 블록 중 일반 사용자 화면에 안전하게 넣을 수 있는 것만 남긴다.
+ * 서식 문단·사진 묶음(http/https 주소만)·유튜브·구분선만 허용하고, 원본 HTML 블록과 표현 불가 문단은 건너뛴다.
+ */
+export function filterPastedBlocksForUser(blocks: ContentBlock[]): { blocks: ContentBlock[]; skipped: number } {
+  const kept: ContentBlock[] = []
+  let skipped = 0
+  for (const b of blocks) {
+    if (b.type === 'text') {
+      if (!b.html.trim()) continue
+      if (classifyBlockFidelity(b.html).convertible) kept.push(b)
+      else skipped++
+    } else if (b.type === 'image') {
+      const images = b.images.filter((im) => /^https?:\/\//i.test(im.url))
+      if (images.length > 0) kept.push({ ...b, images })
+      else skipped++
+      if (images.length < b.images.length && images.length > 0) skipped++
+    } else if (b.type === 'youtube') {
+      if (/^[\w-]{11}$/.test(b.videoId)) kept.push(b)
+      else skipped++
+    } else if (b.type === 'divider') {
+      kept.push(b)
+    } else {
+      skipped++
+    }
+  }
+  return { blocks: kept, skipped }
 }

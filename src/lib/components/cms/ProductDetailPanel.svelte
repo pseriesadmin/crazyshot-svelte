@@ -1259,7 +1259,8 @@
     // 대기 중인 편집(디바운스 250ms)을 즉시 반영하고 직렬화 누락 여부를 점검 — 변경이 없으면 원본 그대로
     const flushed = contentEditorRef?.flush()
     if (flushed && !flushed.ok) {
-      csToast.error('본문을 저장 형식으로 변환하는 중 내용이 달라져 저장을 멈췄어요. 새로고침 후 다시 시도해주세요.')
+      // 코드 화면의 형식 오류는 편집기가 이미 구체 사유를 알렸으므로 일반 문구는 띄우지 않는다
+      if (!flushed.reported) csToast.error('본문을 저장 형식으로 변환하는 중 내용이 달라져 저장을 멈췄어요. 새로고침 후 다시 시도해주세요.')
       return
     }
     const blocksToSave = flushed?.blocks ?? localContentBlocks
@@ -2730,6 +2731,7 @@
               bind:keywords={localKeywords}
               bind:cardKeywords={localCardKeywords}
               variant="cms"
+              previewHref={`/products/${product.parent_product_id ?? product.id}`}
               readonly={isChildProduct}
               placeholder="상품설명을 입력하세요"
             />
