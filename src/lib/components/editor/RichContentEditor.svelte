@@ -20,6 +20,7 @@
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import MediaViewer from '$lib/components/common/MediaViewer.svelte'
   import type { MediaViewerItem } from '$lib/types/media-viewer'
+  import type { PastedDataImage } from '$lib/utils/contentBlocksTiptap'
   import { allowedHandleSide, pointerExtent, visibleBandOf, barPlacementOf, handleSpanOf, createHandlePref, handleSpanXOf, barLeftOf, intersectClipBoxes, IMAGE_BAR_HEIGHT, type ClipBox } from '$lib/modules/doc-editor/core/imageTools'
   import KeywordTagInput from './KeywordTagInput.svelte'
   import '$lib/styles/rich-content.css'
@@ -156,7 +157,7 @@
     from: number
     nodeSize: number
     attrs: Record<string, unknown>
-    preview?: { html: string; textMatches: boolean; lostMedia: number; doc: JSONContent }
+    preview?: { html: string; textMatches: boolean; lostMedia: number; doc: JSONContent; content: JSONContent[]; dataImages: PastedDataImage[] }
     ack: boolean
   }
   let legacyDlg = $state<LegacyDialog | null>(null)
@@ -242,34 +243,38 @@
   $effect(() => {
     const root = rootEl
     if (!root) return
+    // ⛔ 브라우저 이벤트 안에서 $state 를 바로 쓰지 않고 한 틱 미룬다 — 이 이벤트들은 DOM 이 바뀌는 도중(블록 이펙트 실행 중, 예: 포커스된 요소 제거로 생기는 focusout)에
+    //   동기로 올 수 있고, 그때 상태를 쓰면 Svelte 가 state_unsafe_mutation 오류를 낸다(코드 붙여넣기 등록 시 콘솔 오류로 확인).
+    const defer = (fn: () => void) => queueMicrotask(fn)
     const over = (e: PointerEvent) => {
       if (e.pointerType === 'touch') return
       const b = tipTarget(e)
-      if (b) showTip(b)
+      if (b) defer(() => showTip(b))
     }
     const out = (e: PointerEvent) => {
-      if (e.pointerType !== 'touch' && tipTarget(e)) hideTip()
+      if (e.pointerType !== 'touch' && tipTarget(e)) defer(hideTip)
     }
     const down = (e: PointerEvent) => {
       if (e.pointerType !== 'touch') return
       const b = tipTarget(e)
-      if (b) showTip(b, 1400)
+      if (b) defer(() => showTip(b, 1400))
     }
     const focus = (e: FocusEvent) => {
       const b = tipTarget(e)
-      if (b && b.matches(':focus-visible')) showTip(b)
+      if (b && b.matches(':focus-visible')) defer(() => showTip(b))
     }
+    const blur = () => defer(hideTip)
     root.addEventListener('pointerover', over)
     root.addEventListener('pointerout', out)
     root.addEventListener('pointerdown', down, true)
     root.addEventListener('focusin', focus)
-    root.addEventListener('focusout', hideTip)
+    root.addEventListener('focusout', blur)
     return () => {
       root.removeEventListener('pointerover', over)
       root.removeEventListener('pointerout', out)
       root.removeEventListener('pointerdown', down, true)
       root.removeEventListener('focusin', focus)
-      root.removeEventListener('focusout', hideTip)
+      root.removeEventListener('focusout', blur)
       clearTimeout(tipTimer)
     }
   })
@@ -412,6 +417,7 @@
   }
 
   async function runRcPaste(parsed: ContentBlock[]) {
+    await Promise.resolve() // 붙여넣기 이벤트가 끝난 뒤에 상태(uploading 등)를 쓰고 문서에 넣는다(이벤트 도중 반응형 상태 쓰기 금지)
     if (!editor || !conv) return
     const c = conv
     const admin = allowRawHtml
@@ -1085,7 +1091,7 @@
       from: sel.pos,
       nodeSize: sel.node.nodeSize,
       attrs: { ...sel.node.attrs },
-      preview: mode === 'convert' ? conv.previewConversion(html) : undefined,
+      preview: mode === 'convert' ? conv.previewLegacyConvert(html) : undefined,
       ack: false,
     }
   }
@@ -1109,12 +1115,60 @@
     legacyDlg = null
   }
 
-  function applyLegacyConvert() {
-    if (!editor || !legacyDlg?.preview) return
-    const { from, nodeSize, preview } = legacyDlg
+  async function applyLegacyConvert() {
+    if (!editor || !conv || !legacyDlg?.preview) return
+    const { from, nodeSize, preview, attrs } = legacyDlg
     if ((!preview.textMatches || preview.lostMedia > 0) && !legacyDlg.ack) return
-    editor.chain().focus().insertContentAt({ from, to: from + nodeSize }, preview.doc.content ?? []).run()
+    const blockId = String(attrs.id ?? '')
+    let content = preview.content
+    let dropped = 0
     legacyDlg = null
+    if (preview.dataImages.length > 0) {
+      // 코드 안에 직접 들어 있는 사진(data:)은 이 글의 사진 저장소에 올린 뒤 그 주소로 바꿔 넣는다
+      // 올리는 동안은 편집을 잠가 위치가 바뀌지 않게 한다(올려둔 사진이 글에 못 쓰이고 남는 일 방지)
+      const ed = editor
+      ed.setEditable(false)
+      uploading += preview.dataImages.length
+      const urlByToken: Record<string, string | null> = {}
+      try {
+        for (const im of preview.dataImages) {
+          try {
+            const bytes = Uint8Array.from(atob(im.base64), (ch) => ch.charCodeAt(0))
+            const ext = im.mime === 'image/jpeg' ? 'jpg' : im.mime.slice(6)
+            const item = await uploadOne(new File([bytes], `converted.${ext}`, { type: im.mime }))
+            urlByToken[im.token] = item?.url ?? null
+          } catch {
+            urlByToken[im.token] = null
+          } finally {
+            uploading -= 1
+          }
+        }
+      } finally {
+        ed.setEditable(!readonly)
+      }
+      const applied = conv.applyUploadedImages(content, urlByToken)
+      content = applied.content
+      dropped = applied.dropped
+    }
+    if (!editor) return
+    // 같은 블록(id 일치)을 다시 찾아 바꾼다 — 위치가 바뀌었어도 다른 블록을 덮어쓰지 않는다
+    let target = { pos: from, size: nodeSize }
+    let found = false
+    editor.state.doc.descendants((n, pos) => {
+      if (found) return false
+      if (n.type.name === 'legacyHtml' && String(n.attrs.id ?? '') === blockId) {
+        target = { pos, size: n.nodeSize }
+        found = true
+        return false
+      }
+      return true
+    })
+    if (!found) {
+      csToast.warning('변환하는 동안 원본 블록이 사라져 적용하지 못했어요.')
+      return
+    }
+    editor.chain().focus().insertContentAt({ from: target.pos, to: target.pos + target.size }, content).run()
+    if (dropped > 0) csToast.warning(`사진 ${dropped}개를 올리지 못해 건너뛰었어요.`)
   }
 
   // ── 툴바 상태·명령 ──────────────────────────────────

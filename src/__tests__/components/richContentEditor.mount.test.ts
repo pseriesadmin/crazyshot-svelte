@@ -752,6 +752,19 @@ describe('RichContentEditor — mount', () => {
       await wait()
       expect(target.querySelector('.rc-tip')).toBeNull()
     })
+    it('말풍선 상태는 브라우저 이벤트 안에서 바로 쓰지 않고 한 틱 뒤에 반영한다(이벤트 도중 상태 쓰기 오류 방지)', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }])
+      await ready()
+      const bold = btn('굵게')
+      fire(bold, 'pointerover', 'mouse')
+      expect(target.querySelector('.rc-tip')).toBeNull() // 이벤트가 끝나기 전에는 상태가 바뀌지 않는다
+      await wait()
+      expect(target.querySelector('.rc-tip')).toBeTruthy()
+      // 편집기 안 어디서든 focusout 이 와도 오류 없이 말풍선만 정리된다
+      target.querySelector('.rc-root')!.dispatchEvent(new Event('focusout', { bubbles: true }))
+      await wait()
+      expect(target.querySelector('.rc-tip')).toBeNull()
+    })
     it('글자로 이름이 보이는 버튼(사진)은 말풍선이 필요 없다', async () => {
       mountEditor([{ type: 'text', html: '<p>본문</p>' }])
       await ready()

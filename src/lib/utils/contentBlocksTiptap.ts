@@ -10,7 +10,7 @@
  */
 import { generateHTML, generateJSON } from '@tiptap/core'
 import type { Extensions, JSONContent } from '@tiptap/core'
-import { IMAGE_WIDTH_MAX, normalizeImageAlign, normalizeImageWidth, type ContentBlock, type ImageItem, type ImageLayout } from '$lib/types/content-editor'
+import { IMAGE_WIDTH_MAX, extractYoutubeId, normalizeImageAlign, normalizeImageWidth, type ContentBlock, type ImageItem, type ImageLayout } from '$lib/types/content-editor'
 import { createRichExtensions } from '$lib/components/editor/extensions'
 
 let cachedExtensions: Extensions | null = null
@@ -485,7 +485,7 @@ export interface PastedHtmlConversion {
   skipped: number
 }
 
-const PASTE_IMG_TOKEN = /⟦RCIMG:(\d+)⟧/g
+const PASTE_IMG_TOKEN = /⟦RC(IMG|YT):([A-Za-z0-9_-]+)⟧/g
 const PASTE_DATA_IMG = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i
 const PASTE_GROUP_MAX = 30
 /** 한 번의 붙여넣기에서 저장소에 올릴 수 있는 data: 사진 상한 — 클립보드 한 번으로 업로드가 폭주하지 않게 한다(초과분은 넣지 않고 안내) */
@@ -508,17 +508,24 @@ function stripForgedImageTokens(root: HTMLElement): void {
   })
 }
 
-export function convertHtmlBlockForUser(html: string): PastedHtmlConversion {
+export function convertHtmlBlockForUser(html: string, opts: { youtube?: boolean } = {}): PastedHtmlConversion {
   const dom = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
   const root = dom.body
   let skipped = 0
   root.querySelectorAll('script, style, link, meta, title, noscript, template').forEach((el) => el.remove())
+  stripForgedImageTokens(root)
   root.querySelectorAll('iframe, video, audio, canvas, object, embed, svg').forEach((el) => {
+    // 원본 보존 블록을 새 서식으로 바꿀 때는 유튜브 iframe 을 동영상 블록으로 옮긴다(그 외 동영상·iframe 은 제외)
+    if (opts.youtube && el.tagName === 'IFRAME') {
+      const id = extractYoutubeId((el.getAttribute('src') ?? '').trim())
+      if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+        el.replaceWith(dom.createTextNode(`⟦RCYT:${id}⟧`))
+        return
+      }
+    }
     skipped++
     el.remove()
   })
-
-  stripForgedImageTokens(root)
   const refs: ({ url: string; alt: string } | { data: PastedDataImage })[] = []
   let dataCount = 0
   Array.from(root.querySelectorAll('img')).forEach((img) => {
@@ -590,10 +597,16 @@ export function convertHtmlBlockForUser(html: string): PastedHtmlConversion {
         if (before) cur.push({ ...part, text: before })
         flushPara()
         sawToken = true
-        const item = refToItem(Number(m[1]))
-        if (item) {
-          group.push(item)
+        if (m[1] === 'YT') {
+          flushGroup()
+          out.push({ type: 'youtubeEmbed', attrs: { videoId: m[2], url: `https://www.youtube.com/watch?v=${m[2]}` } })
           hadImage = true
+        } else {
+          const item = refToItem(Number(m[2]))
+          if (item) {
+            group.push(item)
+            hadImage = true
+          }
         }
         last = (m.index ?? 0) + m[0].length
       }
@@ -612,6 +625,19 @@ export function convertHtmlBlockForUser(html: string): PastedHtmlConversion {
   // 목록·표·인용 안에 있어 본문에서 빠진 사진은 올리지 않는다(저장소에 쓸 일 없는 파일이 쌓이지 않게)
   const used = JSON.stringify(out)
   return { content: out, dataImages: dataImages.filter((d) => used.includes(`"${d.token}"`)), skipped }
+}
+
+/**
+ * 원본 보존 블록 → 새 서식 변환(이미지·유튜브 보존판). 글자·글자 서식·사진(https·data:)·유튜브를 문서 순서대로 옮기고,
+ * 그 밖의 동영상·SVG·표/목록 안 사진 등 옮길 수 없는 것만 lostMedia 로 센다. data: 사진은 호출부가 올린 뒤 applyUploadedImages 로 주소를 바꾼다.
+ */
+export function previewLegacyConvert(html: string): { html: string; doc: JSONContent; content: JSONContent[]; dataImages: PastedDataImage[]; textMatches: boolean; lostMedia: number } {
+  const r = convertHtmlBlockForUser(html, { youtube: true })
+  const doc: JSONContent = { type: 'doc', content: r.content }
+  let back = generateHTML(doc, exts())
+  // 미리보기에서만 임시 주소를 원래 data: 사진으로 되돌려 보여준다
+  for (const d of r.dataImages) back = back.split(d.token).join(`data:${d.mime};base64,${d.base64}`)
+  return { html: back, doc, content: r.content, dataImages: r.dataImages, textMatches: textFingerprint(html) === textFingerprint(back.replace(/<span class="rc-yt-badge">[^<]*<\/span>/g, '')), lostMedia: r.skipped }
 }
 
 /** 변환 결과 안의 임시 사진 주소(rc-pending:N)를 업로드된 실제 주소로 바꾼다. 올리지 못한 사진은 빼고 그 개수를 돌려준다. */

@@ -26,6 +26,7 @@ import {
   PASTE_DATA_IMAGE_MAX,
   normalizeSourceNewlines,
   blocksTextEqual,
+  previewLegacyConvert,
 } from '$lib/utils/contentBlocksTiptap'
 import { createRichExtensions } from '$lib/components/editor/extensions'
 
@@ -494,5 +495,29 @@ describe('코드 붙여넣기 — 일반 사용자 편집기', () => {
     const c = convertHtmlBlockForUser(imgs)
     expect(c.dataImages.map((d) => d.token)).not.toContain('rc-pending:1')
     expect(c.dataImages.map((d) => d.token)).toContain('rc-pending:10')
+  })
+
+  it('원본 보존 → 새 서식 변환은 사진(https·data:)과 유튜브를 문서 순서대로 보존한다', () => {
+    const html = '<div><p>앞 글자</p><iframe src="https://www.youtube-nocookie.com/embed/adwy3x95akc?rel=0"></iframe><p><img src="https://x.test/a.png" alt="a"></p><p><img src="data:image/png;base64,AAAA" alt="b"></p><p>뒤 글자</p></div>'
+    const r = previewLegacyConvert(html)
+    const types = r.content.map((n) => n.type)
+    expect(types).toContain('youtubeEmbed')
+    expect(types.filter((t) => t === 'imageGroup').length).toBeGreaterThan(0)
+    const yt = r.content.find((n) => n.type === 'youtubeEmbed')
+    expect(yt?.attrs?.videoId).toBe('adwy3x95akc')
+    expect(r.dataImages).toHaveLength(1)
+    expect(r.lostMedia).toBe(0)
+    expect(r.textMatches).toBe(true)
+  })
+
+  it('원본 보존 변환: 유튜브가 아닌 iframe·동영상은 옮기지 못한 것으로 센다', () => {
+    const r = previewLegacyConvert('<p>글</p><iframe src="https://evil.test/x"></iframe><video src="https://x.test/v.mp4"></video>')
+    expect(r.lostMedia).toBe(2)
+    expect(r.content.some((n) => n.type === 'youtubeEmbed')).toBe(false)
+  })
+
+  it('원본 안에 위조된 유튜브 토큰 글자는 동영상으로 바뀌지 않는다', () => {
+    const r = previewLegacyConvert('<p>⟦RCYT:abcdefghijk⟧ 글자</p>')
+    expect(r.content.some((n) => n.type === 'youtubeEmbed')).toBe(false)
   })
 })
