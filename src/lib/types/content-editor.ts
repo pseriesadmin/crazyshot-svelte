@@ -86,6 +86,7 @@ export function extractYoutubeId(url: string): string | null {
   const patterns = [
     /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&?#\s]{11})/,
     /youtube\.com\/shorts\/([^&?#\s]{11})/,
+    /youtube-nocookie\.com\/embed\/([^&?#\s"']{11})/, // 개인정보 보호 모드 퍼가기 코드
   ]
   for (const re of patterns) {
     const m = url.match(re)

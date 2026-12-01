@@ -141,7 +141,7 @@ describe('RichContentEditor — mount', () => {
     await ready()
     btn('동영상').click()
     await wait()
-    const input = target.querySelector<HTMLInputElement>('input[aria-label="유튜브 주소"]')!
+    const input = target.querySelector<HTMLTextAreaElement>('textarea[aria-label="유튜브 주소 또는 퍼가기 코드"]')!
     input.value = 'https://youtu.be/dQw4w9WgXcQ'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await wait()
@@ -149,6 +149,62 @@ describe('RichContentEditor — mount', () => {
     await wait(350)
     const out = api.flush()
     expect(out.blocks.some((b) => b.type === 'youtube' && b.videoId === 'dQw4w9WgXcQ')).toBe(true)
+  })
+
+  describe('동영상 입력 시트(주소·퍼가기 코드)', () => {
+    const typeVideo = async (text: string) => {
+      btn('동영상').click()
+      await wait()
+      const ta = target.querySelector<HTMLTextAreaElement>('textarea[aria-label="유튜브 주소 또는 퍼가기 코드"]')!
+      ta.value = text
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait()
+      return ta
+    }
+    const submitBtn = () => target.querySelector<HTMLButtonElement>('.rc-sheet .rc-video-submit')!
+
+    it('올바른 주소를 넣으면 미리보기 썸네일이 뜨고 삽입 버튼이 켜진다. 비었거나 잘못된 주소는 버튼이 꺼진다', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }])
+      await ready()
+      const ta = await typeVideo('')
+      expect(submitBtn().disabled).toBe(true)
+      expect(target.querySelector('.rc-sheet .rc-err')).toBeNull() // 비어 있을 때는 오류를 띄우지 않는다
+      ta.value = 'https://example.com/x'
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait()
+      expect(submitBtn().disabled).toBe(true)
+      expect(target.querySelector('.rc-sheet .rc-err')?.textContent).toContain('퍼가기 코드')
+      expect(target.querySelector('.rc-sheet .rc-video-thumb')).toBeNull()
+      ta.value = 'https://youtu.be/dQw4w9WgXcQ'
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait()
+      expect(submitBtn().disabled).toBe(false)
+      expect(target.querySelector<HTMLImageElement>('.rc-sheet .rc-video-thumb')?.src).toContain('/vi/dQw4w9WgXcQ/')
+      expect(target.querySelector('.rc-sheet .rc-err')).toBeNull()
+    })
+
+    it('퍼가기(iframe) 코드를 붙이면 영상 ID를 읽어 삽입하고 저장 주소는 대표 주소다', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }])
+      await ready()
+      await typeVideo('<iframe width="560" height="315" src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?si=abc" title="YouTube video player" allowfullscreen></iframe>')
+      expect(submitBtn().disabled).toBe(false)
+      target.querySelector<HTMLFormElement>('.rc-sheet form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await wait(350)
+      const yt = api.flush().blocks.find((b) => b.type === 'youtube')
+      expect(yt).toEqual({ type: 'youtube', videoId: 'dQw4w9WgXcQ', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' })
+    })
+
+    it('Enter는 올바른 입력일 때 삽입하고, Shift+Enter는 줄바꿈으로 둔다', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }])
+      await ready()
+      const ta = await typeVideo('https://youtu.be/dQw4w9WgXcQ')
+      const shift = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true })
+      ta.dispatchEvent(shift)
+      expect(shift.defaultPrevented).toBe(false)
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await wait(350)
+      expect(api.flush().blocks.some((b) => b.type === 'youtube')).toBe(true)
+    })
   })
 
   describe('이미지 묶음 편집', () => {
@@ -166,7 +222,7 @@ describe('RichContentEditor — mount', () => {
       await wait()
       btn('동영상').click()
       await wait()
-      const input = target.querySelector<HTMLInputElement>('input[aria-label="유튜브 주소"]')!
+      const input = target.querySelector<HTMLTextAreaElement>('textarea[aria-label="유튜브 주소 또는 퍼가기 코드"]')!
       input.value = 'https://youtu.be/dQw4w9WgXcQ'
       input.dispatchEvent(new Event('input', { bubbles: true }))
       await wait()
@@ -448,39 +504,87 @@ describe('RichContentEditor — mount', () => {
       expect(out.some((b) => b.type === 'text' && b.html === original)).toBe(true)
     })
 
-    it('CMS 변형: "HTML 블록 추가"로 원본 HTML을 서식 변환 없이 그대로 넣을 수 있고, 취소하면 빈 카드가 남지 않는다', async () => {
-      mountEditor([{ type: 'text', html: '<p>본문</p>' }], { variant: 'cms' })
+    it('CMS 변형: HTML 버튼은 캔버스를 코드 편집 화면으로 바꾸고, 고치지 않고 돌아오면 저장 구성이 원본 그대로다', async () => {
+      const original: ContentBlock[] = [
+        { type: 'text', html: '<p>앞<img src="https://x/a.png"><font color="#f00">빨강</font></p>' },
+        { type: 'html', content: '<div style="display:grid"><img src="data:image/png;base64,AAAA"></div>\n' },
+        { type: 'image', layout: 'collage', images: [{ url: 'https://x/1.png', alt: '' }], width: 60 },
+        { type: 'divider' },
+      ]
+      mountEditor(original, { variant: 'cms' })
       await ready()
       expect(target.querySelector('.rc-root')!.getAttribute('data-variant')).toBe('cms')
-      const addBtn = btn('HTML 블록 추가')
-
-      // 취소 → 카드 없음
-      addBtn.click()
+      btn('코드편집기').click()
       await wait()
-      expect(target.querySelector('.rc-modal')).toBeTruthy()
-      ;[...target.querySelectorAll<HTMLButtonElement>('.rc-modal button')].find((b) => b.textContent?.trim() === '취소')!.click()
+      const ta = target.querySelector<HTMLTextAreaElement>('textarea.rc-source')!
+      expect(ta).toBeTruthy()
+      expect(ta.value).toContain('<!--rc:html-->\n<div style="display:grid">')
+      expect(btn('기본편집기').textContent).toContain('기본편집기') // 코드 모드에서는 '기본편집기'로 바뀐다
+      btn('기본편집기').click() // 고치지 않고 돌아온다
       await wait()
-      expect(target.querySelector('.rc-modal')).toBeNull()
-      expect(target.querySelector('.rc-legacy')).toBeNull()
-
-      // 입력 후 적용 → html 블록으로 저장, 원본 문자열 그대로
-      const raw = '<div class="gemini"><h4>소제목</h4><p style="color:red">빨강<sup>2</sup></p></div>'
-      btn('HTML 블록 추가').click()
-      await wait()
-      const ta = target.querySelector<HTMLTextAreaElement>('.rc-modal textarea')!
-      ta.value = raw
-      ta.dispatchEvent(new Event('input', { bubbles: true }))
-      await wait()
-      ;[...target.querySelectorAll<HTMLButtonElement>('.rc-modal button')].find((b) => b.textContent?.trim() === '적용')!.click()
-      await wait(350)
-      const blocks = api.flush().blocks
-      expect(blocks.some((b) => b.type === 'html' && b.content === raw)).toBe(true)
+      expect(target.querySelector('textarea.rc-source')).toBeNull()
+      const out = api.flush()
+      expect(out.ok).toBe(true)
+      expect(JSON.stringify(out.blocks)).toBe(JSON.stringify(original))
     })
 
-    it('일반(user) 변형에는 "HTML 블록 추가" 버튼이 없다', async () => {
+    it('CMS 변형: 코드 화면에서 외부 HTML을 붙이면 돌아올 때 원본 보존 블록으로 한 글자도 바뀌지 않고 들어간다', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }], { variant: 'cms' })
+      await ready()
+      btn('코드편집기').click()
+      await wait()
+      const raw = '<div class="gemini"><h4>소제목</h4><p style="color:red">빨강<sup>2</sup></p></div>'
+      const ta = target.querySelector<HTMLTextAreaElement>('textarea.rc-source')!
+      ta.value = `${raw}\n${ta.value}`
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait()
+      const blocks = api.flush().blocks // 코드 화면에서 바로 저장해도 반영된다
+      expect(blocks[0]).toEqual({ type: 'html', content: raw })
+      expect(blocks.some((b) => b.type === 'text' && b.html.includes('본문'))).toBe(true)
+    })
+
+    it('CMS 변형: 코드 형식이 깨진 채 저장하면 저장이 멈추고 reported로 일반 문구 중복을 막는다', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }], { variant: 'cms' })
+      await ready()
+      btn('코드편집기').click()
+      await wait()
+      const ta = target.querySelector<HTMLTextAreaElement>('textarea.rc-source')!
+      ta.value += '<!--rc:image {oops}-->\n'
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait()
+      const out = api.flush()
+      expect(out.ok).toBe(false)
+      expect((out as { reported?: boolean }).reported).toBe(true)
+    })
+
+    it('CMS 변형: 줄바꿈(CRLF)이 든 기존 블록은 코드 화면에서 다른 블록을 고쳐도 원본 그대로 저장된다', async () => {
+      const crlf: ContentBlock = { type: 'html', content: '<div>\r\n줄바꿈</div>' }
+      mountEditor([crlf, { type: 'text', html: '<p>본문</p>' }], { variant: 'cms' })
+      await ready()
+      btn('코드편집기').click()
+      await wait()
+      const ta = target.querySelector<HTMLTextAreaElement>('textarea.rc-source')!
+      ta.value = ta.value.replace('<p>본문</p>', '<p>본문 수정</p>')
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait()
+      const out = api.flush().blocks
+      expect(out[0]).toEqual(crlf)
+      expect(out.some((b) => b.type === 'text' && b.html.includes('본문 수정'))).toBe(true)
+    })
+
+    it('CMS 변형: 코드로 바꿀 때 달라질 수 있는 본문은 코드 화면을 열지 않는다(저장 구성 보호)', async () => {
+      mountEditor([{ type: 'text', html: '<p>a</p><!--rc:html-->\n<p>b</p>' }], { variant: 'cms' })
+      await ready()
+      btn('코드편집기').click()
+      await wait()
+      expect(target.querySelector('textarea.rc-source')).toBeNull()
+      expect(api.flush().blocks).toEqual([{ type: 'text', html: '<p>a</p><!--rc:html-->\n<p>b</p>' }])
+    })
+
+    it('일반(user) 변형에는 "코드편집기" 버튼이 없다', async () => {
       mountEditor([{ type: 'text', html: '<p>본문</p>' }])
       await ready()
-      expect(target.querySelector('button[aria-label="HTML 블록 추가"]')).toBeNull()
+      expect(target.querySelector('button[aria-label="코드편집기"]')).toBeNull()
     })
   })
 
@@ -529,7 +633,7 @@ describe('RichContentEditor — mount', () => {
       for (let i = 0; i < 250 && !target.querySelector(".ProseMirror"); i++) await wait(20)
       btn('동영상').click()
       await wait()
-      const input = target.querySelector<HTMLInputElement>('input[aria-label="유튜브 주소"]')!
+      const input = target.querySelector<HTMLTextAreaElement>('textarea[aria-label="유튜브 주소 또는 퍼가기 코드"]')!
       input.value = 'https://youtu.be/dQw4w9WgXcQ'
       input.dispatchEvent(new Event('input', { bubbles: true }))
       await wait()
@@ -560,6 +664,199 @@ describe('RichContentEditor — mount', () => {
       const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
       box.dispatchEvent(space)
       expect(space.defaultPrevented).toBe(false)
+    })
+  })
+
+  describe('코드 붙여넣기(일반 사용자 편집기)', () => {
+    function pasteText(plain: string, html = '') {
+      const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+      const ev = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'clipboardData', {
+        value: { files: [], getData: (t: string) => (t === 'text/plain' ? plain : t === 'text/html' ? html : '') },
+      })
+      pm.dispatchEvent(ev)
+      return ev
+    }
+    it('표식 코드를 붙이면 글자 그대로가 아니라 본문(문단·사진 묶음)으로 변환되고, 원본 HTML 블록은 건너뛴다', async () => {
+      mountEditor([{ type: 'text', html: '<p></p>' }], { variant: 'user' })
+      await ready()
+      const code = '<!--rc:text-->\n<p>정말 조항</p>\n<!--rc:image {"layout":"individual","images":[{"alt":"a","url":"https://x/a.png"}]}-->\n<!--rc:html-->\n<div style="display:grid">외부</div>\n'
+      const ev = pasteText(code)
+      expect(ev.defaultPrevented).toBe(true)
+      await wait(350)
+      const out = api.flush().blocks
+      expect(out.some((b) => b.type === 'text' && b.html.includes('정말 조항'))).toBe(true)
+      expect(out.some((b) => b.type === 'image')).toBe(true)
+      expect(out.some((b) => b.type === 'html')).toBe(false)
+      expect(JSON.stringify(out)).not.toContain('rc:text')
+    })
+    it('일반 글자·HTML 붙여넣기는 건드리지 않는다', async () => {
+      mountEditor([{ type: 'text', html: '<p></p>' }], { variant: 'user' })
+      await ready()
+      pasteText('그냥 글자')
+      await wait(350)
+      expect(JSON.stringify(api.flush().blocks)).toContain('그냥 글자')
+      pasteText('<!--rc:text-->\n<p>서식째</p>', '<p>서식째</p>') // 서식째 복사는 기존 경로(표식 변환 안 함)
+      await wait(350)
+      const out = JSON.stringify(api.flush().blocks)
+      expect(out).toContain('서식째') // HTML이 함께 담긴 붙여넣기는 HTML 쪽이 쓰이는 기존 동작 그대로(표식 변환 경로를 타지 않는다)
+    })
+  })
+
+  describe('도구 버튼 이름 말풍선', () => {
+    const fire = (el: Element, type: string, pointerType: string) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'pointerType', { value: pointerType })
+      el.dispatchEvent(ev)
+    }
+    it('아이콘만 있는 도구 버튼에 마우스를 올리면 기능 이름 말풍선이 뜨고, 벗어나면 사라진다(기본 title 은 옮겨져 이중 표시가 없다)', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }])
+      await ready()
+      const bold = btn('굵게')
+      fire(bold, 'pointerover', 'mouse')
+      await wait()
+      expect(target.querySelector('.rc-tip')?.textContent).toContain('굵게')
+      expect(bold.hasAttribute('title')).toBe(false)
+      fire(bold, 'pointerout', 'mouse')
+      await wait()
+      expect(target.querySelector('.rc-tip')).toBeNull()
+    })
+    it('글자로 이름이 보이는 버튼(사진)은 말풍선이 필요 없다', async () => {
+      mountEditor([{ type: 'text', html: '<p>본문</p>' }])
+      await ready()
+      fire(btn('사진'), 'pointerover', 'mouse')
+      await wait()
+      expect(target.querySelector('.rc-tip')).toBeNull()
+    })
+    it('터치로 누르면 이름 말풍선이 잠시 뜨고 자동으로 사라진다. 사진 선택 도구줄의 대표 지정에도 뜬다', async () => {
+      mountEditor([{ type: 'image', layout: 'individual', images: [{ url: 'https://x/a.webp', alt: 'a' }] }])
+      await ready()
+      const editor = (target.querySelector<HTMLElement>('.ProseMirror') as unknown as { editor: import('@tiptap/core').Editor }).editor
+      editor.commands.setNodeSelection(0)
+      await wait()
+      const head = target.querySelector<HTMLButtonElement>('.rc-ctx button[aria-label="대표 지정"]')!
+      fire(head, 'pointerdown', 'touch')
+      await wait()
+      expect(target.querySelector('.rc-tip')?.textContent).toContain('대표 지정')
+    })
+  })
+
+  describe('도구 버튼 이름 말풍선 — 잔상·가장자리 보정', () => {
+    const fire = (el: Element, type: string, pointerType: string) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'pointerType', { value: pointerType })
+      el.dispatchEvent(ev)
+    }
+    it('마우스를 올린 채 도구줄이 사라지면(사진 선택 해제) 말풍선도 함께 사라진다', async () => {
+      mountEditor([{ type: 'image', layout: 'individual', images: [{ url: 'https://x/a.webp', alt: 'a' }] }])
+      await ready()
+      const editor = (target.querySelector<HTMLElement>('.ProseMirror') as unknown as { editor: import('@tiptap/core').Editor }).editor
+      editor.commands.setNodeSelection(0)
+      await wait()
+      fire(target.querySelector('.rc-ctx button[aria-label="대표 지정"]')!, 'pointerover', 'mouse')
+      await wait()
+      expect(target.querySelector('.rc-tip')).toBeTruthy()
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1) // 선택 해제 → 도구줄 제거(버튼에는 pointerout 이 오지 않는다)
+      await wait()
+      expect(target.querySelector('.rc-ctx')).toBeNull()
+      expect(target.querySelector('.rc-tip')).toBeNull()
+    })
+    it('화면 맨 왼쪽 버튼의 말풍선은 폭의 절반만큼 안쪽으로 보정돼 화면 밖으로 잘리지 않는다', async () => {
+      const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
+      Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return (this as HTMLElement).classList.contains('rc-tip') ? 100 : 0 } })
+      try {
+        mountEditor([{ type: 'text', html: '<p>본문</p>' }])
+        await ready()
+        const bold = btn('굵게')
+        bold.getBoundingClientRect = () => ({ left: 0, right: 10, top: 200, bottom: 230, width: 10, height: 30, x: 0, y: 200, toJSON: () => ({}) })
+        fire(bold, 'pointerover', 'mouse')
+        await wait(80)
+        const left = parseFloat((target.querySelector<HTMLElement>('.rc-tip')!).style.left)
+        expect(left).toBeGreaterThanOrEqual(58) // 8px 여백 + 말풍선 폭 100px 의 절반
+      } finally {
+        if (desc) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', desc)
+        else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
+      }
+    })
+  })
+
+  describe('대표 이미지 지정 — 말풍선(마우스·터치)과 함께 써도 정상 동작', () => {
+    const fire = (el: Element, type: string, pointerType: string) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'pointerType', { value: pointerType })
+      el.dispatchEvent(ev)
+    }
+    it('올림·터치 직후 눌러도 대표가 한 장만 지정·해제되고 저장 구성에 isHead 가 그대로 반영된다', async () => {
+      mountEditor([
+        { type: 'image', layout: 'individual', images: [{ url: 'https://x/a.webp', alt: 'a' }], width: 50, align: 'left' },
+        { type: 'image', layout: 'individual', images: [{ url: 'https://x/b.webp', alt: 'b', isHead: true }] },
+      ])
+      await ready()
+      const editor = (target.querySelector<HTMLElement>('.ProseMirror') as unknown as { editor: import('@tiptap/core').Editor }).editor
+      editor.commands.setNodeSelection(0)
+      await wait()
+      const ctx = (label: string) => target.querySelector<HTMLButtonElement>(`.rc-ctx button[aria-label="${label}"]`)!
+      const heads = () => api.flush().blocks.flatMap((b) => (b.type === 'image' ? b.images : [])).filter((i) => i.isHead).map((i) => i.alt)
+
+      fire(ctx('대표 지정'), 'pointerover', 'mouse') // 말풍선이 title 을 data-tip 으로 옮긴 뒤에도
+      await wait()
+      expect(target.querySelector('.rc-tip')?.textContent).toBe('대표 지정')
+      ctx('대표 지정').click()
+      await wait(350)
+      expect(heads()).toEqual(['a']) // 기존 대표(b)는 해제되고 a 한 장만 대표
+
+      fire(ctx('대표 해제'), 'pointerdown', 'touch') // 터치 직후에도 라벨이 '대표 해제'로 바뀌어 있고
+      await wait()
+      expect(target.querySelector('.rc-tip')?.textContent).toBe('대표 해제')
+      ctx('대표 해제').click()
+      await wait(350)
+      expect(heads()).toEqual([])
+    })
+  })
+
+  describe('미리보기 버튼', () => {
+    it('previewHref가 있으면 삽입 도구줄 오른쪽 끝에 생기고 누르면 새 창으로 연다', async () => {
+      const opened: unknown[][] = []
+      const orig = window.open
+      window.open = ((...a: unknown[]) => { opened.push(a); return null }) as typeof window.open
+      try {
+        mountEditor([{ type: 'text', html: '<p>가</p>' }], { variant: 'cms', previewHref: '/products/abc' })
+        await ready()
+        const btns = [...target.querySelectorAll<HTMLButtonElement>('.rc-toolbar-ins button')]
+        expect(btns[btns.length - 1].textContent).toContain('미리보기')
+        btns[btns.length - 1].click()
+        expect(opened[0]?.[0]).toBe('/products/abc')
+        expect(opened[0]?.[1]).toBe('_blank')
+      } finally {
+        window.open = orig
+      }
+    })
+    it('previewHref가 없으면 버튼이 없다', async () => {
+      mountEditor([{ type: 'text', html: '<p>가</p>' }], { variant: 'cms' })
+      await ready()
+      expect([...target.querySelectorAll('button')].some((b) => b.textContent?.includes('미리보기'))).toBe(false)
+    })
+  })
+
+  describe('원본 HTML 변환 — 이미지 손실 경고', () => {
+    it('글자가 같아도 이미지가 사라지면 경고를 보이고 확인 체크 전에는 변환 적용이 막힌다', async () => {
+      mountEditor([{ type: 'html', content: '<div><h1>제목</h1><img src="https://x.test/a.png"><img src="https://x.test/b.png"></div>' }], { variant: 'cms' })
+      await ready()
+      const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+      const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+      let pos = -1
+      editor.state.doc.descendants((n, p) => { if (n.type.name === 'legacyHtml' && pos < 0) pos = p })
+      editor.commands.setNodeSelection(pos)
+      await wait(50)
+      ;[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('새 서식으로 변환'))!.click()
+      await wait(300)
+      const warn = target.querySelector('.rc-modal .rc-err')
+      expect(warn?.textContent).toContain('이미지·동영상 2개가 사라져요')
+      const apply = [...target.querySelectorAll<HTMLButtonElement>('.rc-modal button')].find((b) => b.textContent?.includes('변환 적용'))!
+      expect(apply.disabled).toBe(true)
+      target.querySelector<HTMLInputElement>('.rc-modal input[type=checkbox]')!.click()
+      await wait(50)
+      expect(apply.disabled).toBe(false)
     })
   })
 

@@ -10,6 +10,12 @@ import {
   textFingerprint,
   verifySerialization,
   previewConversion,
+  blocksToSource,
+  sourceToBlocks,
+  restoreUnchangedBlocks,
+  looksLikeRcSource,
+  filterPastedBlocksForUser,
+  normalizeSourceNewlines,
   blocksTextEqual,
 } from '$lib/utils/contentBlocksTiptap'
 import { createRichExtensions } from '$lib/components/editor/extensions'
@@ -145,6 +151,12 @@ describe('previewConversion / verifySerialization', () => {
   it('강제 변환 미리보기는 글자 일치 여부를 알려준다', () => {
     expect(previewConversion('<p>가나다</p>').textMatches).toBe(true)
     expect(previewConversion('<p>본문<style>.a{color:red}</style></p>').textMatches).toBe(false)
+  })
+  it('글자가 같아도 사라지는 이미지·동영상 개수를 알려준다', () => {
+    const r = previewConversion('<div><h1>제목</h1><img src="data:image/png;base64,AAAA"><img src="https://x.test/a.png"><svg></svg></div>')
+    expect(r.textMatches).toBe(true)
+    expect(r.lostMedia).toBe(3)
+    expect(previewConversion('<p>가나다</p>').lostMedia).toBe(0)
   })
   it('저장 직전 점검은 정상 문서에서 통과한다', () => {
     const doc = blocksToDoc([{ type: 'text', html: NIKON_LIKE }, { type: 'text', html: GEMINI_CHIP }])
@@ -293,5 +305,78 @@ describe('원본 그대로 불러온 본문의 위험 링크', () => {
     const html = (out[0] as { html: string }).html
     expect(html).not.toMatch(/javascript:/i)
     expect(html).toContain('클릭')
+  })
+})
+
+describe('HTML 코드 모드 — 블록 ↔ 코드 무손실 왕복', () => {
+  const sample: ContentBlock[] = [
+    { type: 'text', html: '<p style="text-align:center">가나다</p>\n<h2>제목</h2>' },
+    { type: 'html', content: '<link href="https://f.test/a.css" rel="stylesheet">\n<div style="display:grid"><img src="data:image/png;base64,AAAA=="></div>\n' },
+    { type: 'image', layout: 'collage', images: [{ url: 'https://x/a.png', alt: '가 -->' , isHead: true }, { url: 'https://x/b.png', alt: '' }], width: 60, align: 'left' },
+    { type: 'youtube', videoId: 'dQw4w9WgXcQ', url: 'https://youtu.be/dQw4w9WgXcQ' },
+    { type: 'divider' },
+    { type: 'text', html: '' },
+  ]
+  it('모든 블록 종류가 한 글자도 바뀌지 않고 왕복한다', () => {
+    const src = blocksToSource(sample)
+    expect(src).not.toBeNull()
+    const back = sourceToBlocks(src as string)
+    expect(back.ok && JSON.stringify(back.blocks)).toBe(JSON.stringify(sample))
+  })
+  it('600KB 원본 HTML 블록도 왕복한다', () => {
+    const big: ContentBlock[] = [{ type: 'html', content: `<img src="data:image/png;base64,${'A'.repeat(600000)}">` }]
+    const src = blocksToSource(big)
+    expect(src).not.toBeNull()
+    const back = sourceToBlocks(src as string)
+    expect(back.ok && (back.blocks[0] as { content: string }).content).toBe((big[0] as { content: string }).content)
+  })
+  it('표식 문자열이 본문에 섞여 왕복이 깨질 블록은 코드 모드 진입을 거부한다(null)', () => {
+    expect(blocksToSource([{ type: 'text', html: '<p>a</p><!--rc:html-->\n<p>b</p>' }])).toBeNull()
+  })
+  it('표식 없는 외부 HTML을 앞에 붙이면 원본 보존 블록으로 담긴다', () => {
+    const r = sourceToBlocks('<div style="display:flex">외부</div>\n<!--rc:text-->\n<p>가</p>\n')
+    expect(r.ok && JSON.stringify(r.blocks)).toBe(JSON.stringify([{ type: 'html', content: '<div style="display:flex">외부</div>' }, { type: 'text', html: '<p>가</p>' }]))
+  })
+  it('깨진 표식 값은 오류로 알려준다', () => {
+    expect(sourceToBlocks('<!--rc:image {"layout":"x"}-->\n').ok).toBe(false)
+    expect(sourceToBlocks('<!--rc:image {oops}-->\n').ok).toBe(false)
+  })
+  it('줄바꿈(CRLF)이 든 기존 블록은 코드 화면(LF)을 거쳐도, 고치지 않은 블록은 원본 바이트 그대로 돌아온다', () => {
+    const orig: ContentBlock[] = [{ type: 'text', html: '<p>가</p>\r\n<p>나</p>' }, { type: 'html', content: '<div>\r\nx</div>' }]
+    const src = blocksToSource(orig)
+    expect(src).not.toBeNull()
+    const edited = normalizeSourceNewlines(src as string) + '<!--rc:divider-->\n'
+    const r = sourceToBlocks(edited)
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      const out = restoreUnchangedBlocks(r.blocks, orig)
+      expect(out[0]).toEqual(orig[0])
+      expect(out[1]).toEqual(orig[1])
+      expect(out[2]).toEqual({ type: 'divider' })
+    }
+  })
+})
+
+describe('코드 붙여넣기 — 일반 사용자 편집기', () => {
+  it('표식 코드로 시작하는 글자만 코드로 판별한다', () => {
+    expect(looksLikeRcSource('<!--rc:text-->\n<p>a</p>\n')).toBe(true)
+    expect(looksLikeRcSource('  \n<!--rc:image {"layout":"individual","images":[]}-->')).toBe(true)
+    expect(looksLikeRcSource('<p>그냥 HTML</p>')).toBe(false)
+    expect(looksLikeRcSource('안녕 <!--rc:text-->')).toBe(false)
+  })
+  it('서식 문단·사진·유튜브·구분선만 남기고 원본 HTML·위험 주소·표현 불가 문단은 건너뛴다', () => {
+    const r = filterPastedBlocksForUser([
+      { type: 'text', html: '<p>정상</p>' },
+      { type: 'html', content: '<div style="display:grid">x</div>' },
+      { type: 'text', html: '<p><img src="https://x/a.png">그림</p>' },
+      { type: 'image', layout: 'individual', images: [{ url: 'https://x/a.png', alt: '' }, { url: 'javascript:alert(1)', alt: '' }] },
+      { type: 'image', layout: 'individual', images: [{ url: 'data:image/png;base64,AAAA', alt: '' }] },
+      { type: 'youtube', videoId: 'dQw4w9WgXcQ', url: '' },
+      { type: 'youtube', videoId: '"><x>', url: '' },
+      { type: 'divider' },
+    ])
+    expect(r.blocks.map((b) => b.type)).toEqual(['text', 'image', 'youtube', 'divider'])
+    expect((r.blocks[1] as { images: unknown[] }).images).toHaveLength(1)
+    expect(r.skipped).toBe(5) // 원본 HTML 1 + 표현 불가 문단 1 + 위험 주소 사진 1 + data 사진 묶음 1 + 잘못된 유튜브 1
   })
 })

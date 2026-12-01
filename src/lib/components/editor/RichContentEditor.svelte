@@ -40,6 +40,8 @@
     readonly?: boolean
     /** 내용이 바뀔 때(디바운스 후 blocks 갱신 시) 호출 */
     onchange?: () => void
+    /** 지정하면 삽입 도구줄 오른쪽 끝에 '미리보기'가 생기고, 누르면 이 주소(고객 화면)를 새 브라우저 창으로 연다 */
+    previewHref?: string
   }
 
   let {
@@ -52,7 +54,12 @@
     showKeywords = true,
     readonly = false,
     onchange,
+    previewHref,
   }: Props = $props()
+
+  function openPreview() {
+    if (previewHref) window.open(previewHref, '_blank', 'noopener')
+  }
 
   // ── 상태 ────────────────────────────────────────────
   let host = $state<HTMLDivElement | null>(null)
@@ -133,20 +140,20 @@
   // 시트 입력값
   let linkUrl = $state('')
   let videoUrl = $state('')
-  let videoErr = $state('')
+  // 유튜브 주소 또는 퍼가기(iframe) 코드 — 입력하는 즉시 영상 ID를 읽어 미리보기·오류·삽입 버튼 상태에 반영한다
+  const videoId = $derived(extractYoutubeId(videoUrl.trim()))
+  const videoErr = $derived(videoUrl.trim() && !videoId ? '유튜브 주소(youtube.com / youtu.be) 또는 퍼가기 코드를 넣어주세요.' : '')
   let tableRows = $state(3)
   let tableCols = $state(3)
 
   // 원본 보존 블록 다이얼로그
   interface LegacyDialog {
-    /** 방금 '+ HTML'로 만든 빈 블록 — 취소하면 빈 카드를 남기지 않고 지운다 */
-    isNew?: boolean
     mode: 'edit' | 'convert'
     html: string
     from: number
     nodeSize: number
     attrs: Record<string, unknown>
-    preview?: { html: string; textMatches: boolean; doc: JSONContent }
+    preview?: { html: string; textMatches: boolean; lostMedia: number; doc: JSONContent }
     ack: boolean
   }
   let legacyDlg = $state<LegacyDialog | null>(null)
@@ -176,10 +183,101 @@
     '🌸', '🌊', '⛅', '🌙', '🌈', '🍕', '☕', '🍀',
   ]
 
+  // ── 도구 버튼 이름 버블 ──────────────────────────────
+  // 도구줄 버튼에 마우스를 올리거나(PC)·길게/짧게 누르거나(터치)·키보드로 포커스하면 기능 이름을 바로 말풍선으로 보여 준다.
+  // 기본 title 툴팁은 늦게 뜨고 터치에선 보이지 않아, 첫 접촉 때 title 을 data-tip 으로 옮겨 이중 표시를 막는다.
+  let rootEl = $state<HTMLDivElement | null>(null)
+  let tip = $state<{ text: string; x: number; y: number; below: boolean } | null>(null)
+  let tipTimer: ReturnType<typeof setTimeout> | undefined
+  let tipEl = $state<HTMLDivElement | null>(null) // 말풍선 요소 — 폭을 재서 화면 가장자리에서 잘리지 않게 한다
+  let tipBtn: HTMLButtonElement | null = null // 말풍선을 띄운 버튼 — 사라지거나 꺼지면 말풍선도 치운다
+
+  function tipTarget(e: Event): HTMLButtonElement | null {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button')
+    if (!btn || !btn.closest('.rc-ctx, .rc-toolbar-wrap, .rc-mbar')) return null
+    return btn
+  }
+  function showTip(btn: HTMLButtonElement, autoHideMs = 0) {
+    if (btn.hasAttribute('title')) {
+      btn.dataset.tip = btn.getAttribute('title') ?? ''
+      btn.removeAttribute('title')
+    }
+    const text = btn.dataset.tip || btn.getAttribute('aria-label') || ''
+    // 화면에 글자로 이미 이름이 보이는 버튼(사진·동영상·표 등)은 말풍선이 필요 없다
+    const visible = (btn.textContent ?? '').trim()
+    if (!text || (visible.length >= 2 && text.includes(visible))) return // B·U·+ 같은 한 글자 기호는 이름이 아니므로 말풍선을 보인다
+    const r = btn.getBoundingClientRect()
+    const below = r.top < 48
+    tipBtn = btn
+    tip = { text, x: r.left + r.width / 2, y: below ? r.bottom + 8 : r.top - 8, below } // x 는 중심점 — 가장자리 보정은 아래 $effect 가 말풍선 폭을 잰 뒤 한다
+    clearTimeout(tipTimer)
+    if (autoHideMs > 0) tipTimer = setTimeout(hideTip, autoHideMs)
+  }
+  function hideTip() {
+    clearTimeout(tipTimer)
+    tipBtn = null
+    tip = null
+  }
+  // 말풍선(중심 정렬)이 화면 좌우 8px 안에 들어오도록 폭의 절반만큼 안쪽으로 보정한다
+  $effect(() => {
+    const el = tipEl
+    const t = tip
+    if (!el || !t) return
+    const half = el.offsetWidth / 2
+    const x = Math.max(8 + half, Math.min(t.x, window.innerWidth - 8 - half))
+    if (Math.abs(x - t.x) > 0.5) tip = { ...t, x }
+  })
+  // 마우스를 올린 채 도구줄이 사라지거나(선택 해제·삭제·모바일 바 닫힘) 버튼이 꺼지면 말풍선도 함께 치운다
+  $effect(() => {
+    void tick
+    void ctxKind
+    void showMobileBar
+    void htmlMode
+    void sheet
+    if (tip && tipBtn && (!tipBtn.isConnected || tipBtn.disabled)) hideTip()
+  })
+  $effect(() => {
+    const root = rootEl
+    if (!root) return
+    const over = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return
+      const b = tipTarget(e)
+      if (b) showTip(b)
+    }
+    const out = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' && tipTarget(e)) hideTip()
+    }
+    const down = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return
+      const b = tipTarget(e)
+      if (b) showTip(b, 1400)
+    }
+    const focus = (e: FocusEvent) => {
+      const b = tipTarget(e)
+      if (b && b.matches(':focus-visible')) showTip(b)
+    }
+    root.addEventListener('pointerover', over)
+    root.addEventListener('pointerout', out)
+    root.addEventListener('pointerdown', down, true)
+    root.addEventListener('focusin', focus)
+    root.addEventListener('focusout', hideTip)
+    return () => {
+      root.removeEventListener('pointerover', over)
+      root.removeEventListener('pointerout', out)
+      root.removeEventListener('pointerdown', down, true)
+      root.removeEventListener('focusin', focus)
+      root.removeEventListener('focusout', hideTip)
+      clearTimeout(tipTimer)
+    }
+  })
+
   // ── 외부 제어 (bind:this) ───────────────────────────
   /** 저장 직전 호출: 대기 중인 변경을 즉시 반영하고 직렬화 누락 여부를 점검한다. */
-  export function flush(): { blocks: ContentBlock[]; ok: boolean } {
+  export function flush(): { blocks: ContentBlock[]; ok: boolean; reported?: boolean } {
     if (!editor || !conv) return { blocks, ok: true }
+    // 코드 모드에서 고친 내용이 있으면 먼저 문서에 반영한다(형식 오류면 저장하지 않고 알려준다)
+    // reported: 코드 형식 오류는 applyHtmlSource가 이미 구체 사유를 알렸으므로 호출부가 일반 문구를 또 띄우지 않게 한다
+    if (htmlMode && htmlSource !== htmlOrig && !applyHtmlSource()) return { blocks, ok: false, reported: true }
     if (!dirty) return { blocks, ok: true } // 무변경 저장 = 원본 그대로
     clearTimeout(syncTimer)
     syncPending = false // 저장이 최신 문서를 직접 직렬화하므로 정리 단계에서 같은 내용을 다시 덮어쓰지 않는다
@@ -200,6 +298,73 @@
 
   export function isDirty(): boolean {
     return dirty
+  }
+
+  // ── HTML 코드 모드 ──────────────────────────────────
+  // 본문 전체를 표식이 붙은 코드로 펼쳐 캔버스 자리에서 직접 편집한다. 들어갈 때 되돌려 비교해
+  // 한 글자라도 달라지면 들어가지 않으므로(저장된 구성은 그대로), 이미 등록된 상품설명이 훼손되지 않는다.
+  let htmlMode = $state(false)
+  let htmlSource = $state('')
+  let htmlOrig = '' // 들어간 순간의 코드 — 같으면 무변경(문서·dirty 그대로)
+  let htmlDirtyBefore = false
+  let htmlBlocksOrig: ContentBlock[] = [] // 들어간 순간의 저장 구성 — 고치지 않은 블록은 이 값 그대로 되돌린다
+
+  function enterHtmlMode() {
+    if (!editor || !conv || readonly) return
+    clearTimeout(syncTimer)
+    syncPending = false
+    // 무변경이면 DB에서 불러온 원본 blocks 그대로, 편집했다면 현재 문서를 저장 형식으로
+    const current = dirty ? conv.docToBlocks(editor.getJSON()) : ($state.snapshot(blocks) as ContentBlock[])
+    const src = conv.blocksToSource(current)
+    if (src === null) {
+      csToast.error('이 본문은 코드로 바꿀 때 달라질 수 있어 코드 화면을 열지 않았어요. 저장된 내용은 그대로예요.')
+      return
+    }
+    if (dirty) blocks = current
+    htmlDirtyBefore = dirty
+    htmlBlocksOrig = current
+    htmlOrig = conv.normalizeSourceNewlines(src) // 입력칸은 줄바꿈을 LF로 통일하므로 비교 기준도 같게
+    htmlSource = htmlOrig
+    sheet = null
+    editor.commands.blur()
+    htmlMode = true
+  }
+
+  /** 코드 → 문서 반영. 형식 오류면 코드 모드에 머물고 false */
+  function applyHtmlSource(): boolean {
+    if (!editor || !conv) return false
+    const r = conv.sourceToBlocks(htmlSource)
+    if (!r.ok) {
+      csToast.error(r.error)
+      return false
+    }
+    const next = conv.restoreUnchangedBlocks(r.blocks, htmlBlocksOrig)
+    editor.commands.setContent(conv.blocksToDoc(next), { emitUpdate: false })
+    blocks = next.length > 0 ? next : [{ type: 'text', html: '' }]
+    htmlBlocksOrig = next
+    htmlOrig = htmlSource
+    htmlDirtyBefore = true
+    dirty = true
+    onchange?.()
+    return true
+  }
+
+  function leaveHtmlMode() {
+    if (htmlSource !== htmlOrig && !applyHtmlSource()) return
+    if (htmlSource === htmlOrig && !htmlDirtyBefore) dirty = false // 고치지 않고 돌아오면 변경 없음 그대로(저장은 원본 그대로)
+    htmlMode = false
+    tick += 1
+  }
+
+  function toggleHtmlMode() {
+    if (htmlMode) leaveHtmlMode()
+    else enterHtmlMode()
+  }
+
+  function onHtmlSourceInput() {
+    if (htmlSource === htmlOrig) return
+    dirty = true
+    onchange?.()
   }
 
   // ── 동기화 ──────────────────────────────────────────
@@ -224,6 +389,23 @@
       .replace(/<(meta|link)\b[^>]*>/gi, '')
       .replace(/font-family\s*:[^;"]*;?/gi, '')
       .replace(/mso-[^;"]*;?/gi, '')
+  }
+
+  /** 표식 코드를 본문으로 변환해 커서 위치에 넣는다. 넣을 수 없는 블록(원본 HTML 등)은 건너뛰고 안내한다. 처리했으면 true */
+  function pasteRcCode(text: string): boolean {
+    if (!editor || !conv) return false
+    const r = conv.sourceToBlocks(text)
+    if (!r.ok) return false // 형식이 맞지 않으면 일반 글자 붙여넣기로 둔다
+    const { blocks: ok, skipped } = conv.filterPastedBlocksForUser(r.blocks)
+    if (ok.length === 0) {
+      csToast.warning('붙여넣은 코드에서 넣을 수 있는 내용이 없어요.')
+      return true
+    }
+    const content = conv.blocksToDoc(ok).content ?? []
+    editor.chain().focus().insertContent(content).run()
+    if (skipped > 0) csToast.warning(`붙여넣은 코드 중 ${skipped}개 블록은 이 화면에 넣을 수 없어 건너뛰었어요.`)
+    else csToast.success('코드를 본문으로 변환했어요.')
+    return true
   }
 
   // ── 사진 더블클릭 → 공통 이미지 뷰어(편집 포함) ──────────────
@@ -419,7 +601,7 @@
 
   const ctxKind = $derived.by(() => {
     void tick
-    if (!editor) return null
+    if (!editor || htmlMode) return null // 코드 모드에서는 선택 도구줄을 쓰지 않는다
     const sel = selectedNode()
     if (sel?.node.type.name === 'imageGroup') return 'image'
     if (sel?.node.type.name === 'legacyHtml') return 'legacy'
@@ -861,42 +1043,14 @@
     }
   }
 
-  /** 원본 HTML 블록 새로 추가(Gemini·imweb 등에서 복사한 HTML을 서식 변환 없이 그대로 보존해 넣는 용도) */
-  function addHtmlBlock() {
-    if (!editor) return
-    const id = `lg-new-${Date.now()}`
-    insertMedia({ type: 'legacyHtml', attrs: { html: '', kind: 'html', id } })
-    let pos = -1
-    editor.state.doc.descendants((n, p) => {
-      if (pos < 0 && n.type.name === 'legacyHtml' && n.attrs.id === id) pos = p
-      return pos < 0
-    })
-    if (pos < 0) return
-    editor.commands.setNodeSelection(pos)
-    const node = editor.state.doc.nodeAt(pos)
-    if (!node) return
-    legacyDlg = { isNew: true, mode: 'edit', html: '', from: pos, nodeSize: node.nodeSize, attrs: { ...node.attrs }, ack: false }
-  }
-
-  /** 다이얼로그 닫기 — 새로 만든 빈 HTML 블록이면 카드째 지운다 */
+  /** 다이얼로그 닫기 */
   function closeLegacyDialog() {
-    const d = legacyDlg
     legacyDlg = null
-    if (d?.isNew && editor) {
-      const node = editor.state.doc.nodeAt(d.from)
-      if (node && node.type.name === 'legacyHtml' && !String(node.attrs.html ?? '').trim()) {
-        editor.chain().focus().deleteRange({ from: d.from, to: d.from + node.nodeSize }).run()
-      }
-    }
   }
 
   function applyLegacyEdit() {
     if (!editor || !legacyDlg) return
     const { from, attrs, html } = legacyDlg
-    if (legacyDlg.isNew && !html.trim()) {
-      closeLegacyDialog()
-      return
-    }
     editor
       .chain()
       .focus()
@@ -911,7 +1065,7 @@
   function applyLegacyConvert() {
     if (!editor || !legacyDlg?.preview) return
     const { from, nodeSize, preview } = legacyDlg
-    if (!preview.textMatches && !legacyDlg.ack) return
+    if ((!preview.textMatches || preview.lostMedia > 0) && !legacyDlg.ack) return
     editor.chain().focus().insertContentAt({ from, to: from + nodeSize }, preview.doc.content ?? []).run()
     legacyDlg = null
   }
@@ -1018,14 +1172,12 @@
 
   function applyVideo() {
     if (!editor) return
-    const id = extractYoutubeId(videoUrl.trim())
-    if (!id) {
-      videoErr = '유튜브 주소(youtube.com / youtu.be)를 입력해주세요.'
-      return
-    }
-    insertMedia({ type: 'youtubeEmbed', attrs: { videoId: id, url: videoUrl.trim() } })
+    const id = videoId
+    if (!id) return
+    const raw = videoUrl.trim()
+    // 퍼가기 코드(<iframe …>)를 붙인 경우 코드 전체가 아니라 대표 주소를 저장한다
+    insertMedia({ type: 'youtubeEmbed', attrs: { videoId: id, url: raw.startsWith('<') ? `https://www.youtube.com/watch?v=${id}` : raw } })
     videoUrl = ''
-    videoErr = ''
     sheet = null
   }
 
@@ -1043,13 +1195,12 @@
       return
     }
     if (name === 'link' && editor) linkUrl = (editor.getAttributes('link').href as string | undefined) ?? ''
-    if (name === 'video') videoErr = ''
     if (name === 'alt' && groupAttrs) altText = groupAttrs.images[curIdx()]?.alt ?? ''
     if (e) {
       // 눌린 버튼 바로 아래(공간이 없으면 위)에 띄운다 — 툴바가 2줄이어도 첫 줄을 덮지 않는다
       const btn = (e.currentTarget as HTMLElement).getBoundingClientRect()
-      const SHEET_W = 260
-      const SHEET_H = 340
+      const SHEET_W = name === 'video' ? 360 : 260
+      const SHEET_H = name === 'video' ? 440 : 340
       sheetX = Math.max(8, Math.min(btn.left, window.innerWidth - SHEET_W - 8))
       sheetY = btn.bottom + 4 + SHEET_H > window.innerHeight ? Math.max(8, btn.top - SHEET_H - 4) : btn.bottom + 4
     }
@@ -1169,6 +1320,14 @@
           attributes: { class: 'rc-canvas rc-content', role: 'textbox', 'aria-multiline': 'true', 'aria-label': '본문 입력', spellcheck: 'false', autocorrect: 'off' },
           transformPastedHTML: cleanPastedHtml,
           handlePaste: (_view, event) => {
+            // 코드 편집 화면에서 복사한 표식 코드(<!--rc:…-->)는 글자 그대로가 아니라 본문으로 변환해 넣는다(일반 사용자 편집기)
+            const plain = event.clipboardData?.getData('text/plain') ?? ''
+            if (variant === 'user' && !readonly && !event.clipboardData?.getData('text/html') && conv?.looksLikeRcSource(plain)) {
+              if (pasteRcCode(plain)) {
+                event.preventDefault()
+                return true
+              }
+            }
             const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
             if (files.length === 0) return false
             // 엑셀·워드 복사처럼 텍스트/HTML이 함께 담긴 경우는 기본 붙여넣기를 우선(텍스트 유실 방지)
@@ -1217,6 +1376,17 @@
     return () => {
       destroyed = true
       clearTimeout(syncTimer)
+      // 코드 모드에서 고친 내용이 있으면 버리지 않고 반영한다(형식 오류면 반영하지 못함)
+      if (htmlMode && htmlSource !== htmlOrig && editor && conv) {
+        const r = conv.sourceToBlocks(htmlSource)
+        if (r.ok) {
+          const next = conv.restoreUnchangedBlocks(r.blocks, htmlBlocksOrig)
+          blocks = next.length > 0 ? next : [{ type: 'text', html: '' }]
+          onchange?.()
+        } else {
+          csToast.error(`코드 화면에서 고친 내용을 반영하지 못했어요. ${r.error}`)
+        }
+      } else
       // 대기 중인 편집이 있으면 버리지 않고 마지막으로 한 번 반영한다(탭을 바꿔 편집기가 사라져도 입력이 남도록)
       if (syncPending && editor && conv && !readonly) {
         syncPending = false
@@ -1341,7 +1511,8 @@
 {/snippet}
 
 <!-- 편집기 안 팝오버 폼(링크·유튜브·사진 설명·표)의 submit이 바깥 <form>(예: 상품 신규등록)의 제출로 번지지 않게 막는다 -->
-<div class="rc-root" data-variant={variant} class:rc-mobile={isMobile} onsubmit={(e) => e.stopPropagation()}>
+<div class="rc-root" bind:this={rootEl} data-variant={variant} class:rc-mobile={isMobile} onsubmit={(e) => e.stopPropagation()}>
+  {#if tip}<div class="rc-tip" bind:this={tipEl} class:rc-tip-below={tip.below} style={`left: ${tip.x}px; top: ${tip.y}px`} role="tooltip">{tip.text}</div>{/if}
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" multiple hidden onchange={(e) => void insertImages(pickedFiles(e), 'group')} />
   <input bind:this={attachInput} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" multiple hidden onchange={(e) => void insertImages(pickedFiles(e), 'each')} />
   <input bind:this={addToGroupInput} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" multiple hidden onchange={(e) => void addToGroup(pickedFiles(e))} />
@@ -1349,7 +1520,7 @@
   <!-- ═════════ PC / 태블릿 툴바 ═════════ -->
   {#if !isMobile && !readonly}
     <div class="rc-toolbar-wrap" style:top="{stickyTop}px" bind:this={toolbarWrap} role="toolbar" aria-label="서식 도구" tabindex="-1" onmousedown={keepSelection} onpointerdown={keepSelection}>
-      <div class="rc-toolbar rc-toolbar-fmt">
+      <div class="rc-toolbar rc-toolbar-fmt" inert={htmlMode}>
         <button type="button" class="rc-btn" aria-label="실행취소" title="실행취소 (Ctrl+Z)" disabled={!canHistory('undo')} onclick={() => editor?.chain().focus().undo().run()}>{@render icon('undo')}</button>
         <button type="button" class="rc-btn" aria-label="다시실행" title="다시실행 (Ctrl+Shift+Z)" disabled={!canHistory('redo')} onclick={() => editor?.chain().focus().redo().run()}>{@render icon('redo')}</button>
         <span class="rc-sep"></span>
@@ -1389,24 +1560,32 @@
       </div>
 
       <div class="rc-toolbar rc-toolbar-ins">
+        <div class="rc-ins-tools" inert={htmlMode}>
         <button type="button" class="rc-btn rc-btn-wide" aria-label="사진" disabled={!editor} onclick={() => photoInput.click()}>{@render icon('photo')}<span>사진</span></button>
         <button type="button" class="rc-btn rc-btn-wide" data-sheet-btn aria-label="동영상" disabled={!editor} onclick={(e) => openSheet('video', e)}>{@render icon('video')}<span>동영상</span></button>
         <button type="button" class="rc-btn rc-btn-wide" data-sheet-btn aria-label="이모지" disabled={!editor} onclick={(e) => openSheet('emoji', e)}>{@render icon('emoji')}<span>이모지</span></button>
         <button type="button" class="rc-btn rc-btn-wide" data-sheet-btn aria-label="표" disabled={!editor} onclick={(e) => openSheet('table', e)}>{@render icon('table')}<span>표</span></button>
         <button type="button" class="rc-btn rc-btn-wide" aria-label="구분선" disabled={!editor} onclick={() => insertMedia({ type: 'horizontalRule' })}>{@render icon('divider')}<span>구분선</span></button>
         <button type="button" class="rc-btn rc-btn-wide" aria-label="첨부" disabled={!editor} onclick={() => attachInput.click()}>{@render icon('attach')}<span>첨부</span></button>
+        </div>
         {#if variant === 'cms'}
-          <button type="button" class="rc-btn rc-btn-wide" aria-label="HTML 블록 추가" title="복사한 HTML을 서식 변환 없이 그대로 넣기" disabled={!editor} onclick={addHtmlBlock}><span class="rc-glyph">&lt;/&gt;</span><span>HTML</span></button>
+          <button type="button" class="rc-btn rc-btn-wide" aria-label={htmlMode ? '기본편집기' : '코드편집기'} title={htmlMode ? '서식 도구로 편집하는 기본 편집 화면으로 돌아가기' : '본문을 HTML 코드로 보고 직접 편집'} disabled={!editor} onclick={toggleHtmlMode}>{#if !htmlMode}<span class="rc-glyph">&lt;/&gt;</span>{/if}<span>{htmlMode ? '기본편집기' : '코드편집기'}</span></button>
         {/if}
         {#if uploading > 0}<span class="rc-chip" role="status">사진 업로드 중 ({uploading})</span>{/if}
+        {#if previewHref}
+          <button type="button" class="rc-btn rc-btn-wide rc-btn-preview" aria-label="미리보기" onclick={openPreview}><span>미리보기</span></button>
+        {/if}
       </div>
     </div>
   {/if}
 
   <!-- ═════════ 편집 캔버스 ═════════ -->
   <div class="rc-canvas-wrap" bind:this={canvasWrap} style:--rc-min-h="{canvasMinH}px">
-    <div class="rc-host" bind:this={host}></div>
-  {#if handleBox && groupAttrs && !readonly && showResizeHandles}
+    <div class="rc-host" bind:this={host} hidden={htmlMode}></div>
+    {#if htmlMode}
+      <textarea class="rc-source" bind:value={htmlSource} oninput={onHtmlSourceInput} aria-label="본문 HTML 코드" spellcheck="false" autocomplete="off"></textarea>
+    {/if}
+  {#if handleBox && groupAttrs && !readonly && showResizeHandles && !htmlMode}
     {@const showL = allowedHandleSide('l', groupAttrs.align)}
     {@const showR = allowedHandleSide('r', groupAttrs.align)}
     {#each [['nw', 'l', 0, 0], ['ne', 'r', 1, 0], ['sw', 'l', 0, 1], ['se', 'r', 1, 1]] as [corner, side, cx, cy] (corner)}
@@ -1522,6 +1701,7 @@
   {#if sheet}
     <div
       class="rc-sheet"
+      class:rc-sheet-wide={sheet === 'video'}
       class:rc-sheet-mobile={isMobile}
       style={isMobile ? `bottom: calc(${kb}px + 61px)` : `left: ${sheetX}px; top: ${sheetY}px`}
       role="dialog"
@@ -1589,9 +1769,24 @@
         </form>
       {:else if sheet === 'video'}
         <form class="rc-form" onsubmit={(e) => { e.preventDefault(); applyVideo() }}>
-          <input class="rc-input" type="url" inputmode="url" placeholder="유튜브 주소를 붙여넣어주세요" bind:value={videoUrl} aria-label="유튜브 주소" />
+          <textarea
+            class="rc-input rc-input-area"
+            inputmode="url"
+            rows="3"
+            placeholder="유튜브 주소 또는 퍼가기 코드를 붙여넣어주세요"
+            bind:value={videoUrl}
+            aria-label="유튜브 주소 또는 퍼가기 코드"
+            aria-invalid={!!videoErr}
+            spellcheck="false"
+            onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); applyVideo() } }}
+          ></textarea>
           {#if videoErr}<p class="rc-err" role="alert">{videoErr}</p>{/if}
-          <div class="rc-form-row"><button type="submit" class="rc-chipbtn rc-chipbtn-on">삽입</button></div>
+          {#if videoId}
+            {#key videoId}
+              <img class="rc-video-thumb" src={`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`} alt="유튜브 영상 미리보기" onerror={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none' }} />
+            {/key}
+          {/if}
+          <div class="rc-form-row"><button type="submit" class="rc-chipbtn rc-chipbtn-on rc-video-submit" disabled={!videoId}>삽입</button></div>
         </form>
       {:else if sheet === 'emoji'}
         <div class="rc-emoji">
@@ -1671,16 +1866,21 @@
             <iframe class="rc-compare-box" sandbox="" referrerpolicy="no-referrer" title="변환 후 미리보기" tabindex="-1" srcdoc={buildSandboxedPreviewDoc(legacyDlg.preview.html)}></iframe>
           </div>
         </div>
-        {#if legacyDlg.preview.textMatches}
+        {#if legacyDlg.preview.textMatches && legacyDlg.preview.lostMedia === 0}
           <p class="rc-ok" role="status">글자가 모두 같아요. 안전하게 변환할 수 있어요.</p>
         {:else}
-          <p class="rc-err" role="alert">변환하면 일부 글자·요소가 사라져요. 원본을 그대로 두는 것을 권장해요.</p>
+          {#if legacyDlg.preview.lostMedia > 0}
+            <p class="rc-err" role="alert">변환하면 이미지·동영상 {legacyDlg.preview.lostMedia}개가 사라져요.</p>
+          {/if}
+          {#if !legacyDlg.preview.textMatches}
+            <p class="rc-err" role="alert">변환하면 일부 글자·요소가 사라져요. 원본을 그대로 두는 것을 권장해요.</p>
+          {/if}
           <!-- 체크박스에서 Enter는 바깥 <form>(상품 신규등록)의 암묵 제출을 일으키므로 막는다 — 선택은 스페이스/클릭 -->
           <label class="rc-label"><input type="checkbox" bind:checked={legacyDlg.ack} onkeydown={(e) => { if (e.key === 'Enter') e.preventDefault() }} /> 내용이 달라지는 것을 확인했어요</label>
         {/if}
         <div class="rc-form-row">
           <button type="button" class="rc-chipbtn" onclick={closeLegacyDialog}>취소</button>
-          <button type="button" class="rc-chipbtn rc-chipbtn-on" disabled={!legacyDlg.preview.textMatches && !legacyDlg.ack} onclick={applyLegacyConvert}>변환 적용</button>
+          <button type="button" class="rc-chipbtn rc-chipbtn-on" disabled={(!legacyDlg.preview.textMatches || legacyDlg.preview.lostMedia > 0) && !legacyDlg.ack} onclick={applyLegacyConvert}>변환 적용</button>
         </div>
       {/if}
     </div>
@@ -1733,6 +1933,49 @@
   .rc-btn-active { background: color-mix(in srgb, var(--cs-purple) 14%, transparent); color: var(--cs-purple); }
   .rc-btn:disabled { opacity: 0.4; cursor: default; }
   .rc-btn-wide { padding: 0 10px; }
+  /* 도구 버튼 이름 말풍선 — 어두운 면(--cs-dark)에 흰 글자, 꼬리 포함(CmsHelpBubble과 같은 모양). 포인터 이벤트를 받지 않는다 */
+  .rc-tip {
+    position: fixed;
+    z-index: 70;
+    transform: translate(-50%, -100%);
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--cs-dark);
+    color: var(--cs-white);
+    font: var(--text-pc-script-12);
+    font-weight: 700;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .rc-tip::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 100%;
+    transform: translateX(-50%);
+    border: 5px solid transparent;
+    border-top-color: var(--cs-dark);
+  }
+  .rc-tip-below { transform: translate(-50%, 0); }
+  .rc-tip-below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: var(--cs-dark); }
+  .rc-btn-preview { margin-left: auto; }
+  .rc-ins-tools { display: contents; }
+  .rc-source {
+    display: block;
+    width: 100%;
+    min-height: var(--rc-min-h, 320px);
+    box-sizing: border-box;
+    padding: 16px 20px 40px;
+    border: none;
+    outline: none;
+    resize: vertical;
+    background: var(--cs-surface-gray);
+    color: var(--cs-text-dark);
+    font: 13px/1.6 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    white-space: pre;
+    overflow: auto;
+    tab-size: 2;
+  }
   .rc-drop { min-width: 92px; justify-content: space-between; }
   .rc-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--cs-border); flex-shrink: 0; }
   .rc-glyph { font-size: 15px; font-weight: 900; line-height: 1; }
@@ -2076,6 +2319,10 @@
     outline: none;
   }
   .rc-input-num { width: 72px; margin-left: 6px; }
+  /* 유튜브 주소·퍼가기 코드 입력 시트(동영상) — PC는 넓은 팝오버, 모바일은 하단 시트 폭 전체 */
+  .rc-sheet-wide { width: 360px; max-height: none; }
+  .rc-input-area { min-height: 76px; padding: 10px 12px; resize: none; font-family: inherit; line-height: 1.5; word-break: break-all; }
+  .rc-video-thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-md); background: var(--cs-lilac); }
   .rc-label { display: flex; align-items: center; gap: 6px; font: var(--text-pc-body-14); color: var(--cs-text); }
   .rc-err { margin: 0; font: var(--text-pc-script-12); color: var(--cs-red-badge); }
   .rc-ok { margin: 8px 0 0; font: var(--text-pc-script-12); color: var(--cs-purple); font-weight: 700; }
@@ -2201,6 +2448,10 @@
   .rc-sheet-mobile .rc-swatch { height: 44px; }
   .rc-sheet-mobile .rc-list-item { min-height: 44px; }
   .rc-sheet-mobile .rc-input { min-height: 44px; font-size: 16px; }
+  .rc-sheet-mobile.rc-sheet-wide { width: auto; max-height: 70dvh; }
+  .rc-sheet-mobile .rc-input-area { min-height: 88px; }
+  .rc-sheet-mobile .rc-video-thumb { width: 72%; margin: 0 auto; }
+  .rc-sheet-mobile .rc-video-submit { width: 100%; min-height: 44px; }
   .rc-sheet-mobile .rc-emoji-btn { height: 44px; }
   .rc-sheet-mobile .rc-sheet-close { width: 44px; height: 44px; }
   .rc-mobile .rc-compare { grid-template-columns: 1fr; }
