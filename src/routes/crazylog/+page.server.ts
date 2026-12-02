@@ -1,12 +1,14 @@
 import type { PageServerLoad } from './$types'
 import { loadBannerSlots } from '$lib/server/crazylogBannerSlots'
 import { plainTextPreview } from '$lib/utils/crazylogText'
+import { pickCrazylogThumbnail } from '$lib/utils/crazylogThumbnail'
 
 type PostRow = {
 	id: string
 	title: string
 	log_type: string | null
 	content_blocks: unknown
+	thumbnail_url: string | null
 	created_at: string
 	user_id: string
 }
@@ -14,18 +16,6 @@ type PostRow = {
 type ProfileRow = {
 	id: string
 	full_name: string | null
-}
-
-function extractFirstImageUrl(blocks: unknown): string | null {
-	if (!Array.isArray(blocks)) return null
-	for (const block of blocks) {
-		const b = block as Record<string, unknown>
-		if (b.type === 'image' && Array.isArray(b.images) && b.images.length > 0) {
-			const img = b.images[0] as { url?: string }
-			if (img.url) return img.url
-		}
-	}
-	return null
 }
 
 function extractFirstText(blocks: unknown): string {
@@ -88,7 +78,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		// 최신 30개 취득 후 랜덤 셔플 → 10개 슬라이스
 		locals.supabase
 			.from('user_posts')
-			.select('id, title, log_type, content_blocks, created_at, user_id')
+			.select('id, title, log_type, content_blocks, thumbnail_url, created_at, user_id')
 			.eq('status', 'published')
 			.eq('is_public', true)
 			.order('created_at', { ascending: false })
@@ -124,7 +114,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		logType:   p.log_type ?? '',
 		createdAt: p.created_at,
 		author:    authorMap[p.user_id] ?? '익명',
-		img:       extractFirstImageUrl(p.content_blocks) ?? null,
+		img:       pickCrazylogThumbnail(p.thumbnail_url, p.content_blocks),
 		desc:      extractFirstText(p.content_blocks) || null,
 		bar:       BAR_COLORS[p.log_type ?? ''] ?? '#3b2f8a',
 		rounded:   i % 2 === 0,

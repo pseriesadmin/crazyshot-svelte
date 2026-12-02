@@ -8,6 +8,7 @@ import { createClient } from '@supabase/supabase-js'
 import type { PageServerLoad } from './$types'
 import { loadBannerSlots } from '$lib/server/crazylogBannerSlots'
 import { plainTextPreview } from '$lib/utils/crazylogText'
+import { pickCrazylogThumbnail } from '$lib/utils/crazylogThumbnail'
 import { getWishedProductIds } from '$lib/server/getWishedProductIds'
 import { orderByOnceSeed, type ProductListMode } from '$lib/utils/productListOrder'
 import { resolveOnceSeed } from '$lib/server/onceRandomSeed'
@@ -178,19 +179,8 @@ export const load: PageServerLoad = async ({ locals, cookies, url }) => {
     id: string
     title: string
     content_blocks: unknown
+    thumbnail_url: string | null
     created_at: string
-  }
-
-  function extractFirstLogImageUrl(blocks: unknown): string | null {
-    if (!Array.isArray(blocks)) return null
-    for (const block of blocks) {
-      const b = block as Record<string, unknown>
-      if (b.type === 'image' && Array.isArray(b.images) && b.images.length > 0) {
-        const img = b.images[0] as { url?: string }
-        if (img.url) return img.url
-      }
-    }
-    return null
   }
 
   // /crazylog/+page.server.ts extractFirstText()와 동일 로직 — 본문 첫 텍스트 블록 미리보기
@@ -207,7 +197,7 @@ export const load: PageServerLoad = async ({ locals, cookies, url }) => {
 
   const { data: recentLogRaw } = await locals.supabase
     .from('user_posts')
-    .select('id, title, content_blocks, created_at')
+    .select('id, title, content_blocks, thumbnail_url, created_at')
     .eq('status', 'published')
     .eq('is_public', true)
     .order('created_at', { ascending: false })
@@ -215,7 +205,7 @@ export const load: PageServerLoad = async ({ locals, cookies, url }) => {
 
   const recentLogPosts = ((recentLogRaw ?? []) as RecentLogPostRow[]).map((p) => ({
     id:        p.id,
-    img:       extractFirstLogImageUrl(p.content_blocks),
+    img:       pickCrazylogThumbnail(p.thumbnail_url, p.content_blocks),
     title:     p.title,
     createdAt: p.created_at,
     desc:      extractFirstLogText(p.content_blocks) || null,

@@ -1,10 +1,12 @@
 import type { PageServerLoad } from './$types'
 import { getCategoryKeyByGroupName } from '$lib/server/productCategorySettings'
+import { pickCrazylogThumbnail } from '$lib/utils/crazylogThumbnail'
 
 type ShotlogPostRow = {
   id: string
   title: string
   content_blocks: unknown
+  thumbnail_url: string | null
   created_at: string
 }
 
@@ -14,18 +16,6 @@ export interface ShotlogPost {
   img: string | null
   desc: string | null
   createdAt: string
-}
-
-function extractFirstImageUrl(blocks: unknown): string | null {
-  if (!Array.isArray(blocks)) return null
-  for (const block of blocks) {
-    const b = block as Record<string, unknown>
-    if (b.type === 'image' && Array.isArray(b.images) && b.images.length > 0) {
-      const img = b.images[0] as { url?: string }
-      if (img.url) return img.url
-    }
-  }
-  return null
 }
 
 function extractFirstText(blocks: unknown): string {
@@ -118,7 +108,7 @@ export const load: PageServerLoad = async ({ locals }) => {
   // (crazylog/+page.server.ts와 동일 패턴 — 최신 30개 취득 후 셔플하여 10개 슬라이스)
   const { data: shotlogRaw } = await locals.supabase
     .from('user_posts')
-    .select('id, title, content_blocks, created_at')
+    .select('id, title, content_blocks, thumbnail_url, created_at')
     .eq('status', 'published')
     .eq('is_public', true)
     .eq('log_type', '상품리뷰')
@@ -129,7 +119,7 @@ export const load: PageServerLoad = async ({ locals }) => {
     .map((p) => ({
       id: p.id,
       title: p.title,
-      img: extractFirstImageUrl(p.content_blocks),
+      img: pickCrazylogThumbnail(p.thumbnail_url, p.content_blocks),
       desc: extractFirstText(p.content_blocks) || null,
       createdAt: p.created_at,
     }))

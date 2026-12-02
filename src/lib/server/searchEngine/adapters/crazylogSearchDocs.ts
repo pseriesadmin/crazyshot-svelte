@@ -29,7 +29,7 @@ export interface CrazylogDoc extends SearchDocument {
   content_text: string
   /** user_profiles.full_name (저장 필드 — 결과 표시용) */
   author_name: string
-  /** user_posts.thumbnail_url (저장 필드 — 결과 표시용) */
+  /** 대표사진(user_posts.thumbnail_url), 없으면 본문 첫 사진 (저장 필드 — 결과 표시용) */
   thumbnail_url: string | null
   /** user_posts.created_at (저장 필드 — 결과 정렬/표시용) */
   created_at: string
@@ -86,6 +86,19 @@ export function extractKeywordSuffixes(text: string): string[] {
   return [...out]
 }
 
+// 대표사진이 없는 글의 결과 카드 사진. 목록 화면 규칙($lib/utils/crazylogThumbnail)과 같게 유지 — 이 파일은 이식 키트에 들어가 따로 둔다.
+function firstBodyImageUrl(blocks: unknown): string | null {
+  if (!Array.isArray(blocks)) return null
+  for (const block of blocks) {
+    const b = block as Record<string, unknown>
+    if (b.type === 'image' && Array.isArray(b.images) && b.images.length > 0) {
+      const img = b.images[0] as { url?: string }
+      if (img.url) return img.url
+    }
+  }
+  return null
+}
+
 // ── user_posts 행 → 검색 문서 (순수 함수) ─────────────────────────────────────
 
 export function buildCrazylogDocs(
@@ -104,7 +117,7 @@ export function buildCrazylogDocs(
       keyword_parts: extractKeywordSuffixes(`${keywords_text} ${tags_text}`).join(' '),
       content_text:  extractContentBlocksText(row['content_blocks']),
       author_name:   authorMap[String(row['user_id'] ?? '')] ?? '익명',
-      thumbnail_url: row['thumbnail_url'] ? String(row['thumbnail_url']) : null,
+      thumbnail_url: row['thumbnail_url'] ? String(row['thumbnail_url']) : firstBodyImageUrl(row['content_blocks']),
       created_at:    String(row['created_at'] ?? ''),
       user_id:       String(row['user_id'] ?? ''),
     }
