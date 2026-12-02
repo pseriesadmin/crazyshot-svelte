@@ -28,7 +28,7 @@
       </div>
     {:else if block.type === 'youtube'}
       {#if YOUTUBE_ID_RE.test(block.videoId)}
-        <div class="cbv-youtube">
+        <div class="cbv-youtube" style={imageBlockBoxStyle(block.width, block.align)}>
           <iframe
             src="https://www.youtube.com/embed/{block.videoId}"
             title="YouTube 영상"
@@ -73,6 +73,10 @@
   .cbv-text :global(table) { border-collapse: collapse; max-width: 100%; }
   .cbv-text :global(th),
   .cbv-text :global(td) { border: 1px solid var(--cs-lilac); padding: 6px 10px; }
+  .cbv-text :global(td img),
+  .cbv-text :global(th img) { max-width: 100%; height: auto; display: block; }
+  .cbv-text :global(td figure),
+  .cbv-text :global(th figure) { margin: 0; }
   .cbv-images {
     display: flex;
     gap: 8px;
@@ -92,7 +96,7 @@
   .cbv-youtube {
     position: relative;
     width: 100%;
-    padding-bottom: 56.25%;
+    aspect-ratio: 16 / 9;
     border-radius: var(--radius-md);
     overflow: hidden;
     background: var(--cs-dark);
