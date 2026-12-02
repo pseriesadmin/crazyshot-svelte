@@ -6,6 +6,8 @@
   import { goto } from '$app/navigation';
   import { buildProductMetaDescription } from '$lib/utils/pageMeta';
   import SeoHead from '$lib/components/common/SeoHead.svelte';
+  import JsonLd from '$lib/components/common/JsonLd.svelte';
+  import { buildProductJsonLd, buildBreadcrumbJsonLd } from '$lib/utils/jsonLd';
   import { supabase } from '$lib/services/supabase';
   import { trackProductView, trackCartAdd } from '$lib/analytics/behaviorTracker';
   import ProductHero from '$lib/components/products/ProductHero.svelte';
@@ -832,6 +834,26 @@
 </script>
 
 <SeoHead title={pageTitle} description={pageDescription} path={`/products/${product.slug ?? product.id}`} image={imageUrls[0] ?? null} />
+<JsonLd
+  data={[
+    buildProductJsonLd({
+      name: product.name,
+      path: `/products/${product.slug ?? product.id}`,
+      brand: product.brand,
+      description: pageDescription,
+      images: imageUrls,
+      priceDay: product.base_price_daily,
+      saleOnly: product.sale_only,
+      salePrice: product.sale_price,
+      categoryLabel: data.categoryLabel,
+    }),
+    buildBreadcrumbJsonLd([
+      { name: '홈', path: '/' },
+      { name: '상품 전체보기', path: '/products' },
+      { name: product.name ?? '', path: `/products/${product.slug ?? product.id}` },
+    ]),
+  ]}
+/>
 
 <svelte:head>
   <title>{pageTitle}</title>
@@ -1221,7 +1243,7 @@
                     {/each}
                   </div>
                 {:else if block.type === 'youtube'}
-                  <div class="cb-youtube">
+                  <div class="cb-youtube" style={imageBlockBoxStyle(block.width, block.align)}>
                     <iframe
                       src="https://www.youtube.com/embed/{block.videoId}"
                       title="YouTube 영상"
@@ -2167,6 +2189,29 @@
   .cb-text :global(h1),
   .cb-text :global(h2),
   .cb-text :global(h3) { margin: 0 0 8px; }
+  .cb-text :global(td img),
+  .cb-text :global(th img) { max-width: 100%; height: auto; display: block; }
+  .cb-text :global(td figure),
+  .cb-text :global(th figure) { margin: 0; }
+  /* 편집기(rich-content.css 의 .rc-content)와 같은 표·표 칸 안 사진 모양 — 편집 화면과 미리보기가 같게 보이도록(칸 여백·테두리·왼쪽 정렬·사진 둥근 모서리).
+     폭·높이·배경색·세로 정렬은 저장된 인라인 style 이 이긴다. 칸 안 사진·동영상의 폭(%)·가로 정렬은 여백(auto)으로 맞춘다(칸은 세로 flex 가 아니라 align-self 가 안 먹음) */
+  .cb-text :global(table) { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+  .cb-text :global(th),
+  .cb-text :global(td) { padding: 8px 10px; border: 1px solid var(--cs-lilac); vertical-align: top; word-break: break-word; }
+  .cb-text :global(th) { background: var(--cs-surface-gray); font-weight: 700; text-align: left; }
+  .cb-text :global(td p),
+  .cb-text :global(th p) { margin: 0; }
+  .cb-text :global([data-rc-image-group]) { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; width: 100%; }
+  .cb-text :global([data-rc-image-group] .rc-fig) { position: relative; margin: 0; flex: 1 1 100%; min-width: 0; }
+  .cb-text :global([data-rc-image-group] .rc-img) { display: block; width: 100%; height: auto; border-radius: var(--radius-md); }
+  .cb-text :global(td [data-rc-image-group]),
+  .cb-text :global(th [data-rc-image-group]),
+  .cb-text :global(td [data-rc-youtube]),
+  .cb-text :global(th [data-rc-youtube]) { margin-left: auto; margin-right: auto; }
+  .cb-text :global([data-rc-image-group][data-align='left']),
+  .cb-text :global([data-rc-youtube][data-align='left']) { margin-left: 0; margin-right: auto; }
+  .cb-text :global([data-rc-image-group][data-align='right']),
+  .cb-text :global([data-rc-youtube][data-align='right']) { margin-left: auto; margin-right: 0; }
   .cb-images {
     display: flex;
     gap: 8px;

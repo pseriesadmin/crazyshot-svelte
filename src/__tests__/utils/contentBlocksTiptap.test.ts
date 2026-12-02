@@ -27,6 +27,11 @@ import {
   normalizeSourceNewlines,
   blocksTextEqual,
   previewLegacyConvert,
+  foldDataImages,
+  expandDataImages,
+  countUnmatchedFoldTokens,
+  looksLikeHtmlCode,
+  blocksToSourceText,
 } from '$lib/utils/contentBlocksTiptap'
 import { createRichExtensions } from '$lib/components/editor/extensions'
 
@@ -269,11 +274,147 @@ describe('표 — 셀 선택·병합·분할·머리글', () => {
     editor.destroy()
   })
 
+  it('셀 배경색: 선택한 셀에만 적용·해제되고 저장 형식 왕복·충실도 판정을 통과한다', async () => {
+    const { editor, CellSelection } = await tableEditor()
+    const cells = cellPositions(editor)
+    editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(editor.state.doc, cells[3], cells[4])))
+    editor.chain().setCellAttribute('backgroundColor', '#fde68a').run()
+    const html = editor.getHTML()
+    expect((html.match(/background-color: rgb\(253, 230, 138\)/g) ?? []).length).toBe(2)
+    const saved = docToBlocks(editor.getJSON()).find((b) => b.type === 'text' && b.html.includes('<table')) as { html: string }
+    expect(saved.html).toContain('rgb(253, 230, 138)')
+    expect(classifyBlockFidelity(saved.html).convertible).toBe(true) // 표 최소 너비 style·colgroup 포함해도 재로드 시 원본 보존으로 떨어지지 않는다
+    const out = docToBlocks(blocksToDoc([{ type: 'text', html: saved.html }]))
+    expect((out[0] as { html: string }).html).toContain('rgb(253, 230, 138)')
+    editor.chain().setCellAttribute('backgroundColor', null).run()
+    expect(editor.getHTML()).not.toContain('background-color')
+    editor.destroy()
+  })
+
+  it('셀 배경색: 허용 형식이 아닌 값(url·expression 등)은 읽지 않는다', () => {
+    const html = '<table><tbody><tr><td style="background-color: url(x)"><p>a</p></td></tr></tbody></table>'
+    expect(classifyBlockFidelity(html).convertible).toBe(false) // 새 서식으로 읽히지 않고 원본 보존으로 남는다
+  })
+
   it('병합된 표가 저장 형식 왕복에서 colspan 그대로 유지된다', async () => {
     const html = '<table><tbody><tr><td colspan="2" rowspan="1"><p>합침</p></td><td colspan="1" rowspan="1"><p>c</p></td></tr></tbody></table>'
     expect(classifyBlockFidelity(html).convertible).toBe(true)
     const out = docToBlocks(blocksToDoc([{ type: 'text', html }]))
     expect((out[0] as { html: string }).html).toContain('colspan="2"')
+  })
+})
+
+describe('원본 보존 → 새 서식 변환 — 목록·표·제목 안 사진', () => {
+  it('목록·표·제목 안에 사진만 있는 항목이 있어도 빈 글자 조각이 남지 않아 편집기에 삽입된다', () => {
+    const html = '<h2><img src="https://x.test/a.jpg"></h2><ul><li><img src="https://x.test/b.jpg"></li><li>글</li></ul><table><tbody><tr><td><img src="https://x.test/c.jpg"></td><td>d</td></tr></tbody></table><p>끝</p>'
+    const r = previewLegacyConvert(html)
+    const hasEmpty = (n: { type?: string; text?: string; content?: unknown[] }): boolean =>
+      (n.type === 'text' && !n.text) || (Array.isArray(n.content) && n.content.some((c) => hasEmpty(c as never)))
+    expect(r.content.some((n) => hasEmpty(n as never))).toBe(false)
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const editor = new Editor({ element: el, extensions: createRichExtensions(), content: '<p>x</p>' })
+    expect(() => editor.chain().insertContentAt({ from: 0, to: editor.state.doc.content.size }, r.content).run()).not.toThrow()
+    expect(editor.getHTML()).toContain('끝')
+    editor.destroy()
+  })
+})
+
+describe('표 칸·목록 안 사진·동영상', () => {
+  const find = (n: { type?: string; content?: unknown[] }, type: string): boolean =>
+    n.type === type || (Array.isArray(n.content) && n.content.some((c) => find(c as never, type)))
+
+  it('편집기가 표 칸 안에 넣은 사진 묶음은 저장 후 다시 열어도 새 서식으로 읽힌다(원본 보존으로 떨어지지 않는다)', () => {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const editor = new Editor({ element: el, extensions: createRichExtensions(), content: '<p>x</p>' })
+    editor.chain().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run()
+    let pos = -1
+    editor.state.doc.descendants((n, p) => {
+      if (pos < 0 && n.type.name === 'tableHeader') pos = p
+    })
+    editor.commands.insertContentAt(pos + 2, { type: 'imageGroup', attrs: { layout: 'individual', images: [{ url: 'https://x.test/a.webp', alt: 'a' }], width: 40, align: 'center' } })
+    editor.commands.insertContentAt(editor.state.doc.content.size, '<p>끝</p>')
+    const saved = docToBlocks(editor.getJSON()).find((b) => b.type === 'text' && b.html.includes('<table')) as { html: string }
+    expect(saved.html).toContain('data-rc-image-group')
+    expect(classifyBlockFidelity(saved.html).convertible).toBe(true)
+    const doc = blocksToDoc([{ type: 'text', html: saved.html }])
+    expect(find(doc as never, 'legacyHtml')).toBe(false)
+    expect(find(doc as never, 'imageGroup')).toBe(true)
+    // 한 번 더 저장해도 사진 주소·폭이 그대로
+    const again = docToBlocks(doc).find((b) => b.type === 'text' && b.html.includes('<table')) as { html: string }
+    expect(again.html).toContain('https://x.test/a.webp')
+    expect(again.html).toContain('data-width="40"')
+    editor.destroy()
+  })
+
+  it('외부 HTML을 변환할 때 표 칸·목록 항목·제목 안의 사진은 버리지 않고 그 자리에 사진 묶음으로 옮긴다', () => {
+    const html = '<h2>제목<img src="https://x.test/h.jpg"></h2><ul><li><img src="https://x.test/l.jpg">글</li></ul><table><tbody><tr><td><img src="https://x.test/c.jpg"></td><td>d</td></tr></tbody></table><p>끝</p>'
+    const r = previewLegacyConvert(html)
+    expect(r.lostMedia).toBe(0)
+    const json = JSON.stringify(r.content)
+    for (const u of ['h.jpg', 'l.jpg', 'c.jpg']) expect(json).toContain(u)
+    const table = r.content.find((n) => n.type === 'table')!
+    expect(find(table as never, 'imageGroup')).toBe(true)
+    const list = r.content.find((n) => n.type === 'bulletList')!
+    const item = (list.content ?? [])[0]
+    expect(item.content?.[0].type).toBe('paragraph') // 목록 항목의 첫 줄은 문단
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    const editor = new Editor({ element: el, extensions: createRichExtensions(), content: '<p>x</p>' })
+    expect(() => editor.chain().insertContentAt({ from: 0, to: editor.state.doc.content.size }, r.content).run()).not.toThrow()
+    expect(editor.getHTML()).toContain('c.jpg')
+    editor.destroy()
+  })
+
+  it('칸 안 동영상(유튜브)도 같은 방식으로 옮겨진다', () => {
+    const html = '<table><tbody><tr><td><iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe></td></tr></tbody></table>'
+    const r = previewLegacyConvert(html)
+    expect(r.lostMedia).toBe(0)
+    expect(find(r.content[0] as never, 'youtubeEmbed')).toBe(true)
+    const saved = docToBlocks({ type: 'doc', content: r.content }).find((b) => b.type === 'text') as { html: string }
+    expect(classifyBlockFidelity(saved.html).convertible).toBe(true)
+  })
+})
+
+describe('표 폭·정렬', () => {
+  const tbl = (style: string) => `<table${style ? ` style="${style}"` : ''}><tbody><tr><td colspan="1" rowspan="1"><p>가</p></td></tr></tbody></table>`
+  const tableAttrs = (doc: { content?: { type?: string; attrs?: Record<string, unknown> }[] }) => doc.content?.find((n) => n.type === 'table')?.attrs
+  it('저장 형식(표 style)의 폭·정렬을 읽고 다시 같은 형식으로 쓴다', () => {
+    const doc = blocksToDoc([{ type: 'text', html: tbl('width: 60%; margin-left: auto; margin-right: auto') }])
+    expect(tableAttrs(doc as never)).toMatchObject({ width: 60, align: 'center' })
+    const out = docToBlocks(doc)[0] as { html: string }
+    expect(out.html).toMatch(/width: 60%/)
+    expect(out.html).toContain('margin-left: auto')
+    expect(classifyBlockFidelity(out.html).convertible).toBe(true)
+    const right = blocksToDoc([{ type: 'text', html: tbl('width: 40%; margin-left: auto; margin-right: 0') }])
+    expect(tableAttrs(right as never)).toMatchObject({ width: 40, align: 'right' })
+  })
+  it('기본 표(폭·정렬 없음)는 기존 저장 형식 그대로이고, 범위 밖 폭은 허용 범위로 한정된다', () => {
+    const plain = blocksToDoc([{ type: 'text', html: tbl('') }])
+    expect(tableAttrs(plain as never)).toMatchObject({ width: 100, align: 'left' })
+    expect((docToBlocks(plain)[0] as { html: string }).html).not.toMatch(/width: \d+%/)
+    const small = blocksToDoc([{ type: 'text', html: tbl('width: 5%') }])
+    expect(tableAttrs(small as never)?.width).toBe(20)
+  })
+})
+
+describe('동영상 폭·정렬', () => {
+  it('폭·정렬이 저장 형식 왕복에서 유지되고, 기본값(100%·가운데)이면 쓰지 않는다', () => {
+    const sized = docToBlocks(blocksToDoc([{ type: 'youtube', videoId: 'abcdefghijk', url: 'u', width: 60, align: 'right' }]))
+    expect(sized[0]).toEqual({ type: 'youtube', videoId: 'abcdefghijk', url: 'u', width: 60, align: 'right' })
+    const plain = docToBlocks(blocksToDoc([{ type: 'youtube', videoId: 'abcdefghijk', url: 'u' }]))
+    expect(plain[0]).toEqual({ type: 'youtube', videoId: 'abcdefghijk', url: 'u' })
+  })
+  it('범위 밖 값은 허용 범위로 한정된다', () => {
+    const out = docToBlocks(blocksToDoc([{ type: 'youtube', videoId: 'abcdefghijk', url: 'u', width: 5, align: 'x' as never }]))
+    expect(out[0]).toEqual({ type: 'youtube', videoId: 'abcdefghijk', url: 'u', width: 20 })
+  })
+  it('코드 표식(rc:youtube)에 폭·정렬이 실려 무손실 왕복한다', () => {
+    const blocks: ContentBlock[] = [{ type: 'youtube', videoId: 'abcdefghijk', url: 'u', width: 40, align: 'left' }]
+    const back = sourceToBlocks(blocksToSource(blocks) ?? '')
+    expect(back.ok).toBe(true)
+    if (back.ok) expect(back.blocks).toEqual(blocks)
   })
 })
 
@@ -421,11 +562,27 @@ describe('코드 붙여넣기 — 일반 사용자 편집기', () => {
       expect(summary(c)).toEqual(['paragraph:앞 ', 'img×1', 'paragraph: 뒤'])
       expect(c.skipped).toBe(4)
     })
-    it('목록·표 안의 사진은 넣지 않고 글자만 남긴다', () => {
+    it('목록·표 안의 사진도 그 자리(항목·칸 안)에 사진 묶음으로 옮기고 글자도 그대로 둔다', () => {
       const c = convertHtmlBlockForUser('<ul><li><img src="https://x/z.png">목록 글</li></ul>')
       expect(c.content.map((n) => n.type)).toEqual(['bulletList'])
-      expect(JSON.stringify(c.content)).toContain('목록 글')
-      expect(c.skipped).toBe(1)
+      const json = JSON.stringify(c.content)
+      expect(json).toContain('목록 글')
+      expect(json).toContain('imageGroup')
+      expect(json).toContain('https://x/z.png')
+      expect(c.skipped).toBe(0)
+    })
+    it('칸 안 data: 사진도 업로드된 주소로 바뀌고, 올리지 못한 사진은 빠진 뒤에도 칸에는 빈 문단이 남는다', () => {
+      const c = convertHtmlBlockForUser('<table><tbody><tr><td><img src="data:image/png;base64,AAAA"></td><td><img src="data:image/png;base64,BBBB"></td></tr></tbody></table>')
+      const r = applyUploadedImages(c.content, { 'rc-pending:0': 'https://store/a.webp', 'rc-pending:1': null })
+      const json = JSON.stringify(r.content)
+      expect(json).toContain('https://store/a.webp')
+      expect(json).not.toContain('rc-pending')
+      expect(r.dropped).toBe(1)
+      const el = document.createElement('div')
+      document.body.appendChild(el)
+      const editor = new Editor({ element: el, extensions: createRichExtensions(), content: '<p>x</p>' })
+      expect(() => editor.chain().insertContentAt({ from: 0, to: editor.state.doc.content.size }, r.content).run()).not.toThrow()
+      editor.destroy()
     })
     it('업로드된 주소로 임시 주소를 바꾸고, 올리지 못한 사진은 빼며 빈 묶음은 지운다', () => {
       const c = convertHtmlBlockForUser('<img src="data:image/png;base64,AAAA"><p>글</p><img src="data:image/webp;base64,BBBB"><img src="https://x/k.png">')
@@ -445,9 +602,9 @@ describe('코드 붙여넣기 — 일반 사용자 편집기', () => {
     })
   })
   describe('붙여넣기 변환 보강(상한·고아 업로드·위조 토큰)', () => {
-    it('목록 안 data: 사진은 본문에서 빠지므로 올릴 사진 목록에서도 빠지고, 위조 토큰 글자는 본문에 남지 않는다', () => {
+    it('목록 안 data: 사진도 올릴 사진 목록에 들어가고, 위조 토큰 글자는 본문에 남지 않는다', () => {
       const c = convertHtmlBlockForUser('<ul><li><img src="data:image/png;base64,AAAA">글</li></ul><p>⟦RCIMG:7⟧</p><p>끝</p>')
-      expect(c.dataImages).toEqual([])
+      expect(c.dataImages.map((d) => d.token)).toEqual(['rc-pending:0'])
       expect(JSON.stringify(c.content)).not.toContain('RCIMG')
     })
     it(`한 번에 올릴 data: 사진은 ${PASTE_DATA_IMAGE_MAX}장까지이고 초과분은 건너뛴다`, () => {
@@ -490,11 +647,12 @@ describe('코드 붙여넣기 — 일반 사용자 편집기', () => {
       expect(p.html).not.toMatch(/javascript|http:|gif/)
     })
   })
-  it('올릴 사진 판정은 토큰 정확 일치 — rc-pending:1 이 빠지고 rc-pending:10 만 쓰여도 1 은 올리지 않는다', () => {
+  it('올릴 사진 판정은 토큰 정확 일치 — 표·목록 안 사진(rc-pending:1)과 rc-pending:10 이 모두 올릴 목록에 들어간다', () => {
     const imgs = Array.from({ length: 11 }, (_, i) => (i === 1 ? '<ul><li><img src="data:image/png;base64,AAAA">목록</li></ul>' : '<img src="data:image/png;base64,AAAA">')).join('')
     const c = convertHtmlBlockForUser(imgs)
-    expect(c.dataImages.map((d) => d.token)).not.toContain('rc-pending:1')
+    expect(c.dataImages.map((d) => d.token)).toContain('rc-pending:1')
     expect(c.dataImages.map((d) => d.token)).toContain('rc-pending:10')
+    expect(c.dataImages).toHaveLength(11)
   })
 
   it('원본 보존 → 새 서식 변환은 사진(https·data:)과 유튜브를 문서 순서대로 보존한다', () => {
@@ -519,5 +677,130 @@ describe('코드 붙여넣기 — 일반 사용자 편집기', () => {
   it('원본 안에 위조된 유튜브 토큰 글자는 동영상으로 바뀌지 않는다', () => {
     const r = previewLegacyConvert('<p>⟦RCYT:abcdefghijk⟧ 글자</p>')
     expect(r.content.some((n) => n.type === 'youtubeEmbed')).toBe(false)
+  })
+
+  it('관리자 붙여넣기: 원본 HTML 안 유튜브 iframe 은 동영상 블록으로 살리고 나머지는 원본 보존으로 둔다(순서 유지)', () => {
+    const blocks: ContentBlock[] = [
+      { type: 'html', content: '<div><div class="a"><p>위</p></div><div class="v"><iframe src="https://www.youtube-nocookie.com/embed/adwy3x95akc?rel=0"></iframe></div><div class="b"><p>아래</p><iframe src="https://evil.test/x"></iframe></div></div>' },
+    ]
+    const r = convertPastedBlocksForAdmin(blocks)
+    const types = r.content.map((n) => n.type)
+    expect(types).toContain('youtubeEmbed')
+    const yt = r.content.find((n) => n.type === 'youtubeEmbed')
+    expect(yt?.attrs?.videoId).toBe('adwy3x95akc')
+    const raws = r.content.filter((n) => n.type === 'legacyHtml').map((n) => String(n.attrs?.html))
+    expect(raws.join('')).toContain('위')
+    expect(raws.join('')).toContain('아래')
+    expect(raws.join('')).not.toContain('<iframe')
+    expect(r.skipped).toBe(1) // 유튜브가 아닌 iframe 하나만 제외
+    // 동영상은 그것이 있던 자리('위'와 '아래' 사이)에 온다 — 단일 래퍼 안에 있어도 마찬가지
+    expect(types).toEqual(['legacyHtml', 'youtubeEmbed', 'legacyHtml'])
+    expect(String(r.content[0].attrs?.html)).toContain('위')
+    expect(String(r.content[2].attrs?.html)).toContain('아래')
+  })
+
+  it('관리자 붙여넣기: iframe 이 없는 원본은 지금처럼 원본 보존 블록 하나로 넣는다', () => {
+    const r = convertPastedBlocksForAdmin([{ type: 'html', content: '<div><p>글</p></div>' }])
+    expect(r.content).toHaveLength(1)
+    expect(r.content[0].type).toBe('legacyHtml')
+    expect(r.rawKept).toBe(1)
+  })
+
+  it('다른 호스트에 유튜브 주소를 끼운 가짜 iframe 은 동영상으로 바꾸지 않는다(변환·관리자 붙여넣기 모두)', () => {
+    const fake = '<iframe src="https://evil.test/embed/abcdefghijk?x=https://www.youtube.com/embed/abcdefghijk"></iframe>'
+    expect(previewLegacyConvert(`<p>글</p>${fake}`).content.some((n) => n.type === 'youtubeEmbed')).toBe(false)
+    const r = convertPastedBlocksForAdmin([{ type: 'html', content: `<div><p>글</p>${fake}</div>` }])
+    expect(r.content.some((n) => n.type === 'youtubeEmbed')).toBe(false)
+    expect(r.skipped).toBe(1)
+  })
+
+  it('관리자 붙여넣기: 같은 요소 안 글자 사이의 유튜브도 래퍼를 유지한 채 앞·뒤 조각으로 나뉜다', () => {
+    const html = '<p style="margin:0">앞<iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe><br>뒤</p>'
+    const r = convertPastedBlocksForAdmin([{ type: 'html', content: html }])
+    expect(r.content.map((n) => n.type)).toEqual(['legacyHtml', 'youtubeEmbed', 'legacyHtml'])
+    expect(String(r.content[0].attrs?.html)).toMatch(/^<p style="margin:\s*0(px)?;?">앞<\/p>$/)
+    expect(String(r.content[2].attrs?.html)).toMatch(/^<p style="margin:\s*0(px)?;?"><br>뒤<\/p>$/)
+    expect(r.content[0].attrs?.id).not.toBe(r.content[2].attrs?.id)
+  })
+
+  it('관리자 붙여넣기: 조각 사이의 base64 사진 임시 주소 번호가 이어진다', () => {
+    const html = '<div><p><img src="data:image/png;base64,AAAA"></p><iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe><p><img src="data:image/png;base64,BBBB"></p></div>'
+    const r = convertPastedBlocksForAdmin([{ type: 'html', content: html }])
+    expect(r.dataImages.map((d) => d.token)).toEqual(['rc-pending:0', 'rc-pending:1'])
+  })
+})
+
+describe('코드 입력창용 base64 사진 접기', () => {
+  const B64 = 'A'.repeat(400)
+  const data = (n: string) => `data:image/png;base64,${n.repeat(400)}`
+
+  it('긴 data: 사진 주소를 rc-img:N 으로 접고 되돌리면 원본과 완전히 같다', () => {
+    const src = `<p>글</p><img src="${data('A')}" alt="a"><img src="${data('B')}"><img src="${data('A')}">`
+    const f = foldDataImages(src)
+    expect(f.text).not.toContain('base64')
+    expect(f.text).toBe('<p>글</p><img src="rc-img:1" alt="a"><img src="rc-img:2"><img src="rc-img:1">')
+    expect(Object.keys(f.map)).toEqual(['rc-img:1', 'rc-img:2'])
+    expect(expandDataImages(f.text, f.map)).toBe(src)
+  })
+
+  it('짧은 data: 주소·https 주소는 접지 않는다', () => {
+    const src = '<img src="data:image/png;base64,AAAA"><img src="https://x.test/a.png">'
+    const f = foldDataImages(src)
+    expect(f.text).toBe(src)
+    expect(f.map).toEqual({})
+  })
+
+  it('원본에 이미 rc-img: 글자가 있으면 되돌릴 때 뒤섞이지 않도록 접지 않는다', () => {
+    const src = `<p>rc-img:7</p><img src="${data('A')}">`
+    const f = foldDataImages(src)
+    expect(f.text).toBe(src)
+  })
+
+  it('사용자가 접힌 코드를 고쳐도(글자 수정·태그 삭제·복제) 표시만 원래 주소로 되돌아간다', () => {
+    const f = foldDataImages(`<p>글</p><img src="${data('A')}">`)
+    const edited = f.text.replace('글', '수정') + '<img src="rc-img:1">'
+    const out = expandDataImages(edited, f.map)
+    expect(out).toBe(`<p>수정</p><img src="${data('A')}"><img src="${data('A')}">`)
+    expect(expandDataImages('<p>사진 지움</p>', f.map)).toBe('<p>사진 지움</p>')
+  })
+
+  it('목록에 없는 표시는 그대로 두고 개수를 센다', () => {
+    const f = foldDataImages(`<img src="${data('A')}">`)
+    const edited = '<img src="rc-img:1"><img src="rc-img:9"><img src="rc-img:10">'
+    expect(expandDataImages(edited, f.map)).toBe(`<img src="${data('A')}"><img src="rc-img:9"><img src="rc-img:10">`)
+    expect(countUnmatchedFoldTokens(edited, f.map)).toBe(2)
+  })
+
+  it('긴 base64 안의 공백·줄바꿈도 한 사진으로 접고 그대로 되돌린다', () => {
+    const wrapped = `data:image/png;base64,${B64}\n${B64}\r\n${B64}`
+    const src = `<img src="${wrapped}">`
+    const f = foldDataImages(src)
+    expect(f.text).toBe('<img src="rc-img:1">')
+    expect(expandDataImages(f.text, f.map)).toBe(src)
+  })
+})
+
+describe('외부 HTML 코드 판별·표식 코드 변환', () => {
+  it('HTML 코드로 시작하는 글자만 코드로 본다(서식 글자·표식 코드·짧은 글은 제외)', () => {
+    expect(looksLikeHtmlCode('<div style="x"><p>글</p></div>')).toBe(true)
+    expect(looksLikeHtmlCode('  <link href="https://f" rel="stylesheet">\n<div><iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe></div>')).toBe(true)
+    expect(looksLikeHtmlCode('<img src="https://x/a.png" alt="a" width="100">')).toBe(true)
+    expect(looksLikeHtmlCode('그냥 글자 입니다 그냥 글자 입니다 그냥 글자')).toBe(false)
+    expect(looksLikeHtmlCode('<!--rc:text-->\n<p>표식 코드는 제외하는 글자</p>')).toBe(false)
+    expect(looksLikeHtmlCode('<p>짧음</p>')).toBe(false)
+    expect(looksLikeHtmlCode('가격은 <b>비쌉니다</b> 그리고 아주 많이 비쌉니다 정말로')).toBe(false)
+  })
+
+  it('블록을 표식 코드로 펼쳐 다시 읽으면 같은 블록이 된다(유튜브 포함)', () => {
+    const blocks: ContentBlock[] = [
+      { type: 'text', html: '<div><p>위</p></div>' },
+      { type: 'youtube', videoId: 'abcdefghijk', url: 'https://www.youtube.com/watch?v=abcdefghijk' },
+      { type: 'text', html: '<div><p>아래</p></div>' },
+    ]
+    const src = blocksToSourceText(blocks)
+    expect(src).toContain('<!--rc:youtube')
+    const back = sourceToBlocks(src)
+    expect(back.ok).toBe(true)
+    if (back.ok) expect(back.blocks).toEqual(blocks)
   })
 })

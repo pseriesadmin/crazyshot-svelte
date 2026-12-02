@@ -40,6 +40,9 @@ function squash(s: string): string {
 const BLOCK_TAGS = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'hr'])
 const BLOCK_ANCESTOR = 'p,div,h1,h2,h3,li,blockquote,td,th'
 
+/** 편집기가 직접 내보낸 사진 묶음·동영상 블록(표 칸·목록 항목 안에 들어 있을 수 있다). 파서가 data-* 값으로 다시 만들므로 안쪽 요소는 정규화·판정 대상이 아니다. */
+const EMBED_NODE_SELECTOR = 'div[data-rc-image-group], div[data-rc-youtube]'
+
 function hasBlockDescendant(el: Element): boolean {
   return Array.from(el.querySelectorAll('*')).some((c) => BLOCK_TAGS.has(c.tagName.toLowerCase()))
 }
@@ -67,6 +70,7 @@ export function normalizeLegacyHtml(html: string): string {
   Array.from(root.querySelectorAll('div'))
     .reverse()
     .forEach((div) => {
+      if (div.matches(EMBED_NODE_SELECTOR) || div.closest(EMBED_NODE_SELECTOR)) return // 사진 묶음·동영상 노드는 그대로 둔다(풀면 표 칸 안 사진이 사라진다)
       if (!hasBlockDescendant(div)) {
         const p = doc.createElement('p')
         const style = div.getAttribute('style')
@@ -97,9 +101,11 @@ export function normalizeLegacyHtml(html: string): string {
 
 const ALLOWED_TAGS = new Set([
   'p', 'span', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'h1', 'h2', 'h3', 'ul', 'ol', 'li', 'blockquote', 'a', 'hr',
-  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td', 'colgroup', 'col',
 ])
 const BLOCK_STYLE_PROPS = new Set(['text-align', 'padding-left'])
+const TABLE_STYLE_PROPS = new Set(['min-width', 'width', 'height', 'margin-left', 'margin-right']) // 편집기가 표·열 요소에 자동으로 붙이는 최소 너비(저장 → 재로드 시 원본 보존으로 떨어지지 않게)
+const CELL_STYLE_PROPS = new Set(['background-color', 'vertical-align']) // 표 셀 배경색(편집기가 셀 속성으로 보존)
 const SPAN_STYLE_PROPS = new Set(['font-size', 'font-family', 'color', 'background-color', 'font-weight', 'font-style', 'text-decoration'])
 const ALLOWED_ATTRS = new Set(['style', 'href', 'target', 'rel', 'colspan', 'rowspan'])
 
@@ -107,6 +113,8 @@ const ALLOWED_ATTRS = new Set(['style', 'href', 'target', 'rel', 'colspan', 'row
 function findUnsupported(normalizedHtml: string): string | null {
   const doc = new DOMParser().parseFromString(`<body>${normalizedHtml}</body>`, 'text/html')
   for (const el of Array.from(doc.body.querySelectorAll<HTMLElement>('*'))) {
+    // 편집기가 저장한 사진 묶음·동영상(표 칸 안 포함)은 data-* 값으로 다시 만들어지므로 통과시킨다 — 안쪽은 검사하지 않는다
+    if (el.closest(EMBED_NODE_SELECTOR)) continue
     const tag = el.tagName.toLowerCase()
     if (!ALLOWED_TAGS.has(tag)) return `tag:${tag}`
     for (const attr of Array.from(el.attributes)) {
@@ -114,7 +122,7 @@ function findUnsupported(normalizedHtml: string): string | null {
     }
     const style = el.getAttribute('style')
     if (style) {
-      const allowed = tag === 'span' ? SPAN_STYLE_PROPS : tag === 'p' || /^h[1-3]$/.test(tag) ? BLOCK_STYLE_PROPS : null
+      const allowed = tag === 'span' ? SPAN_STYLE_PROPS : tag === 'p' || /^h[1-3]$/.test(tag) ? BLOCK_STYLE_PROPS : tag === 'td' || tag === 'th' ? CELL_STYLE_PROPS : tag === 'table' || tag === 'col' ? TABLE_STYLE_PROPS : null
       if (!allowed) return `style-on:${tag}`
       for (let i = 0; i < el.style.length; i++) {
         const prop = el.style.item(i)
@@ -189,7 +197,7 @@ export function blocksToDoc(blocks: ContentBlock[]): JSONContent {
         content.push({ type: 'imageGroup', attrs: { layout: b.layout, images: b.images ?? [], width: normalizeImageWidth(b.width), align: normalizeImageAlign(b.align) } })
         break
       case 'youtube':
-        if (b.videoId) content.push({ type: 'youtubeEmbed', attrs: { videoId: b.videoId, url: b.url ?? '' } })
+        if (b.videoId) content.push({ type: 'youtubeEmbed', attrs: { videoId: b.videoId, url: b.url ?? '', width: normalizeImageWidth(b.width), align: normalizeImageAlign(b.align) } })
         break
       case 'divider':
         content.push({ type: 'horizontalRule' })
@@ -242,7 +250,16 @@ export function docToBlocks(doc: JSONContent): ContentBlock[] {
       }
       case 'youtubeEmbed': {
         flush()
-        blocks.push({ type: 'youtube', videoId: String(node.attrs?.videoId ?? ''), url: String(node.attrs?.url ?? '') })
+        const ytWidth = normalizeImageWidth(node.attrs?.width)
+        const ytAlign = normalizeImageAlign(node.attrs?.align)
+        blocks.push({
+          type: 'youtube',
+          videoId: String(node.attrs?.videoId ?? ''),
+          url: String(node.attrs?.url ?? ''),
+          // 기본값(100%·가운데)이면 쓰지 않아 기존 저장 형식과 바이트 호환
+          ...(ytWidth < IMAGE_WIDTH_MAX ? { width: ytWidth } : {}),
+          ...(ytAlign !== 'center' ? { align: ytAlign } : {}),
+        })
         break
       }
       case 'legacyHtml': {
@@ -423,6 +440,23 @@ export function looksLikeRcSource(text: string): boolean {
 }
 
 /**
+ * 붙여넣은 글자가 "HTML 코드"인지 — 코드 편집기·Gemini·ChatGPT 코드 블록에서 복사한 외부 HTML.
+ * 첫 글자가 HTML 태그(또는 doctype)로 시작하고 닫는 태그·자체 닫힘·사진·iframe 중 하나가 있어야 한다. 표식 코드(<!--rc:…-->)는 제외한다.
+ * 화면에서 복사한 서식 글자(text/plain 에 태그가 없음)는 해당하지 않는다.
+ */
+export function looksLikeHtmlCode(text: string): boolean {
+  if (!text || text.length < 20 || looksLikeRcSource(text)) return false
+  const t = text.trim()
+  if (!/^<(?:!doctype|html|head|body|div|section|article|main|header|footer|p|h[1-6]|table|ul|ol|img|iframe|figure|span|center|style|link|meta|a|br|hr)\b/i.test(t)) return false
+  return /<\/[a-z][a-z0-9]*\s*>|\/>|<img\b|<iframe\b/i.test(t)
+}
+
+/** 블록 → 코드 화면용 표식 코드(검증 없이 그대로 펼친다) — 새로 만든 블록을 코드 화면에 넣을 때 사용 */
+export function blocksToSourceText(blocks: ContentBlock[]): string {
+  return blocksToSourceRaw(blocks)
+}
+
+/**
  * 붙여넣은 글자 블록을 새 서식으로 옮길 수 있는지(표현 불가 요소·속성이 없고, 공백을 뺀 글자가 같은지).
  * 편집기가 저장본을 불러올 때의 엄격한 판정(classifyBlockFidelity)과 달리, 문단 끝 공백(`…으로 </strong></p>`)처럼 문단 사이 공백만 달라지는 경우는 통과시킨다 —
  * 엄격 판정은 이런 실제 상품설명 문단을 '변환 불가'로 보아 붙여넣을 내용이 하나도 없게 만들었다. 불러오기 판정은 바꾸지 않는다(저장된 구성 보호).
@@ -508,6 +542,28 @@ function stripForgedImageTokens(root: HTMLElement): void {
   })
 }
 
+/** 유튜브 주소만 인정 — extractYoutubeId 는 호스트를 보지 않으므로 가짜 주소(다른 호스트에 유튜브 주소를 끼운 것)를 여기서 걸러낸다 */
+function youtubeIdFromIframeSrc(src: string): string | null {
+  let host: string
+  try {
+    host = new URL(src.trim()).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+  if (!/^(?:www\.|m\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)$/.test(host)) return null
+  const id = extractYoutubeId(src.trim())
+  return id && /^[A-Za-z0-9_-]{6,20}$/.test(id) ? id : null
+}
+
+/** 빈 글자 조각(text: '')을 모두 제거한다 — 편집기는 빈 글자 노드를 거부해 삽입 전체가 예외로 끝난다(토큰을 지운 뒤 남는 경우) */
+export function dropEmptyTextNodes(node: JSONContent): JSONContent {
+  if (!node.content) return node
+  const content = node.content
+    .filter((c) => !(c.type === 'text' && !c.text))
+    .map((c) => dropEmptyTextNodes(c))
+  return { ...node, content }
+}
+
 export function convertHtmlBlockForUser(html: string, opts: { youtube?: boolean } = {}): PastedHtmlConversion {
   const dom = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
   const root = dom.body
@@ -517,8 +573,8 @@ export function convertHtmlBlockForUser(html: string, opts: { youtube?: boolean 
   root.querySelectorAll('iframe, video, audio, canvas, object, embed, svg').forEach((el) => {
     // 원본 보존 블록을 새 서식으로 바꿀 때는 유튜브 iframe 을 동영상 블록으로 옮긴다(그 외 동영상·iframe 은 제외)
     if (opts.youtube && el.tagName === 'IFRAME') {
-      const id = extractYoutubeId((el.getAttribute('src') ?? '').trim())
-      if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+      const id = youtubeIdFromIframeSrc(el.getAttribute('src') ?? '')
+      if (id) {
         el.replaceWith(dom.createTextNode(`⟦RCYT:${id}⟧`))
         return
       }
@@ -563,16 +619,72 @@ export function convertHtmlBlockForUser(html: string, opts: { youtube?: boolean 
     return 'data' in r ? { url: r.data.token, alt: r.data.alt } : { url: r.url, alt: r.alt }
   }
 
+  /** 문단·제목 하나를 글 조각 / 사진 묶음 / 동영상 순서대로 쪼갠다(연속된 사진은 한 묶음). 비어 버리면 빈 배열 */
+  const splitInline = (para: JSONContent): JSONContent[] => {
+    const res: JSONContent[] = []
+    let cur: JSONContent[] = []
+    let grp: ImageItem[] = []
+    const flushG = () => {
+      for (let i = 0; i < grp.length; i += PASTE_GROUP_MAX) {
+        res.push({ type: 'imageGroup', attrs: { layout: 'individual', images: grp.slice(i, i + PASTE_GROUP_MAX) } })
+      }
+      grp = []
+    }
+    const flushP = () => {
+      if (pieceHasText(cur)) {
+        flushG()
+        res.push({ ...para, content: cur })
+      }
+      cur = []
+    }
+    for (const part of para.content ?? []) {
+      if (part.type !== 'text') {
+        if (pieceHasText(cur)) cur.push(part)
+        continue
+      }
+      const text = part.text ?? ''
+      let last = 0
+      for (const m of text.matchAll(PASTE_IMG_TOKEN)) {
+        const before = text.slice(last, m.index)
+        if (before) cur.push({ ...part, text: before })
+        flushP()
+        if (m[1] === 'YT') {
+          flushG()
+          res.push({ type: 'youtubeEmbed', attrs: { videoId: m[2], url: `https://www.youtube.com/watch?v=${m[2]}` } })
+        } else {
+          const item = refToItem(Number(m[2]))
+          if (item) grp.push(item)
+        }
+        last = (m.index ?? 0) + m[0].length
+      }
+      const rest = text.slice(last)
+      if (rest) cur.push({ ...part, text: rest })
+    }
+    if (pieceHasText(cur)) flushP()
+    flushG()
+    return res
+  }
+  /** 표·목록·인용·제목 안을 돌며 문단·제목의 사진 자리표를 실제 블록으로 바꾼다. 칸·항목이 비면 빈 문단을 둔다(칸은 블록 1개 이상, 목록 항목은 첫 줄이 문단이어야 한다) */
+  const expandEmbedsIn = (node: JSONContent): JSONContent[] => {
+    if (node.type === 'paragraph' || node.type === 'heading') {
+      const hasToken = PASTE_IMG_TOKEN.test(JSON.stringify(node.content ?? []))
+      PASTE_IMG_TOKEN.lastIndex = 0
+      if (!hasToken) return [node]
+      const parts = splitInline(node)
+      return parts.length > 0 ? parts : node.type === 'heading' ? [] : [{ ...node, content: [] }]
+    }
+    if (!node.content) return [node]
+    let content = node.content.flatMap(expandEmbedsIn)
+    if ((node.type === 'tableCell' || node.type === 'tableHeader' || node.type === 'listItem' || node.type === 'blockquote') && content.length === 0) content = [{ type: 'paragraph' }]
+    if (node.type === 'listItem' && content[0]?.type !== 'paragraph') content = [{ type: 'paragraph' }, ...content]
+    return [{ ...node, content }]
+  }
+
   for (const node of doc.content ?? []) {
     if (node.type !== 'paragraph') {
-      // 문단 밖(목록·표·인용·제목)에 있던 사진은 넣지 않는다 — 글자만 남긴다
-      const text = JSON.stringify(node)
-      const stripped = text.replace(PASTE_IMG_TOKEN, () => {
-        skipped++
-        return ''
-      })
+      // 문단 밖(목록·표·인용·제목)에 있던 사진·동영상은 그 자리(표 칸·목록 항목 안, 제목 바로 뒤)에 사진 묶음·동영상 블록으로 옮긴다
       flushGroup()
-      out.push(JSON.parse(stripped) as JSONContent)
+      out.push(...expandEmbedsIn(node))
       continue
     }
     let cur: JSONContent[] = []
@@ -622,7 +734,7 @@ export function convertHtmlBlockForUser(html: string, opts: { youtube?: boolean 
     }
   }
   flushGroup()
-  // 목록·표·인용 안에 있어 본문에서 빠진 사진은 올리지 않는다(저장소에 쓸 일 없는 파일이 쌓이지 않게)
+  // 본문에 실제로 쓰인 사진만 올린다(자리표가 남지 않은 사진 때문에 저장소에 쓸 일 없는 파일이 쌓이지 않게)
   const used = JSON.stringify(out)
   return { content: out, dataImages: dataImages.filter((d) => used.includes(`"${d.token}"`)), skipped }
 }
@@ -643,24 +755,27 @@ export function previewLegacyConvert(html: string): { html: string; doc: JSONCon
 /** 변환 결과 안의 임시 사진 주소(rc-pending:N)를 업로드된 실제 주소로 바꾼다. 올리지 못한 사진은 빼고 그 개수를 돌려준다. */
 export function applyUploadedImages(content: JSONContent[], urlByToken: Record<string, string | null>): { content: JSONContent[]; dropped: number } {
   let dropped = 0
-  const next: JSONContent[] = []
-  for (const node of content) {
-    if (node.type !== 'imageGroup') {
-      next.push(node)
-      continue
+  // 표 칸·목록 항목 안의 사진 묶음도 처리하도록 안쪽까지 돈다
+  const walk = (node: JSONContent): JSONContent[] => {
+    if (node.type === 'imageGroup') {
+      const images = ((node.attrs?.images as ImageItem[]) ?? []).flatMap((im) => {
+        if (!im.url.startsWith('rc-pending:')) return [im]
+        const real = urlByToken[im.url]
+        if (!real) {
+          dropped++
+          return []
+        }
+        return [{ ...im, url: real }]
+      })
+      return images.length > 0 ? [{ ...node, attrs: { ...node.attrs, images } }] : []
     }
-    const images = ((node.attrs?.images as ImageItem[]) ?? []).flatMap((im) => {
-      if (!im.url.startsWith('rc-pending:')) return [im]
-      const real = urlByToken[im.url]
-      if (!real) {
-        dropped++
-        return []
-      }
-      return [{ ...im, url: real }]
-    })
-    if (images.length > 0) next.push({ ...node, attrs: { ...node.attrs, images } })
+    if (!node.content) return [node]
+    let next = node.content.flatMap(walk)
+    if ((node.type === 'tableCell' || node.type === 'tableHeader' || node.type === 'listItem' || node.type === 'blockquote') && next.length === 0) next = [{ type: 'paragraph' }]
+    if (node.type === 'listItem' && next[0]?.type !== 'paragraph') next = [{ type: 'paragraph' }, ...next]
+    return [{ ...node, content: next }]
   }
-  return { content: next, dropped }
+  return { content: content.flatMap(walk), dropped }
 }
 
 /**
@@ -747,6 +862,64 @@ export function replaceRawHtmlImageTokens(html: string, urlByToken: Record<strin
   return { html: dom.body.innerHTML, dropped }
 }
 
+/**
+ * 원본 HTML 안의 유튜브 iframe 을 동영상 블록으로 살리기 위해 원본을 "원본 조각 / 동영상" 순서열로 나눈다.
+ * 유튜브 iframe 이 들어 있는 요소는 안쪽으로 내려가며 나누고, 나뉜 각 조각은 바깥 래퍼(여백·최대폭 등 스타일 포함)로 다시 감싸 모양을 유지한다.
+ * 유튜브가 아닌 iframe 은 그대로 두어 뒤 단계에서 제외·집계한다.
+ */
+function splitYoutubeFromRaw(html: string): ({ html: string } | { videoId: string })[] {
+  if (!/<iframe/i.test(html)) return [{ html }]
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  const pieces: ({ html: string } | { videoId: string })[] = []
+  let buf = ''
+  const ytId = (el: Element): string | null => youtubeIdFromIframeSrc(el.getAttribute('src') ?? '')
+  const hasYoutube = (el: Element): boolean => Array.from(el.querySelectorAll('iframe')).some((f) => ytId(f) !== null)
+  const serialize = (node: Node): string => {
+    const d = doc.createElement('div')
+    d.appendChild(node.cloneNode(true))
+    return d.innerHTML
+  }
+  const wrap = (inner: string, shells: Element[]): string => {
+    let out = inner
+    for (let i = shells.length - 1; i >= 0; i--) {
+      const open = (shells[i].cloneNode(false) as Element).outerHTML
+      const close = `</${shells[i].tagName.toLowerCase()}>`
+      out = open.slice(0, open.length - close.length) + out + close
+    }
+    return out
+  }
+  const flushBuf = (shells: Element[]) => {
+    if (buf.trim()) pieces.push({ html: wrap(buf, shells) })
+    buf = ''
+  }
+  const walk = (parent: Node, shells: Element[]) => {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType !== 1) {
+        buf += serialize(child)
+        continue
+      }
+      const el = child as Element
+      if (el.tagName === 'IFRAME') {
+        const id = ytId(el)
+        if (id) {
+          flushBuf(shells)
+          pieces.push({ videoId: id })
+        } else buf += serialize(el)
+        continue
+      }
+      if (hasYoutube(el)) {
+        flushBuf(shells)
+        walk(el, [...shells, el])
+        continue
+      }
+      buf += serialize(el)
+    }
+    flushBuf(shells)
+  }
+  walk(doc.body, [])
+  return pieces
+}
+
 /** 관리자용: 붙여넣은 블록을 편집기에 넣을 본문(JSON)으로 만든다. 원본 HTML·표현 불가 글자 블록은 원본 보존 노드로, 나머지는 convertPastedBlocksForUser 와 같은 규칙. */
 export function convertPastedBlocksForAdmin(blocks: ContentBlock[]): { content: JSONContent[]; dataImages: PastedDataImage[]; skipped: number; rawKept: number } {
   const content: JSONContent[] = []
@@ -755,11 +928,18 @@ export function convertPastedBlocksForAdmin(blocks: ContentBlock[]): { content: 
   let rawKept = 0
   const keepRaw = (html: string) => {
     if (!html.trim()) return
-    const p = prepareRawHtmlForAdmin(html, dataImages.length, PASTE_DATA_IMAGE_MAX - dataImages.length)
-    dataImages.push(...p.dataImages)
-    skipped += p.skipped
-    rawKept++
-    content.push({ type: 'legacyHtml', attrs: { html: p.html, kind: 'text', id: `lg-paste-${rawKept}-${Date.now().toString(36)}` } })
+    // 유튜브 iframe 은 동영상 블록으로 살리고(원본 조각 사이에 순서대로), 나머지만 원본 보존 블록으로 넣는다
+    for (const piece of splitYoutubeFromRaw(html)) {
+      if ('videoId' in piece) {
+        content.push({ type: 'youtubeEmbed', attrs: { videoId: piece.videoId, url: `https://www.youtube.com/watch?v=${piece.videoId}` } })
+        continue
+      }
+      const p = prepareRawHtmlForAdmin(piece.html, dataImages.length, PASTE_DATA_IMAGE_MAX - dataImages.length)
+      dataImages.push(...p.dataImages)
+      skipped += p.skipped
+      rawKept++
+      content.push({ type: 'legacyHtml', attrs: { html: p.html, kind: 'text', id: `lg-paste-${rawKept}-${Date.now().toString(36)}` } })
+    }
   }
   for (const b of blocks) {
     if (b.type === 'html') {
@@ -786,4 +966,45 @@ export function applyUploadedImagesToRawNodes(content: JSONContent[], urlByToken
     return { ...node, attrs: { ...node.attrs, html: r.html } }
   })
   return { content: next, dropped }
+}
+
+// ── 코드 입력창용 base64 사진 접기 ─────────────────────────────────────
+// 코드 안에 통째로 들어 있는 data: 사진 주소는 수만 자라 입력창에서 편집하기 어렵다. 입력창에는 짧은 표시(rc-img:N)로 접어 보여주고, 반영할 때 원래 문자열로 되돌린다(사진 내용은 바뀌지 않는다).
+
+const FOLD_DATA_IMG = /data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{200,}/gi
+const FOLD_TOKEN = /rc-img:(\d+)/g
+
+export interface FoldedSource {
+  text: string
+  /** 표시(rc-img:N) → 원래 data: 주소 */
+  map: Record<string, string>
+}
+
+/** 긴 data: 사진 주소를 rc-img:N 으로 접는다. 같은 사진은 같은 표시를 쓴다. 원본에 이미 rc-img: 글자가 있으면 되돌릴 때 뒤섞이므로 접지 않는다. */
+export function foldDataImages(source: string): FoldedSource {
+  if (!source || /rc-img:\d/.test(source)) return { text: source, map: {} }
+  const map: Record<string, string> = {}
+  const byValue = new Map<string, string>()
+  const text = source.replace(FOLD_DATA_IMG, (m) => {
+    const known = byValue.get(m)
+    if (known) return known
+    const token = `rc-img:${byValue.size + 1}`
+    byValue.set(m, token)
+    map[token] = m
+    return token
+  })
+  return { text, map }
+}
+
+/** 접어 둔 표시를 원래 data: 주소로 되돌린다. 목록에 없는 표시는 그대로 둔다. */
+export function expandDataImages(text: string, map: Record<string, string>): string {
+  if (!text || Object.keys(map).length === 0) return text
+  return text.replace(FOLD_TOKEN, (m) => map[m] ?? m)
+}
+
+/** 되돌릴 수 없는(목록에 없는) rc-img:N 표시 개수 — 사용자가 표시를 고쳐 원본과 맞지 않게 된 경우를 알리기 위해 */
+export function countUnmatchedFoldTokens(text: string, map: Record<string, string>): number {
+  let n = 0
+  for (const m of text.matchAll(FOLD_TOKEN)) if (!(m[0] in map)) n++
+  return n
 }

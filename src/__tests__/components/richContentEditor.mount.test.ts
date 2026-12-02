@@ -4,6 +4,12 @@ import { mount, unmount, flushSync } from 'svelte'
 import RichContentEditor from '$lib/components/editor/RichContentEditor.svelte'
 import type { ContentBlock } from '$lib/types/content-editor'
 
+// jsdom 에는 이미지 디코딩(Image onload·canvas)이 없어 업로드 준비 단계가 끝나지 않는다 — 리사이즈 모듈만 대체
+vi.mock('$lib/utils/imageResize', () => ({
+  resizeProductImage: async () => ({ thumb: new Blob(['t'], { type: 'image/webp' }), large: new Blob(['l'], { type: 'image/webp' }) }),
+  shrinkImageToLimit: async (b: Blob) => b,
+}))
+
 /**
  * RichContentEditor — 실제 컴포넌트 mount 검증 (2026-10-05)
  * 핵심 회귀: 툴바 클릭(굵게·크기·정렬·제목)에도 텍스트 선택이 유지되고 결과가 문서에 반영된다.
@@ -103,6 +109,261 @@ describe('RichContentEditor — mount', () => {
     const out = api.flush()
     expect(out.ok).toBe(true)
     expect((out.blocks[0] as { html: string }).html).toContain('font-size: 17px')
+  })
+
+  it('표 안에서 "표 전체 선택" 후 "셀 배경색"을 고르면 모든 셀에 적용·저장되고, "배경색 없음"으로 해제된다', async () => {
+    mountEditor([{ type: 'text', html: '<table><tbody><tr><th colspan="1" rowspan="1"><p>가</p></th><th colspan="1" rowspan="1"><p>나</p></th></tr><tr><td colspan="1" rowspan="1"><p>다</p></td><td colspan="1" rowspan="1"><p>라</p></td></tr></tbody></table>' }])
+    await ready()
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    let cellPos = 0
+    editor.state.doc.descendants((n, pos) => {
+      if (!cellPos && n.type.name === 'tableCell') cellPos = pos
+    })
+    editor.commands.setTextSelection(cellPos + 2) // 첫 데이터 셀 안
+    await wait()
+
+    btn('표 전체 선택').click()
+    await wait()
+    const { CellSelection } = await import('@tiptap/pm/tables')
+    expect(editor.state.selection instanceof CellSelection).toBe(true)
+    expect((editor.state.selection as InstanceType<typeof CellSelection>).ranges.length).toBe(4)
+
+    btn('셀 배경색').click()
+    await wait()
+    const swatch = target.querySelector<HTMLButtonElement>('.rc-swatch')!
+    expect(swatch).toBeTruthy()
+    swatch.click()
+    await wait()
+    expect((editor.getHTML().match(/<t[dh][^>]*style="background-color/g) ?? []).length).toBe(4)
+
+    await wait(350)
+    const out = api.flush()
+    expect(out.ok).toBe(true)
+    expect(out.blocks.some((b) => b.type === 'text' && /<t[dh][^>]*style="background-color/.test(b.html))).toBe(true)
+
+    // 같은 셀 선택이 유지된 채로 해제
+    btn('셀 배경색').click()
+    await wait()
+    ;[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '배경색 없음')!.click()
+    await wait()
+    expect(editor.getHTML()).not.toContain('background-color')
+  })
+
+  it('동영상을 선택하면 크기 조절 점이 나오고, 정렬 버튼으로 정렬이 저장 구성에 반영된다', async () => {
+    mountEditor([{ type: 'youtube', videoId: 'abcdefghijk', url: 'https://youtu.be/abcdefghijk' }])
+    await ready()
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    let pos = -1
+    editor.state.doc.descendants((n, p) => {
+      if (pos < 0 && n.type.name === 'youtubeEmbed') pos = p
+    })
+    const { NodeSelection } = await import('@tiptap/pm/state')
+    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)))
+    await wait()
+    expect(target.querySelector('button[aria-label="크기 조절 점 표시/숨김"]')).toBeTruthy()
+
+    btn('오른쪽 정렬').click()
+    await wait()
+    expect(editor.getHTML()).toContain('data-align="right"')
+    await wait(350)
+    const out = api.flush()
+    expect(out.blocks[0]).toMatchObject({ type: 'youtube', align: 'right' })
+  })
+
+  it('표 칸 안에 사진 묶음이 있는 저장본도 원본 보존 카드가 아니라 편집 가능한 표로 열리고, 건드리지 않으면 그대로 돌려준다', async () => {
+    const html = '<table><colgroup><col style="min-width: 25px;"></colgroup><tbody><tr><th colspan="1" rowspan="1" style="background-color: rgb(255, 152, 0);"><div data-rc-image-group="" data-layout="individual" data-images="[{&quot;url&quot;:&quot;https://x.test/a.webp&quot;,&quot;alt&quot;:&quot;a&quot;}]" data-width="40" data-align="center" class="rc-images rc-images--individual" contenteditable="false" style="width: 40%; align-self: center;"><figure class="rc-fig" data-idx="0"><img src="https://x.test/a.webp" alt="a" class="rc-img" draggable="false" loading="lazy"></figure></div></th></tr></tbody></table>'
+    const original: ContentBlock[] = [{ type: 'text', html }]
+    mountEditor(original)
+    await ready()
+    expect(target.querySelector('.rc-legacy')).toBeFalsy()
+    expect(target.querySelector('.ProseMirror th .rc-images img')).toBeTruthy()
+    expect(api.flush().blocks).toBe(original)
+  })
+
+  it('표 모서리·칸 경계에 마우스를 올리면 커서 표시(data-rc-edge)가 켜지고, 누르면 표 전체·그 칸이 선택된다', async () => {
+    mountEditor([{ type: 'text', html: '<table><tbody><tr><td colspan="1" rowspan="1"><p>가</p></td><td colspan="1" rowspan="1"><p>나</p></td></tr></tbody></table>' }])
+    await ready()
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    const { CellSelection } = await import('@tiptap/pm/tables')
+    const cells = [...pm.querySelectorAll<HTMLElement>('td')]
+    // jsdom 은 레이아웃이 없어 모든 칸의 좌표가 0 — 클릭 좌표(0,0)가 표 왼쪽 위 모서리에 해당한다
+    const ev = (type: string, init: MouseEventInit = {}) => new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 0, clientY: 0, ...init })
+    cells[0].dispatchEvent(ev('mousemove'))
+    expect(pm.getAttribute('data-rc-edge')).toBe('table')
+    cells[0].dispatchEvent(ev('mousedown'))
+    await wait()
+    expect(editor.state.selection instanceof CellSelection).toBe(true)
+    expect((editor.state.selection as InstanceType<typeof CellSelection>).ranges.length).toBe(2)
+    pm.dispatchEvent(ev('mouseleave'))
+    expect(pm.getAttribute('data-rc-edge')).toBeNull()
+  })
+
+  it('사진이 든 표 칸에서 사진 선택 시 도구줄에 칸 선택·표 전체 선택이 보이고, 칸 선택을 누르면 그 칸이 선택된다', async () => {
+    const html = '<table><tbody><tr><th colspan="1" rowspan="1"><div data-rc-image-group="" data-layout="individual" data-images="[{&quot;url&quot;:&quot;https://x.test/a.webp&quot;,&quot;alt&quot;:&quot;a&quot;}]" data-width="40" data-align="center" class="rc-images rc-images--individual" contenteditable="false"><figure class="rc-fig" data-idx="0"><img src="https://x.test/a.webp" alt="a" class="rc-img"></figure></div></th></tr></tbody></table>'
+    mountEditor([{ type: 'text', html }])
+    await ready()
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    let pos = -1
+    editor.state.doc.descendants((n, p) => {
+      if (pos < 0 && n.type.name === 'imageGroup') pos = p
+    })
+    const { NodeSelection } = await import('@tiptap/pm/state')
+    const { CellSelection } = await import('@tiptap/pm/tables')
+    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, pos)))
+    await wait()
+    btn('칸 선택').click()
+    await wait()
+    expect(editor.state.selection instanceof CellSelection).toBe(true)
+    // 칸 선택 상태에서는 표 도구줄(칸 선택·셀 배경색)이 보인다
+    expect(target.querySelector('button[aria-label="셀 배경색"]')).toBeTruthy()
+  })
+
+  it('표 전체가 선택된 상태에서 정렬 버튼을 누르면 표 정렬이 바뀌어 저장 구성에 반영된다(폭 조절 손잡이와 같은 경로)', async () => {
+    mountEditor([{ type: 'text', html: '<table><tbody><tr><td colspan="1" rowspan="1"><p>가</p></td></tr></tbody></table>' }])
+    await ready()
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    let cellPos = 0
+    editor.state.doc.descendants((n, pos) => {
+      if (!cellPos && n.type.name === 'tableCell') cellPos = pos
+    })
+    editor.commands.setTextSelection(cellPos + 2)
+    await wait()
+    btn('표 전체 선택').click()
+    await wait()
+    btn('오른쪽 정렬').click()
+    await wait()
+    expect(editor.getJSON().content?.find((n) => n.type === 'table')?.attrs).toMatchObject({ align: 'right' })
+    await wait(350)
+    const out = api.flush()
+    expect(out.ok).toBe(true)
+    expect(out.blocks.some((b) => b.type === 'text' && b.html.includes('margin-left: auto') && b.html.includes('margin-right: 0'))).toBe(true)
+  })
+
+  it('표 높이는 저장 style(height)에 남고 다시 열어도 같은 값으로 복원되며 원본 보존으로 떨어지지 않는다', async () => {
+    mountEditor([{ type: 'text', html: '<table style="height: 240px"><tbody><tr><td colspan="1" rowspan="1"><p>가</p></td></tr></tbody></table>' }])
+    await ready()
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    expect(editor.getJSON().content?.find((n) => n.type === 'table')?.attrs).toMatchObject({ height: 240 })
+    expect(target.querySelector('.tableWrapper')?.getAttribute('style')).toContain('--rc-table-h: 240px')
+    await wait(350)
+    const out = api.flush()
+    expect(out.ok).toBe(true)
+    expect(out.blocks.some((b) => b.type === 'text' && /height:\s*240px/.test(b.html))).toBe(true)
+  })
+
+  it('표 칸 세로 정렬(위·가운데·아래)을 누르면 칸에 적용돼 저장 style(vertical-align)에 남고, 같은 버튼을 다시 누르면 해제된다', async () => {
+    mountEditor([{ type: 'text', html: '<table><tbody><tr><td colspan="1" rowspan="1"><p>가</p></td></tr></tbody></table>' }])
+    await ready()
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    let cellPos = 0
+    editor.state.doc.descendants((n, pos) => { if (!cellPos && n.type.name === 'tableCell') cellPos = pos })
+    editor.commands.setTextSelection(cellPos + 2)
+    await wait()
+    btn('칸 아래쪽 맞춤').click()
+    await wait()
+    expect(editor.getHTML()).toContain('vertical-align: bottom')
+    await wait(350)
+    const out = api.flush()
+    expect(out.ok).toBe(true)
+    expect(out.blocks.some((b) => b.type === 'text' && b.html.includes('vertical-align: bottom'))).toBe(true)
+    btn('칸 아래쪽 맞춤').click()
+    await wait()
+    expect(editor.getHTML()).not.toContain('vertical-align')
+  })
+
+  it('저장 전 표시: 편집 전에는 없고, 편집하면 도구줄에 "저장 전"이 나타난다', async () => {
+    mountEditor([{ type: 'text', html: '<p>가</p>' }])
+    await ready()
+    const chips = () => Array.from(target.querySelectorAll('.rc-chip')).map((e) => e.textContent?.trim())
+    expect(chips()).not.toContain('저장 전')
+    const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+    const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+    editor.commands.insertContentAt(editor.state.doc.content.size, '<p>나</p>')
+    await wait()
+    expect(chips()).toContain('저장 전')
+  })
+
+  describe('표 칸 안 사진 추가', () => {
+    const editorOf = () => (target.querySelector<HTMLElement>('.ProseMirror') as unknown as { editor: import('@tiptap/core').Editor }).editor
+    function fakeUploadCell() {
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (String(url).includes('/api/cms/upload')) return new Response(JSON.stringify({ largeUrl: 'https://cdn.test/up.webp' }), { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response('{}', { status: 404 })
+      }))
+    }
+    async function pickPhoto() {
+      const input = target.querySelector<HTMLInputElement>('input[type="file"]')!
+      const file = new File([new Uint8Array(20)], 'a.png', { type: 'image/png' })
+      Object.defineProperty(input, 'files', { value: [file], configurable: true })
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(600)
+    }
+    function cellsOf(editor: import('@tiptap/core').Editor): Array<{ pos: number; size: number }> {
+      const out: Array<{ pos: number; size: number }> = []
+      editor.state.doc.descendants((n, pos) => { if (n.type.name === 'tableCell' || n.type.name === 'tableHeader') out.push({ pos, size: n.nodeSize }) })
+      return out
+    }
+    function imagesInCells(editor: import('@tiptap/core').Editor): number {
+      let n = 0
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== 'imageGroup') return true
+        if (editor.state.doc.resolve(pos).parent.type.name === 'tableCell') n++
+        return false
+      })
+      return n
+    }
+    const TABLE = '<table><tbody><tr><td colspan="1" rowspan="1"><p>가</p></td><td colspan="1" rowspan="1"><p></p></td></tr></tbody></table><p></p>'
+
+    it('빈 칸에 커서를 두고 사진을 추가하면 그 칸 안에 들어간다', async () => {
+      fakeUploadCell()
+      mountEditor([{ type: 'text', html: TABLE }])
+      await ready()
+      const editor = editorOf()
+      const c = cellsOf(editor)[1]
+      editor.commands.setTextSelection(c.pos + 2)
+      await wait()
+      await pickPhoto()
+      expect(imagesInCells(editor)).toBe(1)
+    })
+
+    it('칸이 선택된(칸 선택) 상태에서 사진을 추가해도 그 칸 안에 들어가고 표가 망가지지 않는다', async () => {
+      fakeUploadCell()
+      mountEditor([{ type: 'text', html: TABLE }])
+      await ready()
+      const editor = editorOf()
+      const { CellSelection } = await import('@tiptap/pm/tables')
+      const c = cellsOf(editor)[1]
+      editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(editor.state.doc, c.pos)))
+      await wait()
+      await pickPhoto()
+      expect(imagesInCells(editor)).toBe(1)
+      expect(cellsOf(editor).length).toBe(2)
+    })
+
+    it('사진이 든 칸을 선택하고 사진을 더 추가하면 같은 칸에 이어서 들어간다', async () => {
+      fakeUploadCell()
+      mountEditor([{ type: 'text', html: TABLE }])
+      await ready()
+      const editor = editorOf()
+      const { CellSelection } = await import('@tiptap/pm/tables')
+      const c = cellsOf(editor)[1]
+      editor.commands.setTextSelection(c.pos + 2)
+      await wait()
+      await pickPhoto()
+      const c2 = cellsOf(editor)[1]
+      editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(editor.state.doc, c2.pos)))
+      await wait()
+      await pickPhoto()
+      expect(imagesInCells(editor)).toBe(2)
+      expect(cellsOf(editor).length).toBe(2)
+    })
   })
 
   it('툴바 mousedown은 기본 동작(포커스 이동)을 막는다', async () => {
@@ -882,9 +1143,9 @@ describe('RichContentEditor — mount', () => {
     })
   })
 
-  describe('원본 HTML 변환 — 이미지 손실 경고', () => {
-    it('글자가 같아도 이미지가 사라지면 경고를 보이고 확인 체크 전에는 변환 적용이 막힌다', async () => {
-      mountEditor([{ type: 'html', content: '<div><h1>제목</h1><img src="https://x.test/a.png"><img src="https://x.test/b.png"></div>' }], { variant: 'cms' })
+  describe('원본 HTML 변환 — 옮길 수 없는 요소 손실 경고', () => {
+    async function openConvert(content: string) {
+      mountEditor([{ type: 'html', content }], { variant: 'cms' })
       await ready()
       const pm = target.querySelector<HTMLElement>('.ProseMirror')!
       const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
@@ -894,6 +1155,11 @@ describe('RichContentEditor — mount', () => {
       await wait(50)
       ;[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('새 서식으로 변환'))!.click()
       await wait(300)
+      return editor
+    }
+
+    it('옮길 수 없는 요소(SVG·일반 동영상)가 사라지면 경고를 보이고 확인 체크 전에는 변환 적용이 막힌다', async () => {
+      await openConvert('<div><h1>제목</h1><svg width="10" height="10"></svg><video src="https://x.test/v.mp4"></video></div>')
       const warn = target.querySelector('.rc-modal .rc-err')
       expect(warn?.textContent).toContain('이미지·동영상 2개가 사라져요')
       const apply = [...target.querySelectorAll<HTMLButtonElement>('.rc-modal button')].find((b) => b.textContent?.includes('변환 적용'))!
@@ -901,6 +1167,173 @@ describe('RichContentEditor — mount', () => {
       target.querySelector<HTMLInputElement>('.rc-modal input[type=checkbox]')!.click()
       await wait(50)
       expect(apply.disabled).toBe(false)
+    })
+
+    it('사진(https)·유튜브는 변환해도 보존되므로 경고 없이 바로 적용되고 사진 묶음·동영상 블록이 된다', async () => {
+      const editor = await openConvert('<div><h1>제목</h1><p><img src="https://x.test/a.png"></p><iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe></div>')
+      expect(target.querySelector('.rc-modal .rc-err')).toBeNull()
+      const apply = [...target.querySelectorAll<HTMLButtonElement>('.rc-modal button')].find((b) => b.textContent?.includes('변환 적용'))!
+      expect(apply.disabled).toBe(false)
+      apply.click()
+      await wait(100)
+      const types = (editor.getJSON().content ?? []).map((n) => n.type)
+      expect(types).toContain('imageGroup')
+      expect(types).toContain('youtubeEmbed')
+      expect(types).not.toContain('legacyHtml')
+    })
+  })
+
+  describe('외부 HTML 코드 붙여넣기 — 유튜브·사진 보존(CMS 편집기)', () => {
+    const CODE = '<div style="max-width:860px"><div class="a"><p>위 글</p></div><div class="v"><iframe src="https://www.youtube-nocookie.com/embed/adwy3x95akc?rel=0"></iframe></div><div class="b"><p>아래 글</p><img src="https://x.test/a.png" alt="a"></div></div>'
+
+    function fakeUpload() {
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (String(url).includes('/api/cms/upload')) return new Response(JSON.stringify({ largeUrl: 'https://cdn.test/up.webp' }), { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response('{}', { status: 404 })
+      }))
+    }
+
+    it('캔버스: HTML 코드를 붙이면 글자 그대로가 아니라 원본 보존 + 유튜브 동영상 블록으로 들어간다', async () => {
+      mountEditor([{ type: 'text', html: '<p></p>' }], { variant: 'cms' })
+      await ready()
+      const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+      const ev = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'clipboardData', { value: { files: [], getData: (t: string) => (t === 'text/plain' ? CODE : '') } })
+      pm.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(true)
+      await wait(500)
+      const out = api.flush().blocks
+      const yt = out.find((b) => b.type === 'youtube') as { videoId: string } | undefined
+      expect(yt?.videoId).toBe('adwy3x95akc')
+      const raw = out.filter((b) => b.type === 'text').map((b) => (b as { html: string }).html).join('')
+      expect(raw).toContain('위 글')
+      expect(raw).toContain('아래 글')
+      expect(raw).toContain('https://x.test/a.png')
+      expect(raw).not.toContain('<iframe')
+      expect(raw).not.toContain('&lt;div') // 코드가 글자로 찍히지 않는다
+    })
+
+    it('코드편집기: 입력칸에 HTML 코드를 붙이면 유튜브는 표식 블록, 코드 안 base64 사진은 업로드된 https 주소로 바뀐다', async () => {
+      fakeUpload()
+      mountEditor([{ type: 'text', html: '<p>기존</p>' }], { variant: 'cms' })
+      await ready()
+      ;(target.querySelector('button[aria-label="코드편집기"]') as HTMLButtonElement).click()
+      await wait(100)
+      const ta = target.querySelector<HTMLTextAreaElement>('.rc-source')!
+      ta.setSelectionRange(ta.value.length, ta.value.length)
+      const code = CODE.replace('https://x.test/a.png', `data:image/png;base64,${'A'.repeat(300)}`)
+      const ev = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'clipboardData', { value: { files: [], getData: (t: string) => (t === 'text/plain' ? code : '') } })
+      ta.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(true)
+      await wait(600)
+      expect(ta.value).toContain('<!--rc:youtube')
+      expect(ta.value).toContain('adwy3x95akc')
+      expect(ta.value).toContain('https://cdn.test/up.webp')
+      expect(ta.value).not.toContain('base64')
+      expect(ta.value).not.toContain('<iframe')
+      // 코드 화면에서 나오면 저장 구성에 유튜브 블록이 생긴다
+      ;(target.querySelector('button[aria-label="기본편집기"]') as HTMLButtonElement).click()
+      await wait(150)
+      const out = api.flush().blocks
+      expect(out.some((b) => b.type === 'youtube')).toBe(true)
+      expect(JSON.stringify(out)).toContain('기존')
+    })
+
+    it('코드편집기: 표식 코드에 든 원본 HTML 블록의 유튜브 iframe·base64 사진도 같은 변환을 거친다', async () => {
+      fakeUpload()
+      mountEditor([{ type: 'text', html: '<p>기존</p>' }], { variant: 'cms' })
+      await ready()
+      ;(target.querySelector('button[aria-label="코드편집기"]') as HTMLButtonElement).click()
+      await wait(100)
+      const ta = target.querySelector<HTMLTextAreaElement>('.rc-source')!
+      ta.setSelectionRange(ta.value.length, ta.value.length)
+      const code = `<!--rc:text-->\n<p>안내</p>\n<!--rc:html-->\n<div><p>본문</p><iframe src="https://www.youtube-nocookie.com/embed/adwy3x95akc"></iframe><img src="data:image/png;base64,${'B'.repeat(300)}"></div>\n`
+      const ev = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'clipboardData', { value: { files: [], getData: (t: string) => (t === 'text/plain' ? code : '') } })
+      ta.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(true)
+      await wait(600)
+      expect(ta.value).toContain('<!--rc:youtube')
+      expect(ta.value).toContain('https://cdn.test/up.webp')
+      expect(ta.value).not.toContain('<iframe')
+      expect(ta.value).not.toContain('base64')
+    })
+
+    it('코드편집기: iframe·base64 가 없는 표식 코드는 기본 붙여넣기 그대로 둔다', async () => {
+      mountEditor([{ type: 'text', html: '<p>기존</p>' }], { variant: 'cms' })
+      await ready()
+      ;(target.querySelector('button[aria-label="코드편집기"]') as HTMLButtonElement).click()
+      await wait(100)
+      const ta = target.querySelector<HTMLTextAreaElement>('.rc-source')!
+      const ev = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'clipboardData', { value: { files: [], getData: (t: string) => (t === 'text/plain' ? '<!--rc:text-->\n<p>평범한 표식 코드</p>\n' : '') } })
+      ta.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(false)
+    })
+
+    it('코드편집기: HTML 코드가 아닌 글자 붙여넣기는 건드리지 않는다', async () => {
+      mountEditor([{ type: 'text', html: '<p>기존</p>' }], { variant: 'cms' })
+      await ready()
+      ;(target.querySelector('button[aria-label="코드편집기"]') as HTMLButtonElement).click()
+      await wait(100)
+      const ta = target.querySelector<HTMLTextAreaElement>('.rc-source')!
+      const ev = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'clipboardData', { value: { files: [], getData: (t: string) => (t === 'text/plain' ? '그냥 글자' : '') } })
+      ta.dispatchEvent(ev)
+      expect(ev.defaultPrevented).toBe(false)
+    })
+  })
+
+  describe('base64 사진 접어 보기 — 원본 HTML 편집·코드편집기', () => {
+    const BIG = `data:image/png;base64,${'A'.repeat(600)}`
+    const html = `<div><p>원본글</p><img src="${BIG}" alt="x"></div>`
+
+    it('원본 HTML 편집 창은 긴 base64 를 rc-img:1 로 접어 보여주고, 적용하면 원래 주소로 저장한다', async () => {
+      mountEditor([{ type: 'html', content: html }], { variant: 'cms' })
+      await ready()
+      const pm = target.querySelector<HTMLElement>('.ProseMirror')!
+      const editor = (pm as unknown as { editor: import('@tiptap/core').Editor }).editor
+      editor.commands.setNodeSelection(0)
+      await wait(50)
+      ;[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('원본 HTML 편집'))!.click()
+      await wait(100)
+      const ta = target.querySelector<HTMLTextAreaElement>('.rc-modal .rc-textarea')!
+      expect(ta.value).toContain('rc-img:1')
+      expect(ta.value).not.toContain('base64')
+      ta.value = ta.value.replace('원본글', '수정글')
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(30)
+      ;[...target.querySelectorAll<HTMLButtonElement>('.rc-modal button')].find((b) => b.textContent === '적용')!.click()
+      await wait(100)
+      const out = api.flush()
+      expect(out.ok).toBe(true)
+      expect(out.blocks[0]).toEqual({ type: 'html', content: `<div><p>수정글</p><img src="${BIG}" alt="x"></div>` })
+    })
+
+    it('코드편집기는 base64 를 접어 보여주고, 고치지 않고 나오면 저장 구성이 그대로이며, 글자만 고쳐도 사진은 유지된다', async () => {
+      const original: ContentBlock[] = [{ type: 'html', content: html }]
+      mountEditor(original, { variant: 'cms' })
+      await ready()
+      ;(target.querySelector('button[aria-label="코드편집기"]') as HTMLButtonElement).click()
+      await wait(100)
+      const ta = target.querySelector<HTMLTextAreaElement>('.rc-source')!
+      expect(ta.value).toContain('rc-img:1')
+      expect(ta.value).not.toContain('base64')
+      // 고치지 않고 돌아오기 → 저장 구성 원본 그대로
+      ;(target.querySelector('button[aria-label="기본편집기"]') as HTMLButtonElement).click()
+      await wait(100)
+      expect(api.flush().blocks).toEqual(original)
+      // 다시 들어가 글자만 고치기
+      ;(target.querySelector('button[aria-label="코드편집기"]') as HTMLButtonElement).click()
+      await wait(100)
+      const ta2 = target.querySelector<HTMLTextAreaElement>('.rc-source')!
+      ta2.value = ta2.value.replace('원본글', '고친글')
+      ta2.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(30)
+      const out = api.flush()
+      expect(out.ok).toBe(true)
+      expect(out.blocks).toEqual([{ type: 'html', content: `<div><p>고친글</p><img src="${BIG}" alt="x"></div>` }])
     })
   })
 
