@@ -14,6 +14,8 @@
   import CalendarTimePicker from '$lib/components/products/CalendarTimePicker.svelte';
   import ProductDPCard from '$lib/components/products/ProductDPCard.svelte';
   import BadgeChip from '$lib/components/cms/badge/BadgeChip.svelte';
+  import BundleComponentToggle from '$lib/components/products/BundleComponentToggle.svelte';
+  import type { BundleComponentView } from '$lib/types/bundleComponent';
   import type { Tables, ProductOptionLinkRow, ProductBundleLinkRow } from '$lib/types/database';
   import type { ContentBlock } from '$lib/types/content-editor';
   import { imageBlockBoxStyle } from '$lib/types/content-editor';
@@ -93,6 +95,7 @@
       product: ProductRow;
       productId: string;
       optionLinks: ProductOptionLinkRow[];
+      optionBundleComponents?: Record<string, BundleComponentView[]>;
       bundleLinks: ProductBundleLinkRow[];
       availableStock?: Record<string, number>;
       session: { user: { id: string; email?: string } } | null;
@@ -193,6 +196,8 @@
     bundleItems = data.bundleLinks ?? [];
   });
   let optionsOpen = $state(true);
+  // 결합상품 옵션의 구성 펼침 — PC·모바일 두 렌더가 같은 상태를 쓴다
+  let openBundleOptions = $state<Record<string, boolean>>({});
   let hasOptionItems = $derived(optionItems.length > 0);
   let isReserving = $state(false);
 
@@ -927,23 +932,26 @@
             <div class="option-info">
               <div class="option-label-row">
                 <p class="option-label">{opt.label}</p>
-                <div class="option-badges">
-                  {#if opt.is_required}
-                    <span class="opt-badge opt-badge--required">필수</span>
-                  {/if}
-                  {#if opt.min_select_required}
-                    <span class="opt-badge opt-badge--min-select">최소 1개 선택</span>
-                  {/if}
-                  {#if opt.delivery_rental_disabled}
-                    <span class="opt-badge opt-badge--no-delivery">배송대여 불가</span>
-                  {/if}
-                </div>
+                <!-- 배지가 없으면 줄 자체를 만들지 않는다(빈 줄의 행간이 이름 아래 여백으로 남음) -->
+                {#if opt.is_required || opt.min_select_required || opt.delivery_rental_disabled}
+                  <div class="option-badges">
+                    {#if opt.is_required}
+                      <span class="opt-badge opt-badge--required">필수</span>
+                    {/if}
+                    {#if opt.min_select_required}
+                      <span class="opt-badge opt-badge--min-select">최소 1개 선택</span>
+                    {/if}
+                    {#if opt.delivery_rental_disabled}
+                      <span class="opt-badge opt-badge--no-delivery">배송대여 불가</span>
+                    {/if}
+                  </div>
+                {/if}
               </div>
               <div class="option-bottom-row">
                 {#if opt.is_free}
                   <div class="option-dual-price">
                     <div class="option-price-wrap">
-                      <span class="option-price-num">무료제공</span>
+                      <span class="opt-badge opt-badge--free">무료제공</span>
                     </div>
                   </div>
                 {:else}
@@ -1009,6 +1017,12 @@
                   </button>
                 </div>
               </div>
+              <BundleComponentToggle
+                iconOnly
+                components={data.optionBundleComponents?.[opt.id] ?? []}
+                open={openBundleOptions[opt.id] ?? false}
+                ontoggle={() => { openBundleOptions[opt.id] = !openBundleOptions[opt.id]; }}
+              />
             </div>
           </div>
         {/each}
@@ -1779,6 +1793,7 @@
      줄바꿈되고 정보열이 카드 전체 폭을 차지하도록 해 수량 UI가 항상 자기 폭(192px) 이상의
      공간을 확보하게 함(min-width 200px = 192px 필요폭 + 여유 8px). */
   .option-item {
+    position: relative; /* 구성 펼침 화살표(우측 세로 가운데)의 기준 */
     background: var(--cs-surface-gray);
     border-radius: var(--radius-xl);
     padding: 15px 30px;
@@ -1861,6 +1876,13 @@
   .opt-badge--min-select {
     background: rgba(59,47,138,0.10);
     color: var(--cs-purple);
+  }
+  /* 요금 자리의 '무료제공' — 표준 본문 폰트의 둥근 바 배지(색은 옵션 금액의 빨강) */
+  .opt-badge--free {
+    padding: 0 12px;
+    background: rgba(255,53,53,0.10);
+    color: var(--cs-red-badge);
+    font: var(--text-pc-body-14);
   }
   /* 2026-09-06: 모바일 한 단계 큰 폰트 토큰 적용(Stephen 지적) — cart(/cart)
      .option-subcard-name가 2026-08-18에 이미 거친 동일한 단계업(--text-m-script-14B
@@ -1955,6 +1977,12 @@
     .option-price-unit { font-size: 11px; }
   }
   .qty-control.small { gap: 12px; }
+  /* 우측 화살표 버튼이 카드 안쪽 여백(30px)보다 안으로 들어오는 만큼 이름·가격 줄을 비운다 */
+  .option-item:has(:global(.bct-btn--icon)) .option-dual-price { padding-right: 12px; }
+  /* 모바일은 이름 줄이 버튼 높이에 온다. PC 는 위쪽이라 비우지 않는다(한 글자 줄바꿈 방지) */
+  @media (max-width: 640px) {
+    .option-item:has(:global(.bct-btn--icon)) .option-label-row { padding-right: 12px; }
+  }
   /* OPT-QTYLOCK-1: 수량이 본상품 수량에 잠긴 옵션 — 조절 불가 상태를 시각적으로 표시 */
   .qty-control--locked { opacity: 0.5; }
   .qty-control--locked .qty-btn { cursor: not-allowed; }

@@ -1,6 +1,7 @@
 import { dev } from '$app/environment';
 import { loadProductBadgeMap } from '$lib/server/productBadges';
 import { loadCardKeywordMap } from '$lib/server/productCardKeywords';
+import { loadOptionBundleComponents } from '$lib/server/products/optionBundleComponents';
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { getSupabaseUrl } from '$lib/env/supabasePublic';
@@ -478,6 +479,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 		productBadges,
 		productCardKeywords,
 		optionLinks,
+		optionBundleComponents: await loadOptionBundleComponents(optionLinks.map((l) => l.option_product_id)),
 		bundleLinks,
 		availableStock,
 		session,

@@ -5,6 +5,9 @@
   import { csToast } from '$lib/utils/toast'
   import CmsSimilarNameInput from '$lib/components/cms/CmsSimilarNameInput.svelte'
   import CmsDragList from '$lib/components/cms/CmsDragList.svelte'
+  import BundleComponentToggle from '$lib/components/products/BundleComponentToggle.svelte'
+  import { fetchBundleComponents } from '$lib/utils/bundleComponentsClient'
+  import type { BundleComponentView } from '$lib/types/bundleComponent'
   import { applyOptionFlag } from '$lib/utils/optionLinkFlags'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
   import RichContentEditor from '$lib/components/editor/RichContentEditor.svelte'
@@ -71,6 +74,8 @@
   let optionResults = $state<OptionSearchResult[]>([])
   let optionSearching = $state(false)
   let selectedOptions = $state<SelectedOption[]>([])
+  // 옵션으로 담은 결합상품의 구성품(표시 전용)
+  let optionComponents = $state<Record<string, BundleComponentView[]>>({})
   let bulkRequired = $state(false)
   let bulkMinSelectRequired = $state(false)
   let bulkDeliveryDisabled = $state(false)
@@ -135,6 +140,9 @@
     showOptionModal = false
     optionKeyword = ''
     optionResults = []
+    void fetchBundleComponents(item.id).then((parts) => {
+      optionComponents = { ...optionComponents, [item.id]: parts }
+    })
   }
 
   function removeOption(id: string) {
@@ -1301,7 +1309,7 @@
 
         <CmsDragList bind:items={selectedOptions} itemKey={(o) => o.option_product_id} class="selected-option-list">
           {#snippet renderItem(opt, i)}
-            <div class="selected-option-card">
+            <div class="selected-option-card" class:selected-option-card--parts={(optionComponents[opt.option_product_id]?.length ?? 0) > 0}>
               {#if opt.image_url}
                 <img
                   src={opt.image_url}
@@ -1331,6 +1339,7 @@
                   <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].qty_follows_main}
                     onclick={() => { selectedOptions[i].qty_follows_main = !selectedOptions[i].qty_follows_main }}>수량 본상품 연동</button>
                 </div>
+                <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} />
               </div>
               <button
                 type="button"
@@ -2463,6 +2472,16 @@
     background: var(--cs-surface-gray);
     font: var(--text-pc-descript-10);
     color: var(--cs-text-light);
+  }
+  /* 구성품이 있는 카드: ✕ 를 위로 올리고 그 아래에 펼침 화살표를 둔다(✕ 36px 기준 가운데 정렬) */
+  .selected-option-card--parts {
+    position: relative;
+    align-items: flex-start;
+    min-height: 106px;
+    --bct-icon-top: 55px;
+    --bct-icon-right: 16.5px;
+    --bct-icon-shift: 0;
+    --bct-list-gap: 8px;
   }
   .selected-option-info { flex: 1; min-width: 0; }
   .selected-option-name {
