@@ -8,6 +8,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getCategoryGroups, joinDisplayCategories, type CatSettingsItem, type DisplayCategory } from '$lib/server/productCategorySettings';
 import { getWishedProductIds } from '$lib/server/getWishedProductIds';
 import { sanitizeContentBlocks } from '$lib/server/sanitizeContentHtml';
+import { pickCrazylogThumbnail } from '$lib/utils/crazylogThumbnail';
 import {
 	CANON_EOS_R5_FIXTURE,
 	isLegacyNumericId,
@@ -295,13 +296,13 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 	type ShotlogItem = { id: string; title: string; author: string; img: string | null; desc: string | null; createdAt: string };
 	const { data: rawPosts } = await locals.supabase
 		.from('user_posts')
-		.select('id, title, log_type, content_blocks, created_at, user_id')
+		.select('id, title, log_type, content_blocks, thumbnail_url, created_at, user_id')
 		.eq('status', 'published')
 		.eq('is_public', true)
 		.order('created_at', { ascending: false })
 		.limit(5);
 
-	const postRows = (rawPosts ?? []) as Array<{ id: string; title: string; log_type: string | null; content_blocks: unknown; created_at: string; user_id: string }>;
+	const postRows = (rawPosts ?? []) as Array<{ id: string; title: string; log_type: string | null; content_blocks: unknown; thumbnail_url: string | null; created_at: string; user_id: string }>;
 	const postUserIds = [...new Set(postRows.map((p) => p.user_id).filter(Boolean))];
 	const authorMap: Record<string, string> = {};
 	if (postUserIds.length > 0) {
@@ -312,17 +313,6 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 		for (const profile of (profiles ?? []) as Array<{ id: string; full_name: string | null }>) {
 			if (profile.id) authorMap[profile.id] = profile.full_name ?? '익명';
 		}
-	}
-
-	function extractFirstImage(blocks: unknown): string | null {
-		if (!Array.isArray(blocks)) return null;
-		for (const b of blocks as Array<Record<string, unknown>>) {
-			if (b.type === 'image' && Array.isArray(b.images) && b.images.length > 0) {
-				const img = b.images[0] as { url?: string };
-				if (img.url) return img.url;
-			}
-		}
-		return null;
 	}
 
 	// 크레이지로그 목록 카드의 설명 줄과 동일 규칙: 첫 텍스트 블록의 HTML 태그 제거 후 120자
@@ -340,7 +330,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 		id:        p.id,
 		title:     p.title,
 		author:    authorMap[p.user_id] ?? '익명',
-		img:       extractFirstImage(p.content_blocks),
+		img:       pickCrazylogThumbnail(p.thumbnail_url, p.content_blocks),
 		desc:      extractFirstText(p.content_blocks) || null,
 		createdAt: p.created_at,
 	}));
