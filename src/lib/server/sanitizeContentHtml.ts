@@ -168,7 +168,14 @@ export function sanitizeContentBlocks(blocks: unknown): ContentBlock[] {
       }
       case 'youtube':
         if (typeof raw.videoId === 'string' && YOUTUBE_ID.test(raw.videoId)) {
-          out.push({ type: 'youtube', videoId: raw.videoId, url: typeof raw.url === 'string' ? raw.url : '' })
+          out.push({
+            type: 'youtube',
+            videoId: raw.videoId,
+            url: typeof raw.url === 'string' ? raw.url : '',
+            // 폭·정렬은 사진 묶음과 같은 규칙(허용 범위로 한정, 값이 없으면 쓰지 않아 기존 저장 형식 그대로)
+            ...('width' in raw ? { width: normalizeImageWidth(raw.width) } : {}),
+            ...('align' in raw ? { align: normalizeImageAlign(raw.align) } : {}),
+          })
         }
         break
       case 'divider':

@@ -2235,7 +2235,7 @@
   .cb-youtube {
     position: relative;
     width: 100%;
-    padding-bottom: 56.25%;
+    aspect-ratio: 16 / 9;
     border-radius: var(--radius-md);
     overflow: hidden;
     background: #000;

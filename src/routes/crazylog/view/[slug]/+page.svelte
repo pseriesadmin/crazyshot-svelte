@@ -113,7 +113,7 @@
   type TextBlock  = { type: 'text';  html: string }
   type ImageItem  = { url: string;   alt: string; isHead?: boolean }
   type ImageBlock = { type: 'image'; layout: string; images: ImageItem[]; width?: number; align?: string }
-  type YoutubeBlock = { type: 'youtube'; videoId: string; url?: string }
+  type YoutubeBlock = { type: 'youtube'; videoId: string; url?: string; width?: number; align?: string }
   type DividerBlock = { type: 'divider' }
   type Block = TextBlock | ImageBlock | YoutubeBlock | DividerBlock
 
@@ -474,7 +474,7 @@
                 {/each}
               </div>
             {:else if block.type === 'youtube' && safeYoutubeId(block.videoId)}
-              <div class="rc-youtube">
+              <div class="rc-youtube" style={imageBlockStyle(block.width, block.align)}>
                 <iframe src="https://www.youtube.com/embed/{safeYoutubeId(block.videoId)}?rel=0" title="유튜브 동영상" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
               </div>
             {:else if block.type === 'divider'}
@@ -670,7 +670,7 @@
                 {/each}
               </div>
             {:else if block.type === 'youtube' && safeYoutubeId(block.videoId)}
-              <div class="rc-youtube">
+              <div class="rc-youtube" style={imageBlockStyle(block.width, block.align)}>
                 <iframe src="https://www.youtube.com/embed/{safeYoutubeId(block.videoId)}?rel=0" title="유튜브 동영상" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
               </div>
             {:else if block.type === 'divider'}

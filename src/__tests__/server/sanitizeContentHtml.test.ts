@@ -149,3 +149,14 @@ describe('배선 — 고객 화면 로더가 정화를 거친다', () => {
     expect(s).toContain('content_blocks: sanitizeContentBlocks(plan.content_blocks)')
   })
 })
+
+describe('sanitizeContentBlocks — 동영상 폭·정렬', () => {
+  it('폭·정렬을 허용 범위로 한정해 보존하고, 값이 없으면 쓰지 않는다', () => {
+    const out = sanitizeContentBlocks([
+      { type: 'youtube', videoId: 'abcdefghijk', url: 'u', width: 500, align: 'right' },
+      { type: 'youtube', videoId: 'abcdefghijk', url: 'u' },
+    ])
+    expect(out[0]).toEqual({ type: 'youtube', videoId: 'abcdefghijk', url: 'u', width: 100, align: 'right' })
+    expect(out[1]).toEqual({ type: 'youtube', videoId: 'abcdefghijk', url: 'u' })
+  })
+})

@@ -234,7 +234,7 @@
                           {/each}
                         </div>
                       {:else if block.type === 'youtube'}
-                        <div class="rc-youtube">
+                        <div class="rc-youtube" style={imageBlockStyle(block.width, block.align)}>
                           <iframe src="https://www.youtube.com/embed/{block.videoId}?rel=0" title="유튜브 동영상" loading="lazy" allow="encrypted-media; picture-in-picture" allowfullscreen></iframe>
                         </div>
                       {:else if block.type === 'divider'}
