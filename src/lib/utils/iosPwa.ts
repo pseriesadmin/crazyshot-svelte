@@ -20,12 +20,27 @@ export function isStandaloneDisplayMode(): boolean {
   return window.matchMedia('(display-mode: standalone)').matches || nav.standalone === true
 }
 
+// 닫음 표시 쿠키 — 서버(/api/pwa/a2hs-dismiss)가 심는다. Safari 가 localStorage 를 지워도 남는다
+export const A2HS_DISMISSED_COOKIE = 'cs-a2hs-dismissed'
+
+function hasDismissedCookie(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.cookie.split(';').some((c) => c.trim() === `${A2HS_DISMISSED_COOKIE}=1`)
+}
+
+function rememberOnServer(): void {
+  // 실패해도 localStorage·메모리 값으로 숨김은 유지된다
+  void fetch('/api/pwa/a2hs-dismiss', { method: 'POST', keepalive: true }).catch(() => {})
+}
+
 export function shouldShowIosAddToHomeScreenBanner(): boolean {
   if (typeof window === 'undefined') return false
   if (!isIOSDevice() || isStandaloneDisplayMode()) return false
-  if (dismissedInMemory) return false
+  if (dismissedInMemory || hasDismissedCookie()) return false
   try {
-    return window.localStorage.getItem(IOS_A2HS_DISMISSED_KEY) !== 'true'
+    if (window.localStorage.getItem(IOS_A2HS_DISMISSED_KEY) !== 'true') return true
+    rememberOnServer() // 쿠키 도입 전에 닫은 사용자
+    return false
   } catch {
     // 저장소 접근 불가(사생활 보호 모드 등) — 영구 기록은 못 하므로 이번 방문 동안의 메모리 값만 따른다
     return true
@@ -43,4 +58,5 @@ export function dismissIosAddToHomeScreenBanner(): void {
   } catch {
     // 저장 실패는 무시 — 메모리 값으로 이번 방문만 차단
   }
+  rememberOnServer()
 }
