@@ -14,7 +14,7 @@
   import { CellSelection, TableMap } from '@tiptap/pm/tables'
   import type { ContentBlock, ImageAlign, ImageItem, ImageLayout } from '$lib/types/content-editor'
   import { normalizeTableHeight, TABLE_HEIGHT_MIN, extractYoutubeId, IMAGE_WIDTH_MAX, IMAGE_WIDTH_MIN, normalizeImageAlign, normalizeImageWidth } from '$lib/types/content-editor'
-  import { resizeProductImage, shrinkImageToLimit } from '$lib/utils/imageResize'
+  import { resizeProductImage, SERVER_UPLOAD_MAX_BYTES } from '$lib/utils/imageResize'
   import { validateUploadFile, validateUploadFileSize } from '$lib/utils/fileValidation'
   import { csToast } from '$lib/utils/toast'
   import { buildSandboxedPreviewDoc } from '$lib/utils/previewSanitize'
@@ -568,7 +568,7 @@
     const ref = v.refs[i]
     const oldUrl = v.items[i]?.url
     if (!ref || !oldUrl) return false
-    const up = await uploadOne(new File([blob], 'edited.webp', { type: 'image/webp' }))
+    const up = await uploadOne(new File([blob], 'edited.webp', { type: 'image/webp' }), { edited: true })
     if (!up) return false
     // 업로드하는 사이 문서가 바뀔 수 있어, 같은 자리(없으면 같은 순번·같은 주소)의 사진이 든 묶음을 문서에서 다시 찾는다
     const hit = (n: { type: { name: string }; attrs: Record<string, unknown> } | null) => !!n && n.type.name === 'imageGroup' && (n.attrs.images as ImageItem[])[ref.idx]?.url === oldUrl
@@ -592,7 +592,21 @@
   }
 
   // ── 이미지 업로드 ───────────────────────────────────
-  async function uploadOne(file: File): Promise<ImageItem | null> {
+  // 본문 사진은 가로 1200 기준 — 상품용 1200×900을 그대로 쓰면 세로가 긴 사진이 가로까지 줄어 흐려진다.
+  const BODY_IMAGE_MAX = { w: 1200, h: 8000 }
+  // 서버 상한(4MB)을 넘으면 크기를 단계적으로 줄인다. WebP를 만들지 못하는 브라우저는 PNG를 돌려줘 용량이 커진다.
+  async function resizeBodyImage(file: File) {
+    for (const s of [1, 0.8, 0.6, 0.45, 0.3]) {
+      const resized = await resizeProductImage(file, {
+        largeMax: { w: Math.round(BODY_IMAGE_MAX.w * s), h: Math.round(BODY_IMAGE_MAX.h * s) },
+      })
+      if (resized.large.size <= SERVER_UPLOAD_MAX_BYTES) return resized
+    }
+    throw new Error('사진을 4MB 이하로 줄이지 못했어요.')
+  }
+
+  /** edited: 편집기가 만든 결과물 — 아래에서 다시 줄이므로 고른 파일용 10MB 검사를 하지 않는다(PNG 대체 시 긴 사진은 10MB를 넘을 수 있음) */
+  async function uploadOne(file: File, { edited = false } = {}): Promise<ImageItem | null> {
     if (!file.type.startsWith('image/')) {
       csToast.error('이미지 파일만 넣을 수 있어요.')
       return null
@@ -602,15 +616,13 @@
       csToast.error(typeOk.error ?? '지원하지 않는 형식이에요.')
       return null
     }
-    const sizeOk = validateUploadFileSize(file)
+    const sizeOk = edited ? { ok: true, error: undefined } : validateUploadFileSize(file)
     if (!sizeOk.ok) {
       csToast.error(sizeOk.error ?? '파일이 너무 커요.')
       return null
     }
     try {
-      const { thumb, large: resizedLarge } = await resizeProductImage(file)
-      // 1200×900 WebP는 보통 1MB 안팎이지만, 서버 상한(4MB)을 넘으면 화질·크기를 더 줄여서 올린다(상한 이하면 그대로)
-      const large = await shrinkImageToLimit(resizedLarge, { mime: 'image/webp' })
+      const { thumb, large } = await resizeBodyImage(file)
       const fd = new FormData()
       fd.append('product_id', uploadPrefix)
       fd.append('thumb', new File([thumb], 'thumb.webp', { type: 'image/webp' }))
@@ -1824,6 +1836,7 @@
     title="사진"
     onclose={() => { viewer = null }}
     onSave={saveEditedImage}
+    maxEditSide={BODY_IMAGE_MAX.h}
   />
 {/if}
 
