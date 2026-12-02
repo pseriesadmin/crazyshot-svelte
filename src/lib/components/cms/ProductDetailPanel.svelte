@@ -14,6 +14,9 @@
   import type { ContentBlock } from '$lib/types/content-editor'
   import CmsSimilarNameInput from '$lib/components/cms/CmsSimilarNameInput.svelte'
   import CmsDragList from '$lib/components/cms/CmsDragList.svelte'
+  import BundleComponentToggle from '$lib/components/products/BundleComponentToggle.svelte'
+  import { fetchBundleComponents } from '$lib/utils/bundleComponentsClient'
+  import type { BundleComponentView } from '$lib/types/bundleComponent'
   import MediaViewer from '$lib/components/common/MediaViewer.svelte'
   import ProductManualsEditor from '$lib/components/cms/ProductManualsEditor.svelte'
   import { normalizeManualFiles, type ProductManualFile } from '$lib/utils/productManuals'
@@ -82,6 +85,7 @@
     card_keywords?: unknown
     manual_files?: unknown
     option_links?: unknown
+    option_bundle_components?: Record<string, BundleComponentView[]>
     bundle_links?: unknown
     bundleLinksError?: boolean
     allowed_period_ids?: string[]
@@ -1467,6 +1471,10 @@
     })
   }
 
+  // 옵션으로 담은 결합상품의 구성품(표시 전용 — 저장 값·변경 감지에 넣지 않는다)
+  let addedComponents = $state<Record<string, BundleComponentView[]>>({})
+  let optionComponents = $derived({ ...(product.option_bundle_components ?? {}), ...addedComponents })
+
   function addOptionProduct(item: OptionSearchResult) {
     if (item.id === product.id) {
       csToast.info('자기 자신은 옵션상품으로 추가할 수 없습니다.')
@@ -1494,6 +1502,9 @@
     showOptionModal = false
     optionKeyword = ''
     optionResults = []
+    void fetchBundleComponents(item.id).then((parts) => {
+      addedComponents = { ...addedComponents, [item.id]: parts }
+    })
   }
 
   function removeOption(id: string) {
@@ -2302,7 +2313,7 @@
           </div>
           <CmsDragList bind:items={localOptions} itemKey={(o) => o.option_product_id} class="selected-option-list">
             {#snippet renderItem(opt, _i)}
-              <div class="selected-option-card">
+              <div class="selected-option-card" class:selected-option-card--parts={(optionComponents[opt.option_product_id]?.length ?? 0) > 0}>
                 {#if opt.image_url}
                   <img src={opt.image_url} alt={opt.name} class="selected-option-thumb" width="64" height="48" loading="lazy" />
                 {:else}
@@ -2322,6 +2333,7 @@
                     <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.qty_follows_main}
                       onclick={() => { opt.qty_follows_main = !opt.qty_follows_main }}>수량 본상품 연동</button>
                   </div>
+                  <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} />
                 </div>
                 <button type="button" class="remove-btn" onclick={() => removeOption(opt.option_product_id)} aria-label="{opt.name} 옵션 제거">✕</button>
               </div>
@@ -5236,6 +5248,15 @@
     background: var(--cs-surface-gray);
     display: flex; align-items: center; justify-content: center;
     font: var(--text-pc-script-12); color: var(--cs-text-light);
+  }
+  /* 구성품이 있는 카드: ✕ 아래에 펼침 화살표를 둔다(✕ 44px 기준 가운데 정렬) */
+  .selected-option-card--parts {
+    position: relative;
+    min-height: 114px;
+    --bct-icon-top: 62px;
+    --bct-icon-right: 20.5px;
+    --bct-icon-shift: 0;
+    --bct-list-gap: 8px;
   }
   .selected-option-info { flex: 1; min-width: 0; }
   .selected-option-name { font: var(--text-pc-body-14); color: var(--cs-text); margin: 0 0 2px; }

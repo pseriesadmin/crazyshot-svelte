@@ -7,6 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildComboCategoryCode, getRootCode } from '$lib/utils/comboCategoryCode'
 import type { KeyValueItem } from '$lib/utils/keyValueList'
 import { resolveParentProductFields } from '$lib/server/products/resolveParentProductFields'
+import { loadOptionBundleComponents } from '$lib/server/products/optionBundleComponents'
 
 export type CategoryComboItem = {
   combo_row_id: string
@@ -170,6 +171,10 @@ export async function loadSelectedProductDetail(
     const policyRow = (parentRowRes.data ?? null) as Record<string, unknown> | null
     const src: Record<string, unknown> = policyRow ?? (sp as Record<string, unknown>)
 
+    const optionBundleComponents = await loadOptionBundleComponents(
+      ((optionLinksData ?? []) as Array<{ option_product_id: string }>).map((l) => l.option_product_id),
+    )
+
     selectedProduct = {
       ...sp,
       // PERF-3: assetCount/assetTotal은 목록 페이지 집계 맵(stockCounts) 없이는 계산할 수
@@ -199,6 +204,7 @@ export async function loadSelectedProductDetail(
       shipping_delivery:   (src.shipping_delivery   as boolean) ?? true,
       shipping_return:     (src.shipping_return     as boolean) ?? true,
       option_links:        optionLinksData ?? [],
+      option_bundle_components: optionBundleComponents,
       bundle_links:        bundleLinksData ?? [],
       bundleLinksError:    !!bundleLinksErr,
       content_blocks:      src.content_blocks,
