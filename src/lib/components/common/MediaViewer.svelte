@@ -29,6 +29,7 @@
   import PdfViewer from '$lib/components/common/PdfViewer.svelte'
   import { csToast } from '$lib/utils/toast'
   import { createDeleteSafetyToast } from '$lib/utils/deleteSafetyToast.svelte'
+  import { editBaseRatio } from '$lib/utils/mediaEditSize'
   import type { MediaViewerItem } from '$lib/types/media-viewer'
 
   interface Props {
@@ -46,11 +47,13 @@
     onSave?: (index: number, blob: Blob) => Promise<boolean> | boolean
     /** 열자마자 편집 모드로 들어간다(onSave가 있을 때) — 편집 버튼으로 연 경우 */
     startInEdit?: boolean
+    /** 편집 작업·저장 이미지의 긴 변 상한(기본 2400). 세로로 긴 본문 사진처럼 더 큰 크기를 지켜야 하는 화면만 넘긴다 */
+    maxEditSide?: number
     /** 모바일 전용 이미지를 만든다(성공하면 true). 넘기지 않으면 모바일 이미지 버튼을 숨긴다 */
     onMobileCreate?: (index: number, files: { large: Blob; thumb: Blob }) => Promise<boolean> | boolean
   }
 
-  let { items, index = $bindable(0), title = '이미지', onclose, onDelete, downloadable = true, onSave, startInEdit = false, onMobileCreate }: Props = $props()
+  let { items, index = $bindable(0), title = '이미지', onclose, onDelete, downloadable = true, onSave, startInEdit = false, maxEditSide = 2400, onMobileCreate }: Props = $props()
 
   const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]
   const ZOOM_MIN = ZOOM_STEPS[0]
@@ -194,7 +197,6 @@
     { name: '하늘', hex: '#B3E5FC' }, { name: '파랑', hex: '#1E88E5' }, { name: '남색', hex: '#1A237E' }, { name: '연보라', hex: '#D1C4E9' },
     { name: '보라', hex: '#7E57C2' }, { name: '브라운', hex: '#795548' }, { name: '카키', hex: '#8D8B55' }, { name: '크레이지샷 남색', hex: '#100B32' },
   ]
-  const MAX_EDIT_SIDE = 2400
   /** 확대 결과의 긴 변 상한(브라우저 메모리 보호) */
   const MAX_OUT_SIDE = 4000
   const SCALE_CHOICES = [1, 1.5, 2]
@@ -221,7 +223,7 @@
   let edCanvas: HTMLCanvasElement | null = $state(null)
   let edBox = $state({ w: 0, h: 0 })              // 미리보기 표시 크기(px)
   let edBarH = $state(0)
-  let edBase: HTMLCanvasElement | null = null     // 회전·반전만 반영한 캔버스(긴 변 최대 2400px)
+  let edBase: HTMLCanvasElement | null = null     // 회전·반전만 반영한 캔버스(긴 변 최대 maxEditSide)
   let edVersion = $state(0)                       // edBase 갱신 알림
   // 배경 인식 결과 캐시(기준 캔버스와 같은 크기, 0~255 = 배경일 확률) — 회전·반전·인식 범위가 바뀌면 다시 계산
   let edBgAnalysis: BgAnalysis | null = null
@@ -269,7 +271,7 @@
   function rebuildBase(): void {
     if (!edImg) return
     const sw = edImg.naturalWidth, sh = edImg.naturalHeight
-    const k = Math.min(1, MAX_EDIT_SIDE / Math.max(sw, sh))
+    const k = editBaseRatio(sw, sh, maxEditSide)
     const dw = Math.max(Math.round(sw * k), 1), dh = Math.max(Math.round(sh * k), 1)
     const swap = edTurns % 2 === 1
     const w0 = swap ? dh : dw, h0 = swap ? dw : dh

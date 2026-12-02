@@ -5,9 +5,11 @@ import RichContentEditor from '$lib/components/editor/RichContentEditor.svelte'
 import type { ContentBlock } from '$lib/types/content-editor'
 
 // jsdom 에는 이미지 디코딩(Image onload·canvas)이 없어 업로드 준비 단계가 끝나지 않는다 — 리사이즈 모듈만 대체
+const resizeSpy = vi.hoisted(() => vi.fn())
+const smallResult = () => ({ thumb: new Blob(['t'], { type: 'image/webp' }), large: new Blob(['l'], { type: 'image/webp' }) })
 vi.mock('$lib/utils/imageResize', () => ({
-  resizeProductImage: async () => ({ thumb: new Blob(['t'], { type: 'image/webp' }), large: new Blob(['l'], { type: 'image/webp' }) }),
-  shrinkImageToLimit: async (b: Blob) => b,
+  resizeProductImage: resizeSpy,
+  SERVER_UPLOAD_MAX_BYTES: 4 * 1024 * 1024,
 }))
 
 /**
@@ -51,6 +53,8 @@ Range.prototype.getBoundingClientRect = () => EMPTY_RECT
 Element.prototype.getClientRects = () => EMPTY_RECTS
 
 beforeEach(() => {
+  resizeSpy.mockReset()
+  resizeSpy.mockImplementation(async () => smallResult())
   target = document.createElement('div')
   document.body.appendChild(target)
   vi.stubGlobal('matchMedia', (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }))
@@ -1381,6 +1385,42 @@ describe('RichContentEditor — mount', () => {
       unmount(app)
       app = null
       expect(bound).toBe(sentinel)
+    })
+  })
+  describe('본문 사진 업로드 크기(세로로 긴 사진)', () => {
+    const tooBig = () => ({ ...smallResult(), large: new Blob([new Uint8Array(4 * 1024 * 1024 + 1)], { type: 'image/webp' }) })
+    const largeMaxCalls = () => resizeSpy.mock.calls.map((c) => c[1]?.largeMax)
+
+    async function pick() {
+      const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ largeUrl: 'https://cdn.test/up.webp' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+      vi.stubGlobal('fetch', fetchSpy)
+      mountEditor([{ type: 'text', html: '<p>가</p>' }])
+      await ready()
+      const input = target.querySelector<HTMLInputElement>('input[type="file"]')!
+      Object.defineProperty(input, 'files', { value: [new File([new Uint8Array(20)], 'a.png', { type: 'image/png' })], configurable: true })
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(600)
+      return () => fetchSpy.mock.calls.filter((c) => String((c as unknown[])[0]).includes('/api/cms/upload')).length
+    }
+
+    it('상품용 1200×900이 아니라 가로 1200·세로 8000으로 줄여 올린다', async () => {
+      const uploads = await pick()
+      expect(largeMaxCalls()).toEqual([{ w: 1200, h: 8000 }])
+      expect(uploads()).toBe(1)
+    })
+
+    it('4MB를 넘으면 다음 단계 크기로 다시 줄인다', async () => {
+      resizeSpy.mockImplementationOnce(async () => tooBig())
+      const uploads = await pick()
+      expect(largeMaxCalls()).toEqual([{ w: 1200, h: 8000 }, { w: 960, h: 6400 }])
+      expect(uploads()).toBe(1)
+    })
+
+    it('끝까지 줄여도 4MB를 넘으면 올리지 않는다', async () => {
+      resizeSpy.mockImplementation(async () => tooBig())
+      const uploads = await pick()
+      expect(largeMaxCalls()).toHaveLength(5)
+      expect(uploads()).toBe(0)
     })
   })
 })
