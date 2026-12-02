@@ -11,8 +11,9 @@
   import { onMount } from 'svelte'
   import type { Editor as TiptapEditor, JSONContent } from '@tiptap/core'
   import { NodeSelection } from '@tiptap/pm/state'
+  import { CellSelection, TableMap } from '@tiptap/pm/tables'
   import type { ContentBlock, ImageAlign, ImageItem, ImageLayout } from '$lib/types/content-editor'
-  import { extractYoutubeId, IMAGE_WIDTH_MAX, IMAGE_WIDTH_MIN, normalizeImageAlign, normalizeImageWidth } from '$lib/types/content-editor'
+  import { normalizeTableHeight, TABLE_HEIGHT_MIN, extractYoutubeId, IMAGE_WIDTH_MAX, IMAGE_WIDTH_MIN, normalizeImageAlign, normalizeImageWidth } from '$lib/types/content-editor'
   import { resizeProductImage, shrinkImageToLimit } from '$lib/utils/imageResize'
   import { validateUploadFile, validateUploadFileSize } from '$lib/utils/fileValidation'
   import { csToast } from '$lib/utils/toast'
@@ -62,6 +63,8 @@
   }: Props = $props()
 
   function openPreview() {
+    // 미리보기는 저장된 상품 화면을 연다 — 저장하지 않은 편집(크기·정렬 등)은 보이지 않으므로 먼저 알려준다
+    if (dirty || syncPending) csToast.warning('저장하지 않은 변경은 미리보기에 보이지 않아요. 저장 후 확인해 주세요.')
     if (previewHref) window.open(previewHref, '_blank', 'noopener')
   }
 
@@ -81,7 +84,7 @@
   let activeImgPos = $state<number | null>(null) // activeImgIdx가 속한 묶음 위치(다른 묶음으로 옮겨가면 무효)
   let altText = $state('')
   let lastScrollKey = ''
-  let dirty = false
+  let dirty = $state(false) // 화면에 '저장 전' 표시를 띄우므로 반응형(저장 뒤 부모가 편집기를 다시 마운트해 초기화된다)
   let syncTimer: ReturnType<typeof setTimeout> | undefined
   let blurTimer: ReturnType<typeof setTimeout> | undefined
   let toolbarWrap = $state<HTMLDivElement | null>(null)
@@ -159,6 +162,8 @@
     attrs: Record<string, unknown>
     preview?: { html: string; textMatches: boolean; lostMedia: number; doc: JSONContent; content: JSONContent[]; dataImages: PastedDataImage[] }
     ack: boolean
+    /** 편집 창에서 접어 둔 base64 사진 표시(rc-img:N) → 원래 data: 주소 */
+    foldMap?: Record<string, string>
   }
   let legacyDlg = $state<LegacyDialog | null>(null)
 
@@ -316,6 +321,7 @@
   let htmlOrig = '' // 들어간 순간의 코드 — 같으면 무변경(문서·dirty 그대로)
   let htmlDirtyBefore = false
   let htmlBlocksOrig: ContentBlock[] = [] // 들어간 순간의 저장 구성 — 고치지 않은 블록은 이 값 그대로 되돌린다
+  let htmlFoldMap: Record<string, string> = {} // 코드 입력칸에서 접어 둔 base64 사진 표시(rc-img:N) → 원래 data: 주소
 
   function enterHtmlMode() {
     if (!editor || !conv || readonly) return
@@ -331,7 +337,10 @@
     if (dirty) blocks = current
     htmlDirtyBefore = dirty
     htmlBlocksOrig = current
-    htmlOrig = conv.normalizeSourceNewlines(src) // 입력칸은 줄바꿈을 LF로 통일하므로 비교 기준도 같게
+    // 긴 base64 사진 주소는 짧은 표시(rc-img:N)로 접어 보여준다 — 비교 기준·입력칸 모두 접힌 코드, 해석할 때만 원래대로 되돌린다
+    const folded = conv.foldDataImages(src)
+    htmlFoldMap = folded.map
+    htmlOrig = conv.normalizeSourceNewlines(folded.text) // 입력칸은 줄바꿈을 LF로 통일하므로 비교 기준도 같게
     htmlSource = htmlOrig
     sheet = null
     editor.commands.blur()
@@ -341,11 +350,14 @@
   /** 코드 → 문서 반영. 형식 오류면 코드 모드에 머물고 false */
   function applyHtmlSource(): boolean {
     if (!editor || !conv) return false
-    const r = conv.sourceToBlocks(htmlSource)
+    const full = conv.expandDataImages(htmlSource, htmlFoldMap)
+    const unmatched = conv.countUnmatchedFoldTokens(full, htmlFoldMap)
+    const r = conv.sourceToBlocks(full)
     if (!r.ok) {
       csToast.error(r.error)
       return false
     }
+    if (unmatched > 0) csToast.warning(`접어 둔 사진 표시(rc-img:N) ${unmatched}곳이 원본과 맞지 않아 그대로 저장했어요. 사진이 보이지 않으면 표시를 원래대로 고쳐주세요.`)
     const next = conv.restoreUnchangedBlocks(r.blocks, htmlBlocksOrig)
     editor.commands.setContent(conv.blocksToDoc(next), { emitUpdate: false })
     blocks = next.length > 0 ? next : [{ type: 'text', html: '' }]
@@ -416,11 +428,11 @@
     }
   }
 
-  async function runRcPaste(parsed: ContentBlock[]) {
-    await Promise.resolve() // 붙여넣기 이벤트가 끝난 뒤에 상태(uploading 등)를 쓰고 문서에 넣는다(이벤트 도중 반응형 상태 쓰기 금지)
-    if (!editor || !conv) return
-    const c = conv
-    const admin = allowRawHtml
+  /** 붙여넣은 블록을 본문 노드로 변환하고 코드 안 base64 사진은 이 글의 사진 저장소에 올려 주소로 바꾼다(한 번에 최대 PASTE_DATA_IMAGE_MAX 장). */
+  async function convertPastedForInsert(parsed: ContentBlock[]) {
+    const c = conv!
+    // 일반 사용자 편집기는 글자·서식·사진으로 변환, 관리자(원본 허용)·CMS 편집기는 원본 HTML 을 그대로 두고 유튜브·사진만 살린다
+    const admin = allowRawHtml || variant === 'cms'
     const conversion = admin ? c.convertPastedBlocksForAdmin(parsed) : c.convertPastedBlocksForUser(parsed)
     const { dataImages } = conversion
     let content = conversion.content
@@ -428,7 +440,6 @@
     const rawKept = 'rawKept' in conversion ? conversion.rawKept : 0
     const htmlConverted = 'htmlConverted' in conversion ? conversion.htmlConverted : 0
     if (dataImages.length > 0) {
-      // 코드 안에 직접 들어 있는 사진(data:)은 이 글의 사진 저장소에 올린 뒤 그 주소로 바꿔 넣는다(한 번에 최대 PASTE_DATA_IMAGE_MAX 장)
       uploading += dataImages.length
       const urlByToken: Record<string, string | null> = {}
       for (const im of dataImages) {
@@ -447,18 +458,79 @@
       content = applied.content
       skipped += applied.dropped
     }
+    return { content, skipped, rawKept, htmlConverted }
+  }
+
+  function pasteNotes(r: { skipped: number; rawKept: number; htmlConverted: number }): string {
+    const notes: string[] = []
+    if (r.rawKept > 0) notes.push(variant === 'cms' ? '원본 HTML을 그대로 넣었어요. 유튜브는 동영상으로, 코드 안 사진은 저장소에 올려 넣었어요.' : '원본 HTML을 그대로 넣었어요. 크레이지로그 화면에는 작성자(관리자) 권한으로 확장 정화되어 보여요.')
+    if (r.htmlConverted > 0) notes.push('원본 HTML의 글자·글자 서식·사진은 넣었고, 배치(그리드·여백 등)는 이 화면에서 지원되지 않아 제외했어요.')
+    if (r.skipped > 0) notes.push(`${r.skipped}개 항목은 넣을 수 없어 건너뛰었어요(https 주소가 아닌 사진·유튜브가 아닌 동영상 등).`)
+    return notes.join(' ')
+  }
+
+  async function runRcPaste(parsed: ContentBlock[]) {
+    await Promise.resolve() // 붙여넣기 이벤트가 끝난 뒤에 상태(uploading 등)를 쓰고 문서에 넣는다(이벤트 도중 반응형 상태 쓰기 금지)
+    if (!editor || !conv) return
+    const r = await convertPastedForInsert(parsed)
     if (!editor) return
-    if (content.length === 0) {
+    if (r.content.length === 0) {
       csToast.warning('붙여넣은 코드에서 넣을 수 있는 내용이 없어요.')
       return
     }
-    insertMedia(content) // 업로드를 기다리는 사이 사진 묶음이 선택돼도 덮어쓰지 않는다
-    const notes: string[] = []
-    if (rawKept > 0) notes.push('원본 HTML을 그대로 넣었어요. 크레이지로그 화면에는 작성자(관리자) 권한으로 확장 정화되어 보여요.')
-    if (htmlConverted > 0) notes.push('원본 HTML의 글자·글자 서식·사진은 넣었고, 배치(그리드·여백 등)는 이 화면에서 지원되지 않아 제외했어요.')
-    if (skipped > 0) notes.push(`${skipped}개 항목은 넣을 수 없어 건너뛰었어요.`)
-    if (notes.length > 0) csToast.warning(notes.join(' '))
+    insertMedia(r.content) // 업로드를 기다리는 사이 사진 묶음이 선택돼도 덮어쓰지 않는다
+    const note = pasteNotes(r)
+    if (note) csToast.warning(note)
     else csToast.success('코드를 본문으로 변환했어요.')
+  }
+
+  /** 코드 화면(입력칸)에 외부 HTML 코드를 붙여넣으면 표식 없는 원본 그대로 두지 않고, 유튜브는 동영상 블록 · 코드 안 사진은 저장소 주소로 바꿔 표식 코드로 넣는다 */
+  function onHtmlSourcePaste(e: ClipboardEvent) {
+    if (readonly || !conv) return
+    const plain = e.clipboardData?.getData('text/plain') ?? ''
+    let parsed: ContentBlock[] | null = null
+    if (conv.looksLikeHtmlCode(plain)) {
+      parsed = [{ type: 'html', content: plain }]
+    } else if (conv.looksLikeRcSource(plain)) {
+      // 표식 코드도 안에 iframe(유튜브)·코드 안 base64 사진이 든 원본 블록이 있으면 같은 변환을 거친다 — 그대로 두면 고객 화면에서 영상·사진이 사라진다
+      const r = conv.sourceToBlocks(plain)
+      const needs = (h: string) => /<iframe|data:image\//i.test(h)
+      if (r.ok && r.blocks.some((b) => (b.type === 'html' && needs(b.content)) || (b.type === 'text' && needs(b.html)))) parsed = r.blocks
+    }
+    if (!parsed) return
+    e.preventDefault()
+    const ta = e.currentTarget as HTMLTextAreaElement
+    void finishSourcePaste(parsed, ta.selectionStart, ta.selectionEnd)
+  }
+
+  async function finishSourcePaste(parsed: ContentBlock[], start: number, end: number) {
+    const base = htmlSource
+    try {
+      await Promise.resolve()
+      if (!conv) return
+      const r = await convertPastedForInsert(parsed)
+      if (htmlSource !== base) {
+        csToast.warning('붙여넣는 동안 코드가 바뀌어 넣지 못했어요. 다시 붙여넣어주세요.')
+        return
+      }
+      if (r.content.length === 0) {
+        csToast.warning('붙여넣은 코드에서 넣을 수 있는 내용이 없어요.')
+        return
+      }
+      const text = conv.blocksToSourceText(conv.docToBlocks({ type: 'doc', content: r.content }))
+      const before = base.slice(0, start)
+      const after = base.slice(end)
+      // 블록 경계에 맞춘다 — 줄 중간이면 줄을 바꾸고, 뒤에 이어지는 글이 있으면 새 글자 블록으로 시작시킨다
+      const lead = before && !before.endsWith('\n') ? '\n' : ''
+      const tail = after.trim() && !after.trimStart().startsWith('<!--rc:') ? '<!--rc:text-->\n' : ''
+      htmlSource = before + lead + text + tail + after
+      onHtmlSourceInput()
+      const note = pasteNotes(r)
+      if (note) csToast.warning(note)
+      else csToast.success('코드를 본문으로 변환해 넣었어요.')
+    } catch (e) {
+      csToast.error(e instanceof Error && e.message ? `코드를 넣지 못했어요. ${e.message}` : '코드를 넣지 못했어요. 다시 시도해주세요.')
+    }
   }
 
   // ── 사진 더블클릭 → 공통 이미지 뷰어(편집 포함) ──────────────
@@ -590,15 +662,26 @@
       return
     }
     const sel = editor.state.selection
+    if (sel instanceof CellSelection) {
+      // 칸을 선택한 상태(칸 선택·표 전체 선택)에서 넣으면 선택 범위가 통째로 바뀌거나 아무 일도 안 일어났다 → 기준 칸의 내용 맨 끝에 이어서 넣는다
+      const cell = sel.$anchorCell
+      const after = cell.pos + (cell.nodeAfter?.nodeSize ?? 0) - 1
+      chain.insertContentAt(after, content).run()
+      return
+    }
     if (sel instanceof NodeSelection) chain.insertContentAt(sel.to, content).run()
     else chain.insertContent(content).run()
   }
 
   /** 노드 선택 상태에서 표·이모지·구분선 같은 삽입이 노드를 덮어쓰지 않도록, 선택을 노드 뒤로 옮긴다. */
-  function leaveNodeSelection() {
+  function leaveNodeSelection(intoCell = false) {
     if (!editor) return
     const sel = editor.state.selection
     if (sel instanceof NodeSelection) editor.commands.setTextSelection(sel.to)
+    else if (intoCell && sel instanceof CellSelection) {
+      const cell = sel.$anchorCell
+      editor.commands.setTextSelection(cell.pos + (cell.nodeAfter?.nodeSize ?? 0) - 1) // 칸 내용 맨 끝으로 커서 이동
+    }
   }
 
   /** 사진 삽입: group=한 묶음(레이아웃은 도구줄에서 변경) / each=사진마다 별도 묶음. pos 생략 시 현재 커서 위치. */
@@ -674,6 +757,100 @@
       align: normalizeImageAlign(sel.node.attrs.align),
     }
   })
+
+  /** 동영상 폭·정렬 — 사진 묶음과 같은 크기 조절 손잡이를 쓰기 위한 값 */
+  const videoAttrs = $derived.by(() => {
+    void tick
+    const sel = selectedNode()
+    if (!sel || sel.node.type.name !== 'youtubeEmbed') return null
+    return { width: normalizeImageWidth(sel.node.attrs.width), align: normalizeImageAlign(sel.node.attrs.align) }
+  })
+  /** 크기 조절 대상(사진 묶음 또는 동영상)의 현재 폭·정렬 */
+  /** 표 전체가 선택된 상태(표 전체 선택·모서리 누름·모든 칸 선택)의 표 위치·폭·정렬 — 사진처럼 손잡이로 크기를 조절한다 */
+  const tableBox = $derived.by(() => {
+    void tick
+    if (!editor) return null
+    const sel = editor.state.selection
+    if (!(sel instanceof CellSelection) || !sel.isRowSelection() || !sel.isColSelection()) return null
+    const a = sel.$anchorCell
+    for (let d = a.depth; d > 0; d--) {
+      const n = a.node(d)
+      if (n.type.name === 'table') return { pos: a.before(d), height: normalizeTableHeight(n.attrs.height), width: normalizeImageWidth(n.attrs.width), align: normalizeImageAlign(n.attrs.align === 'left' || n.attrs.align === 'right' || n.attrs.align === 'center' ? n.attrs.align : 'left') }
+    }
+    return null
+  })
+  // 크기 조절 대상(사진 묶음·동영상·표)의 현재 폭·정렬
+  const sizeAttrs = $derived(groupAttrs ? { width: groupAttrs.width, align: groupAttrs.align, kind: 'image' as const } : videoAttrs ? { ...videoAttrs, kind: 'video' as const } : tableBox ? { width: tableBox.width, align: tableBox.align, kind: 'table' as const } : null)
+
+  /** 크기 조절 대상 노드의 문서 위치 */
+  function sizeTargetPos(): number | null {
+    const sel = selectedNode()
+    if (sel && (sel.node.type.name === 'imageGroup' || sel.node.type.name === 'youtubeEmbed')) return sel.pos
+    return tableBox ? tableBox.pos : null
+  }
+
+  /** keepFactor: 표 폭이 바뀌어도 칸 안 사진·동영상의 실제 크기(px)가 그대로이도록 그들의 폭(%)에 곱할 배율(= 옛 표 폭 / 새 표 폭) */
+  function updateTable(next: { width?: number; align?: ImageAlign; height?: number }, keepFactor?: number) {
+    if (!editor || !tableBox) return
+    let tr = editor.state.tr
+    if (keepFactor && Number.isFinite(keepFactor) && Math.abs(keepFactor - 1) > 0.001) {
+      const tableNode = editor.state.doc.nodeAt(tableBox.pos)
+      tableNode?.descendants((node, offset) => {
+        if (node.type.name !== 'imageGroup' && node.type.name !== 'youtubeEmbed') return true
+        const w = normalizeImageWidth(normalizeImageWidth(node.attrs.width) * keepFactor)
+        if (w !== normalizeImageWidth(node.attrs.width)) tr = tr.setNodeAttribute(tableBox.pos + 1 + offset, 'width', w)
+        return false
+      })
+    }
+    if (next.width !== undefined) tr = tr.setNodeAttribute(tableBox.pos, 'width', next.width)
+    if (next.align !== undefined) tr = tr.setNodeAttribute(tableBox.pos, 'align', next.align)
+    if (next.height !== undefined) tr = tr.setNodeAttribute(tableBox.pos, 'height', next.height)
+    editor.view.dispatch(tr)
+    editor.view.focus()
+  }
+
+  /** 사진·동영상이 표 칸 안에 있는지 — 이 경우 도구줄에 '칸 선택·표 선택' 을 함께 보여준다 */
+  const mediaInCell = $derived.by(() => {
+    void tick
+    return (ctxKind === 'image' || ctxKind === 'youtube') && currentCellPos() !== null
+  })
+
+  /** 표 왼쪽 위 모서리 '표 선택' 손잡이 위치(편집 영역 기준) — 표 안에 커서·선택이 있을 때만 */
+  let tableHandle = $state<{ left: number; top: number } | null>(null)
+  $effect(() => {
+    void tick
+    if (readonly || htmlMode || !editor || !canvasWrap || !(ctxKind === 'table' || mediaInCell)) {
+      tableHandle = null
+      return
+    }
+    const anchor = editor.state.selection.$anchor
+    let tablePos = -1
+    for (let d = anchor.depth; d > 0; d--) {
+      if (anchor.node(d).type.name === 'table') {
+        tablePos = anchor.before(d)
+        break
+      }
+    }
+    const dom = tablePos >= 0 ? editor.view.nodeDOM(tablePos) : null
+    if (!(dom instanceof HTMLElement)) {
+      tableHandle = null
+      return
+    }
+    const r = dom.getBoundingClientRect()
+    const w = canvasWrap.getBoundingClientRect()
+    const band = visibleBand()
+    // 표 윗줄이 화면 밖이면 손잡이도 숨긴다(엉뚱한 자리에 떠 있지 않게)
+    if (r.top < band.visTop - 4 || r.top > band.visBottom) {
+      tableHandle = null
+      return
+    }
+    tableHandle = { left: Math.max(2, Math.round(r.left - w.left - 10)), top: Math.max(2, Math.round(r.top - w.top - 10)) }
+  })
+
+  function updateVideo(next: { width?: number; align?: ImageAlign }) {
+    if (!editor || !videoAttrs) return
+    editor.chain().focus().updateAttributes('youtubeEmbed', next).run()
+  }
 
   function curIdx(): number {
     const n = groupAttrs?.images.length ?? 0
@@ -793,7 +970,9 @@
     showResizeHandles = !showResizeHandles
     handlePref.write(showResizeHandles)
   }
-  let resizing = $state<{ side: 'l' | 'r'; align: ImageAlign; rect: DOMRect; pw: number; w: number; dom: HTMLElement } | null>(null)
+  let resizing = $state<{ side: 'l' | 'r'; align: ImageAlign; rect: DOMRect; pw: number; w: number; dom: HTMLElement; anchor?: 'left' | 'right' } | null>(null)
+  // 표 높이 조절(위·아래 가운데 점) — 폭과 따로 진행
+  let resizingH = $state<{ edge: 'n' | 's'; rect: DOMRect; h: number; dom: HTMLElement } | null>(null)
 
   // 화면에서 실제로 보이는 세로 범위 — 위는 상단 서식 도구줄(sticky) 아래, 아래는 화면 끝
   // 편집기를 감싼 "잘라 보이는" 조상(스크롤 상자·overflow 숨김 영역)의 보이는 영역 교집합 — 점·이미지 도구줄은 이 안에 놓아야 가려지지 않는다
@@ -845,12 +1024,12 @@
   $effect(() => {
     void tick
     if (resizing) return
-    if (readonly || !editor || !canvasWrap || ctxKind !== 'image' || !groupAttrs) {
+    if (readonly || !editor || !canvasWrap || !sizeAttrs) {
       handleBox = null
       return
     }
-    const sel = selectedNode()
-    const dom = sel ? editor.view.nodeDOM(sel.pos) : null
+    const targetPos = sizeTargetPos()
+    const dom = targetPos !== null ? editor.view.nodeDOM(targetPos) : null
     if (dom instanceof HTMLElement) measureHandleBox(dom)
     else handleBox = null
   })
@@ -875,16 +1054,16 @@
     return () => { window.removeEventListener('scroll', h, true); if (raf) cancelAnimationFrame(raf) }
   })
 
-  function startResize(e: PointerEvent, side: 'l' | 'r') {
-    if (!editor || !groupAttrs || e.button !== 0) return
-    const sel = selectedNode()
-    const dom = sel ? editor.view.nodeDOM(sel.pos) : null
+  function startResize(e: PointerEvent, side: 'l' | 'r', anchor?: 'left' | 'right') {
+    if (!editor || !sizeAttrs || e.button !== 0) return
+    const targetPos = sizeTargetPos()
+    const dom = targetPos !== null ? editor.view.nodeDOM(targetPos) : null
     if (!(dom instanceof HTMLElement)) return
     e.preventDefault()
     e.stopPropagation()
     const rect = dom.getBoundingClientRect()
-    const cur = groupAttrs.width
-    resizing = { side, align: groupAttrs.align, rect, pw: rect.width / (cur / 100), w: cur, dom }
+    const cur = sizeAttrs.width
+    resizing = { side, align: sizeAttrs.align, rect, pw: rect.width / (cur / 100), w: cur, dom, anchor: sizeAttrs.align === 'center' ? undefined : anchor }
     ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
     // 점 요소가 아니라 창 전체에서 끝까지 추적한다 — 포인터 캡처를 잃거나 손을 놓은 위치가 점 밖이어도 끌기가 반드시 끝나도록(끝나지 않으면 점이 영영 안 뜸)
     stopWinResize()
@@ -901,19 +1080,64 @@
       stopWinResize = () => {}
     }
   }
+  // 표 높이 — 위·아래 가운데 점을 끌어 조절(최소 높이로 저장, 내용이 더 크면 내용만큼 유지)
+  function startResizeH(e: PointerEvent, edge: 'n' | 's') {
+    if (!editor || !tableBox || e.button !== 0) return
+    const dom = editor.view.nodeDOM(tableBox.pos)
+    if (!(dom instanceof HTMLElement)) return
+    e.preventDefault()
+    e.stopPropagation()
+    const rect = dom.getBoundingClientRect()
+    resizingH = { edge, rect, h: Math.round(rect.height), dom }
+    ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+    stopWinResize()
+    const mv = (ev: PointerEvent) => moveResizeH(ev)
+    const up = () => endResizeH(true)
+    const cancel = () => endResizeH(false)
+    window.addEventListener('pointermove', mv)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', cancel)
+    stopWinResize = () => {
+      window.removeEventListener('pointermove', mv)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', cancel)
+      stopWinResize = () => {}
+    }
+  }
+  function moveResizeH(e: PointerEvent) {
+    const r = resizingH
+    if (!r) return
+    const raw = r.edge === 's' ? e.clientY - r.rect.top : r.rect.bottom - e.clientY
+    const h = normalizeTableHeight(Math.max(raw, TABLE_HEIGHT_MIN))
+    resizingH = { ...r, h }
+    r.dom.style.setProperty('--rc-table-h', `${h}px`)
+    measureHandleBox(r.dom)
+  }
+  function endResizeH(commit: boolean) {
+    const r = resizingH
+    if (!r) return
+    resizingH = null
+    stopWinResize()
+    if (commit && tableBox && r.h !== tableBox.height) updateTable({ height: r.h })
+    else r.dom.style.removeProperty('--rc-table-h')
+    if (!commit) tick += 1
+  }
   let stopWinResize: () => void = () => {}
   $effect(() => () => stopWinResize())
   // 안전장치: 끄는 도중 선택이 풀리거나 사진 이외로 바뀌면(문서 변경 등) 끌기 상태를 남겨 두지 않고 취소한다
   $effect(() => {
-    if (resizing && (ctxKind !== 'image' || !groupAttrs)) endResize(false)
+    if (resizing && !sizeAttrs) endResize(false)
+    if (resizingH && !tableBox) endResizeH(false)
   })
   function moveResize(e: PointerEvent) {
     const r = resizing
     if (!r) return
-    const raw = pointerExtent(r.align, false, e.clientX, r.rect) / r.pw
+    const ext = r.anchor === 'left' ? e.clientX - r.rect.left : r.anchor === 'right' ? r.rect.right - e.clientX : pointerExtent(r.align, false, e.clientX, r.rect)
+    const raw = ext / r.pw
     const w = normalizeImageWidth(raw * 100)
     resizing = { ...r, w }
     r.dom.style.width = `${w}%`
+    if (r.anchor) { r.dom.style.marginLeft = r.anchor === 'left' ? '0' : 'auto'; r.dom.style.marginRight = r.anchor === 'right' ? '0' : 'auto' }
     measureHandleBox(r.dom)
   }
   function endResize(commit: boolean) {
@@ -921,22 +1145,24 @@
     if (!r) return
     resizing = null
     stopWinResize()
-    if (commit && r.w !== groupAttrs?.width) updateGroup({ width: r.w })
-    else r.dom.style.width = ''   // 변경 없음/취소 → 문서 값으로 복구(다시 그려질 때 스타일 재적용)
+    if (commit && r.w !== sizeAttrs?.width) { if (sizeAttrs?.kind === 'video') updateVideo({ width: r.w }); else if (sizeAttrs?.kind === 'table') updateTable({ width: r.w, ...(r.anchor === 'left' ? { align: 'left' as const } : r.anchor === 'right' ? { align: 'right' as const } : {}) }, r.rect.width / (r.pw * (r.w / 100))); else updateGroup({ width: r.w }) }
+    else { r.dom.style.width = ''; if (r.anchor) { r.dom.style.marginLeft = ''; r.dom.style.marginRight = '' } }   // 변경 없음/취소 → 문서 값으로 복구(다시 그려질 때 스타일 재적용)
     if (!commit) tick += 1
   }
 
   // 서식 도구줄의 정렬 버튼: 사진 묶음이 선택돼 있으면 묶음 정렬(왼쪽·가운데·오른쪽)로, 아니면 글 정렬로 동작한다.
   // (글 정렬 명령은 사진 묶음 노드에 적용되지 않아 사진이 선택된 상태에서는 아무 일도 일어나지 않았다)
   function alignActive(v: string): boolean {
-    if (groupAttrs) return v !== 'justify' && groupAttrs.align === v
+    if (sizeAttrs) return v !== 'justify' && sizeAttrs.align === v
     return act('paragraph', { textAlign: v }) || act('heading', { textAlign: v })
   }
   function applyAlign(v: string) {
     if (!editor) return
-    if (groupAttrs) {
-      if (v === 'justify') return // 사진에는 양쪽 정렬이 없다
-      setImgAlign(v as ImageAlign)
+    if (sizeAttrs) {
+      if (v === 'justify') return // 사진·동영상에는 양쪽 정렬이 없다
+      if (sizeAttrs.kind === 'video') updateVideo({ align: v as ImageAlign })
+      else if (sizeAttrs.kind === 'table') updateTable({ align: v as ImageAlign })
+      else setImgAlign(v as ImageAlign)
       return
     }
     editor.chain().focus().setTextAlign(v).run()
@@ -1084,14 +1310,18 @@
   function openLegacy(mode: 'edit' | 'convert') {
     const sel = selectedNode()
     if (!sel || sel.node.type.name !== 'legacyHtml' || !conv) return
-    const html = String(sel.node.attrs.html ?? '')
+    const original = String(sel.node.attrs.html ?? '')
+    // 편집 창에서는 긴 base64 사진 주소를 짧은 표시로 접어 보여주고, 적용할 때 원래대로 되돌린다
+    const folded = mode === 'edit' ? conv.foldDataImages(original) : { text: original, map: {} as Record<string, string> }
+    const html = mode === 'edit' ? folded.text : original
     legacyDlg = {
       mode,
+      foldMap: folded.map,
       html,
       from: sel.pos,
       nodeSize: sel.node.nodeSize,
       attrs: { ...sel.node.attrs },
-      preview: mode === 'convert' ? conv.previewLegacyConvert(html) : undefined,
+      preview: mode === 'convert' ? conv.previewLegacyConvert(original) : undefined,
       ack: false,
     }
   }
@@ -1102,8 +1332,12 @@
   }
 
   function applyLegacyEdit() {
-    if (!editor || !legacyDlg) return
-    const { from, attrs, html } = legacyDlg
+    if (!editor || !conv || !legacyDlg) return
+    const { from, attrs, foldMap } = legacyDlg
+    const map = foldMap ?? {}
+    const html = conv.expandDataImages(legacyDlg.html, map)
+    const unmatched = conv.countUnmatchedFoldTokens(html, map)
+    if (unmatched > 0) csToast.warning(`접어 둔 사진 표시(rc-img:N) ${unmatched}곳이 원본과 맞지 않아 그대로 저장했어요. 사진이 보이지 않으면 표시를 원래대로 고쳐주세요.`)
     editor
       .chain()
       .focus()
@@ -1217,6 +1451,65 @@
     const chain = editor.chain().focus()
     if (kind === 'color') (c ? chain.setColor(c) : chain.unsetColor()).run()
     else (c ? chain.setBackgroundColor(c) : chain.unsetBackgroundColor()).run()
+    sheet = null
+  }
+
+  /** 커서가 있는 표의 모든 셀을 한 번에 선택한다(셀 배경색·병합 등을 표 전체에 적용할 때) */
+  function selectWholeTable() {
+    if (!editor) return
+    const anchor = editor.state.selection.$anchor
+    for (let d = anchor.depth; d > 0; d--) {
+      const table = anchor.node(d)
+      if (table.type.name !== 'table') continue
+      const start = anchor.start(d)
+      const map = TableMap.get(table)
+      const first = start + map.map[0]
+      const last = start + map.map[map.map.length - 1]
+      editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(editor.state.doc, first, last)))
+      editor.view.focus()
+      return
+    }
+  }
+
+  /** 선택(커서·사진·동영상·칸 선택)이 들어 있는 표 칸의 위치. 표 밖이면 null */
+  function currentCellPos(): number | null {
+    if (!editor) return null
+    const sel = editor.state.selection
+    if (sel instanceof CellSelection) return sel.$anchorCell.pos
+    const from = sel.$from
+    for (let d = from.depth; d > 0; d--) {
+      const t = from.node(d).type.name
+      if (t === 'tableCell' || t === 'tableHeader') return from.before(d)
+    }
+    return null
+  }
+
+  /** 사진·글에 가려진 칸도 한 번에 잡는다 — 지금 칸 하나를 칸 선택으로 만든다(배경색·병합·삭제 도구가 이 칸에 적용) */
+  function selectCurrentCell() {
+    if (!editor) return
+    const pos = currentCellPos()
+    if (pos === null) return
+    editor.view.dispatch(editor.state.tr.setSelection(CellSelection.create(editor.state.doc, pos)))
+    editor.view.focus()
+  }
+
+  /** 선택한 셀(여러 셀 선택·커서가 있는 셀)의 배경색을 바꾼다. null 이면 배경색을 없앤다 */
+  /** 칸 세로 정렬(위·가운데·아래) — 선택한 칸·표 전체에 적용. 같은 값을 다시 누르면 해제 */
+  function cellVAlign(): 'top' | 'middle' | 'bottom' | null {
+    void tick
+    if (!editor) return null
+    const sel = editor.state.selection
+    const cell = sel instanceof CellSelection ? sel.$anchorCell.nodeAfter : (() => { for (let d = sel.$from.depth; d > 0; d--) { const n = sel.$from.node(d); if (n.type.name === 'tableCell' || n.type.name === 'tableHeader') return n } return null })()
+    const v = cell?.attrs.verticalAlign
+    return v === 'top' || v === 'middle' || v === 'bottom' ? v : null
+  }
+  function applyCellVAlign(v: 'top' | 'middle' | 'bottom') {
+    if (!editor) return
+    editor.chain().focus().setCellAttribute('verticalAlign', cellVAlign() === v ? null : v).run()
+  }
+  function applyCellBg(c: string | null) {
+    if (!editor) return
+    editor.chain().focus().setCellAttribute('backgroundColor', c).run()
     sheet = null
   }
 
@@ -1429,6 +1722,12 @@
                 return true
               }
             }
+            // 외부에서 만든 HTML 코드(코드 편집기·Gemini·ChatGPT 코드 블록 복사)는 글자 그대로 붙지 않게 본문으로 변환한다 — 유튜브는 동영상, 코드 안 사진은 저장소에 올려 넣는다(CMS 편집기·원본 허용 편집기)
+            if ((variant === 'cms' || allowRawHtml) && !readonly && conv?.looksLikeHtmlCode(plain)) {
+              event.preventDefault()
+              void finishRcPaste([{ type: 'html', content: plain }])
+              return true
+            }
             const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
             if (files.length === 0) return false
             // 엑셀·워드 복사처럼 텍스트/HTML이 함께 담긴 경우는 기본 붙여넣기를 우선(텍스트 유실 방지)
@@ -1479,7 +1778,7 @@
       clearTimeout(syncTimer)
       // 코드 모드에서 고친 내용이 있으면 버리지 않고 반영한다(형식 오류면 반영하지 못함)
       if (htmlMode && htmlSource !== htmlOrig && editor && conv) {
-        const r = conv.sourceToBlocks(htmlSource)
+        const r = conv.sourceToBlocks(conv.expandDataImages(htmlSource, htmlFoldMap))
         if (r.ok) {
           const next = conv.restoreUnchangedBlocks(r.blocks, htmlBlocksOrig)
           blocks = next.length > 0 ? next : [{ type: 'text', html: '' }]
@@ -1591,6 +1890,18 @@
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="2" y="3.5" width="14" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 9h3M12.5 9h-3M7 7.5L8.5 9 7 10.5M11 7.5L9.5 9 11 10.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
   {:else if name === 'split'}
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="2" y="3.5" width="14" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M9 3.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
+  {:else if name === 'cellSelect'}
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="1.5" stroke="currentColor" stroke-width="1.2"/><rect x="4" y="5" width="6" height="8" rx="0.8" fill="currentColor"/></svg>
+  {:else if name === 'tableSelect'}
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="1.5" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 1.6"/><path d="M2 7.5h14M2 11h14M7 3v12M11.5 3v12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+  {:else if name === 'cellFill'}
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.2 9.2L8.4 4l5.2 5.2-4.2 4.2a1.6 1.6 0 01-2.3 0L3.2 9.2z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M13.8 11.2s1.6 1.7 1.6 2.8a1.6 1.6 0 11-3.2 0c0-1.1 1.6-2.8 1.6-2.8z" fill="currentColor"/><path d="M2 16h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+  {:else if name === 'vaTop'}
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3 3h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><rect x="5" y="6" width="3" height="8" rx="0.8" fill="currentColor"/><rect x="10" y="6" width="3" height="5" rx="0.8" fill="currentColor"/></svg>
+  {:else if name === 'vaMiddle'}
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3 9h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><rect x="5" y="4" width="3" height="10" rx="0.8" fill="currentColor"/><rect x="10" y="6" width="3" height="6" rx="0.8" fill="currentColor"/></svg>
+  {:else if name === 'vaBottom'}
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3 15h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><rect x="5" y="4" width="3" height="8" rx="0.8" fill="currentColor"/><rect x="10" y="7" width="3" height="5" rx="0.8" fill="currentColor"/></svg>
   {:else if name === 'headerRow'}
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><rect x="2" y="3" width="14" height="12" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M2 3h14v4H2z" fill="currentColor"/></svg>
   {:else if name === 'para'}
@@ -1645,7 +1956,7 @@
         <span class="rc-sep"></span>
 
         {#each [['left', 'alignLeft', '왼쪽 정렬'], ['center', 'alignCenter', '가운데 정렬'], ['right', 'alignRight', '오른쪽 정렬'], ['justify', 'alignJustify', '양쪽 정렬']] as [v, ic, label] (v)}
-          <button type="button" class="rc-btn" aria-label={label} title={groupAttrs && v === 'justify' ? '사진에는 적용되지 않아요' : label} aria-pressed={alignActive(v)} class:rc-btn-active={alignActive(v)} disabled={!editor || (!!groupAttrs && v === 'justify')} onclick={() => applyAlign(v)}>{@render icon(ic)}</button>
+          <button type="button" class="rc-btn" aria-label={label} title={sizeAttrs && v === 'justify' ? (sizeAttrs.kind === 'video' ? '동영상에는 적용되지 않아요' : sizeAttrs.kind === 'table' ? '표 위치에는 적용되지 않아요' : '사진에는 적용되지 않아요') : label} aria-pressed={alignActive(v)} class:rc-btn-active={alignActive(v)} disabled={!editor || (!!sizeAttrs && v === 'justify')} onclick={() => applyAlign(v)}>{@render icon(ic)}</button>
         {/each}
         <span class="rc-sep"></span>
 
@@ -1673,6 +1984,7 @@
           <button type="button" class="rc-btn rc-btn-wide" aria-label={htmlMode ? '기본편집기' : '코드편집기'} title={htmlMode ? '서식 도구로 편집하는 기본 편집 화면으로 돌아가기' : '본문을 HTML 코드로 보고 직접 편집'} disabled={!editor} onclick={toggleHtmlMode}>{#if !htmlMode}<span class="rc-glyph">&lt;/&gt;</span>{/if}<span>{htmlMode ? '기본편집기' : '코드편집기'}</span></button>
         {/if}
         {#if uploading > 0}<span class="rc-chip" role="status">사진 업로드 중 ({uploading})</span>{/if}
+        {#if dirty}<span class="rc-chip" role="status">저장 전</span>{/if}
         {#if previewHref}
           <button type="button" class="rc-btn rc-btn-wide rc-btn-preview" aria-label="미리보기" onclick={openPreview}><span>미리보기</span></button>
         {/if}
@@ -1684,22 +1996,22 @@
   <div class="rc-canvas-wrap" bind:this={canvasWrap} style:--rc-min-h="{canvasMinH}px">
     <div class="rc-host" bind:this={host} hidden={htmlMode}></div>
     {#if htmlMode}
-      <textarea class="rc-source" bind:value={htmlSource} oninput={onHtmlSourceInput} aria-label="본문 HTML 코드" spellcheck="false" autocomplete="off"></textarea>
+      <textarea class="rc-source" bind:value={htmlSource} oninput={onHtmlSourceInput} onpaste={onHtmlSourcePaste} aria-label="본문 HTML 코드" spellcheck="false" autocomplete="off"></textarea>
     {/if}
-  {#if handleBox && groupAttrs && !readonly && showResizeHandles && !htmlMode}
-    {@const showL = allowedHandleSide('l', groupAttrs.align)}
-    {@const showR = allowedHandleSide('r', groupAttrs.align)}
+  {#if handleBox && sizeAttrs && !readonly && showResizeHandles && !htmlMode}
+    {@const showL = allowedHandleSide('l', sizeAttrs.align)}
+    {@const showR = allowedHandleSide('r', sizeAttrs.align)}
     {#each [['nw', 'l', 0, 0], ['ne', 'r', 1, 0], ['sw', 'l', 0, 1], ['se', 'r', 1, 1]] as [corner, side, cx, cy] (corner)}
       {#if side === 'l' ? showL : showR}
         <div
           class="rc-resize rc-resize-{corner}"
           role="slider"
           tabindex="-1"
-          aria-label="사진 크기 조절"
+          aria-label={sizeAttrs.kind === 'video' ? '동영상 크기 조절' : sizeAttrs.kind === 'table' ? '표 크기 조절' : '사진 크기 조절'}
           aria-orientation="horizontal"
           aria-valuemin={IMAGE_WIDTH_MIN}
           aria-valuemax={IMAGE_WIDTH_MAX}
-          aria-valuenow={resizing?.w ?? groupAttrs.width}
+          aria-valuenow={resizing?.w ?? sizeAttrs.width}
           title="모서리를 끌어 크기 조절"
           style={`left:${(cx as number) === 0 ? handleBox.xL : handleBox.xR}px;top:${(cy as number) === 0 ? handleBox.yTop : handleBox.yBottom}px;`}
           onmousedown={(e) => e.preventDefault()}
@@ -1710,14 +2022,72 @@
         ></div>
       {/if}
     {/each}
-    {#if resizing}
-      <div class="rc-resize-badge" style={`left:${(handleBox.xL + handleBox.xR) / 2}px;top:${(handleBox.yTop + handleBox.yBottom) / 2}px;`}>{groupAttrs.images.length > 1 ? `묶음 전체 ${resizing.w}%` : `${resizing.w}%`}</div>
+    {#if sizeAttrs.kind === 'table'}
+      {#each [['w', 'l'], ['e', 'r']] as [edge, side] (edge)}
+        <div
+          class="rc-resize rc-resize-edge rc-resize-{edge}"
+          role="slider"
+          tabindex="-1"
+          aria-label="표 폭 조절"
+          aria-orientation="horizontal"
+          aria-valuemin={IMAGE_WIDTH_MIN}
+          aria-valuemax={IMAGE_WIDTH_MAX}
+          aria-valuenow={resizing?.w ?? sizeAttrs.width}
+          title="좌우 끌어 폭 조절"
+          style={`left:${edge === 'w' ? handleBox.xL : handleBox.xR}px;top:${(handleBox.yTop + handleBox.yBottom) / 2}px;`}
+          onmousedown={(e) => e.preventDefault()}
+          onpointerdown={(e) => startResize(e, side as 'l' | 'r', edge === 'w' ? 'right' : 'left')}
+          onpointermove={moveResize}
+          onpointerup={() => endResize(true)}
+          onpointercancel={() => endResize(false)}
+        ></div>
+      {/each}
+      {#each ['n', 's'] as edge (edge)}
+        <div
+          class="rc-resize rc-resize-edge rc-resize-{edge}"
+          role="slider"
+          tabindex="-1"
+          aria-label="표 높이 조절"
+          aria-orientation="vertical"
+          aria-valuemin={TABLE_HEIGHT_MIN}
+          aria-valuenow={resizingH?.h ?? tableBox?.height ?? 0}
+          title="상하 끌어 높이 조절"
+          style={`left:${(handleBox.xL + handleBox.xR) / 2}px;top:${edge === 'n' ? handleBox.yTop : handleBox.yBottom}px;`}
+          onmousedown={(e) => e.preventDefault()}
+          onpointerdown={(e) => startResizeH(e, edge as 'n' | 's')}
+          onpointermove={moveResizeH}
+          onpointerup={() => endResizeH(true)}
+          onpointercancel={() => endResizeH(false)}
+        ></div>
+      {/each}
     {/if}
+    {#if resizingH}
+      <div class="rc-resize-badge" style={`left:${(handleBox.xL + handleBox.xR) / 2}px;top:${(handleBox.yTop + handleBox.yBottom) / 2}px;`}>{resizingH.h}px</div>
+    {/if}
+    {#if resizing}
+      <div class="rc-resize-badge" style={`left:${(handleBox.xL + handleBox.xR) / 2}px;top:${(handleBox.yTop + handleBox.yBottom) / 2}px;`}>{groupAttrs && groupAttrs.images.length > 1 ? `묶음 전체 ${resizing.w}%` : `${resizing.w}%`}</div>
+    {/if}
+  {/if}
+  {#if tableHandle}
+    <button
+      type="button"
+      class="rc-table-handle"
+      aria-label="표 전체 선택"
+      title="표 전체 선택"
+      style={`left:${tableHandle.left}px;top:${tableHandle.top}px;`}
+      onmousedown={(e) => e.preventDefault()}
+      onclick={selectWholeTable}
+    >{@render icon('tableSelect')}</button>
   {/if}
   {#if ctxKind && !readonly}
     <div class="rc-ctx" bind:this={ctxEl} style={ctxStyle} role="toolbar" aria-label="선택 항목 도구" tabindex="-1" onmousedown={keepSelection} onpointerdown={keepSelection}>
       {#if ctxKind === 'image' && groupAttrs}
         {@const head = !!groupAttrs.images[curIdx()]?.isHead}
+        {#if mediaInCell}
+          <button type="button" class="rc-ib" aria-label="칸 선택" title="이 칸 선택" onclick={selectCurrentCell}>{@render icon('cellSelect')}</button>
+          <button type="button" class="rc-ib" aria-label="표 전체 선택" title="표 전체 선택" onclick={selectWholeTable}>{@render icon('tableSelect')}</button>
+          <span class="rc-sep"></span>
+        {/if}
         {#each [['individual', 'layIndividual', '개별사진'], ['collage', 'layCollage', '콜라주'], ['slide', 'laySlide', '슬라이드']] as [v, ic, label] (v)}
           <button type="button" class="rc-ib" class:rc-ib-on={groupAttrs.layout === v} aria-pressed={groupAttrs.layout === v} aria-label={label} title={label} onclick={() => setLayout(v as ImageLayout)}>{@render icon(ic)}</button>
         {/each}
@@ -1748,20 +2118,55 @@
         <button type="button" class="rc-seg-btn" onclick={() => openLegacy('convert')}>새 서식으로 변환</button>
         <button type="button" class="rc-ib rc-ib-danger" aria-label="삭제" title="삭제" onclick={() => editor?.chain().focus().deleteSelection().run()}>{@render icon('trash')}</button>
       {:else if ctxKind === 'youtube'}
+        {#if mediaInCell}
+          <button type="button" class="rc-ib" aria-label="칸 선택" title="이 칸 선택" onclick={selectCurrentCell}>{@render icon('cellSelect')}</button>
+          <button type="button" class="rc-ib" aria-label="표 전체 선택" title="표 전체 선택" onclick={selectWholeTable}>{@render icon('tableSelect')}</button>
+          <span class="rc-sep"></span>
+        {/if}
+        <button
+          type="button"
+          class="rc-ib"
+          class:rc-ib-on={showResizeHandles}
+          aria-pressed={showResizeHandles}
+          aria-label="크기 조절 점 표시/숨김"
+          title={showResizeHandles ? '크기 조절 점 숨기기' : '크기 조절 점 보이기'}
+          onclick={toggleResizeHandles}
+        >{@render icon('imgWidth')}</button>
         <button type="button" class="rc-ib rc-ib-danger" aria-label="동영상 삭제" title="동영상 삭제" onclick={() => editor?.chain().focus().deleteSelection().run()}>{@render icon('trash')}</button>
       {:else if tableActive}
+        <span class="rc-ctx-count">행</span>
         <button type="button" class="rc-ib" aria-label="위에 행 추가" title="위에 행 추가" onclick={() => editor?.chain().focus().addRowBefore().run()}>{@render icon('rowAddBefore')}</button>
         <button type="button" class="rc-ib" aria-label="아래에 행 추가" title="아래에 행 추가" onclick={() => editor?.chain().focus().addRowAfter().run()}>{@render icon('rowAdd')}</button>
         <button type="button" class="rc-ib" aria-label="행 삭제" title="행 삭제" onclick={() => editor?.chain().focus().deleteRow().run()}>{@render icon('rowDel')}</button>
         <span class="rc-sep"></span>
+        <span class="rc-ctx-count">열</span>
         <button type="button" class="rc-ib" aria-label="왼쪽에 열 추가" title="왼쪽에 열 추가" onclick={() => editor?.chain().focus().addColumnBefore().run()}>{@render icon('colAddBefore')}</button>
         <button type="button" class="rc-ib" aria-label="오른쪽에 열 추가" title="오른쪽에 열 추가" onclick={() => editor?.chain().focus().addColumnAfter().run()}>{@render icon('colAdd')}</button>
         <button type="button" class="rc-ib" aria-label="열 삭제" title="열 삭제" onclick={() => editor?.chain().focus().deleteColumn().run()}>{@render icon('colDel')}</button>
         <span class="rc-sep"></span>
-        <button type="button" class="rc-ib" aria-label="셀 병합" title="셀 병합 (여러 셀을 드래그로 선택)" disabled={!canDo('mergeCells')} onclick={() => editor?.chain().focus().mergeCells().run()}>{@render icon('merge')}</button>
+        <span class="rc-ctx-count">칸</span>
+        <button type="button" class="rc-ib" aria-label="칸 선택" title="이 칸 선택 (여러 칸은 칸 사이를 끌거나 Shift+클릭)" onclick={selectCurrentCell}>{@render icon('cellSelect')}</button>
+        <button type="button" class="rc-ib" data-sheet-btn aria-label="셀 배경색" title="셀 배경색 (선택한 칸·표 전체)" onclick={(e) => openSheet('cellbg', e)}>{@render icon('cellFill')}</button>
+        <button type="button" class="rc-ib" class:rc-ib-on={cellVAlign() === 'top'} aria-pressed={cellVAlign() === 'top'} aria-label="칸 위쪽 맞춤" title="칸 안 내용 위쪽 맞춤" onclick={() => applyCellVAlign('top')}>{@render icon('vaTop')}</button>
+        <button type="button" class="rc-ib" class:rc-ib-on={cellVAlign() === 'middle'} aria-pressed={cellVAlign() === 'middle'} aria-label="칸 세로 가운데 맞춤" title="칸 안 내용 세로 가운데 맞춤" onclick={() => applyCellVAlign('middle')}>{@render icon('vaMiddle')}</button>
+        <button type="button" class="rc-ib" class:rc-ib-on={cellVAlign() === 'bottom'} aria-pressed={cellVAlign() === 'bottom'} aria-label="칸 아래쪽 맞춤" title="칸 안 내용 아래쪽 맞춤" onclick={() => applyCellVAlign('bottom')}>{@render icon('vaBottom')}</button>
+        <button type="button" class="rc-ib" aria-label="셀 병합" title="셀 병합 (여러 칸을 선택)" disabled={!canDo('mergeCells')} onclick={() => editor?.chain().focus().mergeCells().run()}>{@render icon('merge')}</button>
         <button type="button" class="rc-ib" aria-label="셀 분할" title="셀 분할" disabled={!canDo('splitCell')} onclick={() => editor?.chain().focus().splitCell().run()}>{@render icon('split')}</button>
         <button type="button" class="rc-ib" aria-label="머리글 행 전환" title="머리글 행 켜기/끄기" onclick={() => editor?.chain().focus().toggleHeaderRow().run()}>{@render icon('headerRow')}</button>
         <span class="rc-sep"></span>
+        <span class="rc-ctx-count">표</span>
+        <button type="button" class="rc-ib" aria-label="표 전체 선택" title="표 전체 선택" onclick={selectWholeTable}>{@render icon('tableSelect')}</button>
+        {#if tableBox}
+          <button
+            type="button"
+            class="rc-ib"
+            class:rc-ib-on={showResizeHandles}
+            aria-pressed={showResizeHandles}
+            aria-label="크기 조절 점 표시/숨김"
+            title={showResizeHandles ? '크기 조절 점 숨기기' : '크기 조절 점 보이기'}
+            onclick={toggleResizeHandles}
+          >{@render icon('imgWidth')}</button>
+        {/if}
         <button type="button" class="rc-ib rc-ib-danger" aria-label="표 삭제" title="표 삭제" onclick={() => editor?.chain().focus().deleteTable().run()}>{@render icon('trash')}</button>
       {/if}
     </div>
@@ -1813,7 +2218,7 @@
     >
       <div class="rc-sheet-head">
         <span class="rc-sheet-title">
-          {({ font: '서체', size: '글자 크기', color: '글자색', bg: '배경색', para: '문단 유형', align: '정렬', link: '링크', alt: '사진 설명', video: '동영상', emoji: '이모지', table: '표 삽입', more: '더보기' } as Record<string, string>)[sheet] ?? ''}
+          {({ font: '서체', size: '글자 크기', color: '글자색', bg: '배경색', para: '문단 유형', align: '정렬', link: '링크', alt: '사진 설명', video: '동영상', emoji: '이모지', table: '표 삽입', cellbg: '셀 배경색', more: '더보기' } as Record<string, string>)[sheet] ?? ''}
         </span>
         <button type="button" class="rc-sheet-close" aria-label="닫기" onclick={() => (sheet = null)}>✕</button>
       </div>
@@ -1835,6 +2240,13 @@
           <span class="rc-size-num">{curSize()}px</span>
           <button type="button" class="rc-btn rc-size-step" aria-label="글자 크게" onclick={() => applySize(curSize() + 1)}>+</button>
         </div>
+      {:else if sheet === 'cellbg'}
+        <div class="rc-palette">
+          {#each COLORS as c (c)}
+            <button type="button" class="rc-swatch" style={`background:${c}`} aria-label={`${c} 적용`} onclick={() => applyCellBg(c)}></button>
+          {/each}
+        </div>
+        <button type="button" class="rc-chipbtn rc-chipbtn-wide" onclick={() => applyCellBg(null)}>배경색 없음</button>
       {:else if sheet === 'color' || sheet === 'bg'}
         <div class="rc-palette">
           {#each COLORS as c (c)}
@@ -1892,7 +2304,7 @@
       {:else if sheet === 'emoji'}
         <div class="rc-emoji">
           {#each EMOJI_LIST as em (em)}
-            <button type="button" class="rc-emoji-btn" aria-label={em} onclick={() => { leaveNodeSelection(); editor?.chain().focus().insertContent(em).run(); sheet = null }}>{em}</button>
+            <button type="button" class="rc-emoji-btn" aria-label={em} onclick={() => { leaveNodeSelection(true); editor?.chain().focus().insertContent(em).run(); sheet = null }}>{em}</button>
           {/each}
         </div>
       {:else if sheet === 'table'}
@@ -2138,6 +2550,8 @@
   }
   .rc-resize-nw, .rc-resize-se { cursor: nwse-resize; }
   .rc-resize-ne, .rc-resize-sw { cursor: nesw-resize; }
+  .rc-resize-w, .rc-resize-e { cursor: ew-resize; }
+  .rc-resize-n, .rc-resize-s { cursor: ns-resize; }
   .rc-resize::before { content: ''; position: absolute; inset: -12px; } /* 터치 타겟 확대 */
   .rc-resize:hover { background: var(--cs-purple-hover); }
   .rc-resize-badge {
@@ -2273,6 +2687,15 @@
   }
   /* 사진 번호(묶음을 선택했을 때만) · 대표 배지 · 선택한 사진 표시 */
   .rc-host :global(.rc-images) { counter-reset: rcfig; }
+  /* 표 칸 안 사진·동영상 — 칸은 세로 flex 가 아니라 align-self 가 안 먹으므로 정렬을 여백으로 맞춘다(고객 화면과 같은 규칙) */
+  .rc-host :global(.rc-canvas td [data-rc-image-group]),
+  .rc-host :global(.rc-canvas th [data-rc-image-group]),
+  .rc-host :global(.rc-canvas td [data-rc-youtube]),
+  .rc-host :global(.rc-canvas th [data-rc-youtube]) { margin-left: auto; margin-right: auto; }
+  .rc-host :global(.rc-canvas [data-rc-image-group][data-align='left']),
+  .rc-host :global(.rc-canvas [data-rc-youtube][data-align='left']) { margin-left: 0; margin-right: auto; }
+  .rc-host :global(.rc-canvas [data-rc-image-group][data-align='right']),
+  .rc-host :global(.rc-canvas [data-rc-youtube][data-align='right']) { margin-left: auto; margin-right: 0; }
   .rc-host :global(.rc-fig) { counter-increment: rcfig; }
   .rc-host :global(.rc-images.ProseMirror-selectednode .rc-fig::before) {
     content: counter(rcfig);
@@ -2329,17 +2752,46 @@
   .rc-host :global(.rc-legacy-body iframe) { display: block; width: 100%; height: 100%; border: 0; pointer-events: none; background: var(--cs-white); }
   /* 표: 셀 선택(드래그·Shift+클릭) 표시와 가로 넘침 */
   .rc-host :global(.rc-canvas .tableWrapper) { overflow-x: auto; }
+  /* 표 자체의 인라인 height 는 처음 그려질 때 값으로 굳어 이후 높이 조절을 가린다 → 바깥 상자의 현재 값(--rc-table-h)이 항상 이기도록 !important */
+  .rc-host :global(.rc-canvas .tableWrapper table) { height: var(--rc-table-h, auto) !important; }
   .rc-host :global(.rc-canvas table) { margin: 0; }
   .rc-host :global(.rc-canvas td),
   .rc-host :global(.rc-canvas th) { position: relative; }
+  /* 칸 경계·표 모서리에서 커서가 바뀌어 '눌러서 선택할 수 있다' 는 표시(extensions.ts CellDragSelect) */
+  .rc-host :global(.rc-canvas[data-rc-edge='cell']),
+  .rc-host :global(.rc-canvas[data-rc-edge='cell'] td),
+  .rc-host :global(.rc-canvas[data-rc-edge='cell'] th),
+  .rc-host :global(.rc-canvas[data-rc-edge='cell'] td *),
+  .rc-host :global(.rc-canvas[data-rc-edge='cell'] th *) { cursor: cell !important; }
+  .rc-host :global(.rc-canvas[data-rc-edge='table']),
+  .rc-host :global(.rc-canvas[data-rc-edge='table'] td),
+  .rc-host :global(.rc-canvas[data-rc-edge='table'] th),
+  .rc-host :global(.rc-canvas[data-rc-edge='table'] td *),
+  .rc-host :global(.rc-canvas[data-rc-edge='table'] th *) { cursor: pointer !important; }
   .rc-host :global(.rc-canvas .selectedCell::after) {
     content: '';
     position: absolute;
     inset: 0;
     z-index: 2;
-    background: color-mix(in srgb, var(--cs-purple) 20%, transparent);
+    background: color-mix(in srgb, var(--cs-purple) 10%, transparent); /* 칸 배경색·사진이 비쳐 보이도록 옅게 */
     pointer-events: none;
   }
+  .rc-table-handle {
+    position: absolute;
+    z-index: 5;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--cs-purple-op10);
+    color: var(--cs-purple);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .rc-table-handle:hover { background: color-mix(in srgb, var(--cs-purple) 20%, transparent); }
   .rc-host :global(.ProseMirror-gapcursor::after) { border-top-color: var(--cs-purple); }
 
   /* CMS 변형(cms-uiux.md 토큰 허용 범위): --text-m-* 금지 → 캔버스(고객 화면 본문과 같은 타이포를 보여주는 작성 영역)는 14px/500 고정값 */

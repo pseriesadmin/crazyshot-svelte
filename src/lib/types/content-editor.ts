@@ -63,6 +63,10 @@ export interface YoutubeBlock {
   type: 'youtube'
   videoId: string
   url: string
+  /** 동영상 폭(%, 20~100). 생략=100(전체 폭). 사진 묶음과 같은 규칙 */
+  width?: number
+  /** 동영상 정렬. 생략=center */
+  align?: ImageAlign
 }
 
 export interface HtmlBlock {
@@ -117,4 +121,13 @@ export function makeEmptyDividerBlock(): DividerBlock {
 
 export function makeEmptyLinkEntryBlock(): LinkEntryBlock {
   return { type: 'link-entry', url: '', text: '' }
+}
+
+/** 표 높이(px) — 없으면 0(내용에 맞춤). 최소 높이로 동작하므로 내용이 더 크면 늘어난다 */
+export const TABLE_HEIGHT_MIN = 40
+export const TABLE_HEIGHT_MAX = 2000
+export function normalizeTableHeight(v: unknown): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return Math.min(TABLE_HEIGHT_MAX, Math.max(TABLE_HEIGHT_MIN, Math.round(n)))
 }

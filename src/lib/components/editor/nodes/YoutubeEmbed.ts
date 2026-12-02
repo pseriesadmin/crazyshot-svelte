@@ -3,10 +3,13 @@
  * 편집 화면에서는 썸네일 카드로 보이고, 상세 화면에서 iframe으로 재생된다.
  */
 import { Node } from '@tiptap/core'
+import { imageBlockStyle, normalizeImageAlign, normalizeImageWidth, type ImageAlign } from '$lib/types/content-editor'
 
 export interface YoutubeEmbedAttrs {
   videoId: string
   url: string
+  width?: number
+  align?: ImageAlign
 }
 
 declare module '@tiptap/core' {
@@ -28,6 +31,8 @@ export const YoutubeEmbed = Node.create({
     return {
       videoId: { default: '' },
       url: { default: '' },
+      width: { default: 100, rendered: false },
+      align: { default: 'center', rendered: false },
     }
   },
 
@@ -37,7 +42,12 @@ export const YoutubeEmbed = Node.create({
         tag: 'div[data-rc-youtube]',
         getAttrs: (el) => {
           const e = el as HTMLElement
-          return { videoId: e.getAttribute('data-video-id') ?? '', url: e.getAttribute('data-url') ?? '' }
+          return {
+            videoId: e.getAttribute('data-video-id') ?? '',
+            url: e.getAttribute('data-url') ?? '',
+            width: normalizeImageWidth(e.getAttribute('data-width')),
+            align: normalizeImageAlign(e.getAttribute('data-align')),
+          }
         },
       },
     ]
@@ -45,12 +55,18 @@ export const YoutubeEmbed = Node.create({
 
   renderHTML({ node }) {
     const id = String(node.attrs.videoId ?? '')
+    const width = normalizeImageWidth(node.attrs.width)
+    const align = normalizeImageAlign(node.attrs.align)
+    const style = imageBlockStyle(width, align)
     return [
       'div',
       {
         'data-rc-youtube': '',
         'data-video-id': id,
         'data-url': String(node.attrs.url ?? ''),
+        'data-width': String(width),
+        'data-align': align,
+        ...(style ? { style } : {}),
         class: 'rc-youtube',
         contenteditable: 'false',
       },
