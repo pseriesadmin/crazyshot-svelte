@@ -1,6 +1,6 @@
 // 옵션상품으로 담은 결합상품(패키지)의 구성품 일괄 조회.
 // 이름·썸네일 규칙은 get_product_bundle_links(Migration #544)와 같다(삭제 제외, display_order 순).
-// product_bundle_links 는 공개 읽기 정책이 없어 service_role 로 읽고, 화면에는 아래 3개 값만 내려보낸다.
+// product_bundle_links 는 공개 읽기 정책이 없어 서버 전용 관리자 권한으로 읽고, 화면에는 아래 3개 값만 내려보낸다.
 import { createClient } from '@supabase/supabase-js'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
