@@ -1171,7 +1171,8 @@
 	/* Editor card */
 	.d-editor-card {
 		flex: 4 1 0;
-		background: var(--cs-white);
+		/* 반투명 토큰을 흰 면 위에 얹어 페이지 배경(lilac)보다 옅게 보이게 한다 */
+		background: linear-gradient(var(--cs-lilac-nav), var(--cs-lilac-nav)), var(--cs-white);
 		border-radius: var(--radius-xl);
 		padding: 40px;
 		display: flex;
