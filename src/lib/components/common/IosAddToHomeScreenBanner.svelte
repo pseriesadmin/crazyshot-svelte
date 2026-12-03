@@ -1,41 +1,76 @@
 <script lang="ts">
-  // iOS Safari 전용 "홈 화면에 추가" 안내 배너 — iOS 16.4+ Safari는 standalone(홈 화면 설치)
-  // 웹앱에서만 Web Push를 허용하는 플랫폼 제약이 있어(service-operations.md §15), 안드로이드의
-  // 네이티브 설치 유도(beforeinstallprompt)가 없는 iOS에서 이를 대신 안내한다.
+  // "홈 화면에 추가" 배너 — iOS 16.4+ Safari는 standalone(홈 화면 설치) 웹앱에서만 Web Push를
+  // 허용한다(service-operations.md §15). iOS는 설치창을 띄울 방법이 없어 순서를 안내하고,
+  // 안드로이드는 배너를 누르면 브라우저 설치창을 띄운다.
   import { browser } from '$app/environment'
   import { shouldShowIosAddToHomeScreenBanner, dismissIosAddToHomeScreenBanner } from '$lib/utils/iosPwa'
+  import { canOfferAndroidInstall, onAndroidInstallChange, promptAndroidInstall } from '$lib/utils/androidInstall'
 
-  let visible = $state(false)
+  let mode = $state<'ios' | 'android' | null>(null)
+
+  function refresh() {
+    mode = shouldShowIosAddToHomeScreenBanner() ? 'ios' : canOfferAndroidInstall() ? 'android' : null
+  }
 
   $effect(() => {
     if (!browser) return
     // 배너가 첫 화면부터 뜨면 방해가 커서 약간의 딜레이 후 노출
+    let ready = false
     const timer = window.setTimeout(() => {
-      visible = shouldShowIosAddToHomeScreenBanner()
+      ready = true
+      refresh()
     }, 2000)
-    return () => window.clearTimeout(timer)
+    // 설치 가능 신호는 딜레이 뒤에 올 수도 있다
+    const unsubscribe = onAndroidInstallChange(() => {
+      if (ready) refresh()
+    })
+    return () => {
+      window.clearTimeout(timer)
+      unsubscribe()
+    }
   })
 
   function handleDismiss() {
     dismissIosAddToHomeScreenBanner()
-    visible = false
+    mode = null
+  }
+
+  function handleInstall() {
+    // 설치창 호출이 실패해도 배너는 내려가고, 브라우저 메뉴로는 계속 설치할 수 있다
+    void promptAndroidInstall().catch(() => {})
   }
 </script>
 
-{#if visible}
+{#snippet appIcon()}
+  <img src="/app-icons/icon-192.png" alt="크레이지샷" class="a2hs-icon" width="40" height="40" />
+{/snippet}
+
+{#if mode}
   <div class="a2hs-banner" role="dialog" aria-label="홈 화면에 추가 안내">
     <button type="button" class="a2hs-close" onclick={handleDismiss} aria-label="닫기">✕</button>
-    <img src="/app-icons/icon-192.png" alt="크레이지샷" class="a2hs-icon" width="40" height="40" />
-    <div class="a2hs-text">
-      <p class="a2hs-title">앱으로 알림 받기</p>
-      <p class="a2hs-step">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 3v12M12 3l-4 4M12 3l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          <path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        공유 → 홈 화면에 추가
-      </p>
-    </div>
+    {#if mode === 'android'}
+      <button type="button" class="a2hs-body a2hs-install" onclick={handleInstall}>
+        {@render appIcon()}
+        <span class="a2hs-text">
+          <span class="a2hs-title">앱으로 알림 받기</span>
+          <span class="a2hs-step">눌러서 앱 설치</span>
+        </span>
+      </button>
+    {:else}
+      <div class="a2hs-body">
+        {@render appIcon()}
+        <div class="a2hs-text">
+          <p class="a2hs-title">앱으로 알림 받기</p>
+          <p class="a2hs-step">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 3v12M12 3l-4 4M12 3l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            공유 → 홈 화면에 추가
+          </p>
+        </div>
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -88,9 +123,30 @@
     flex-shrink: 0;
   }
 
-  .a2hs-text { min-width: 0; }
+  .a2hs-body {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .a2hs-install {
+    min-height: 44px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-md);
+    text-align: left;
+    cursor: pointer;
+  }
+  .a2hs-install:hover,
+  .a2hs-install:active { background: var(--cs-lilac); }
+
+  .a2hs-text { display: block; min-width: 0; }
 
   .a2hs-title {
+    display: block;
     font: var(--text-m-body-16B);
     color: var(--cs-text);
     margin: 0;

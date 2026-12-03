@@ -36,14 +36,19 @@ function rememberOnServer(): void {
 export function shouldShowIosAddToHomeScreenBanner(): boolean {
   if (typeof window === 'undefined') return false
   if (!isIOSDevice() || isStandaloneDisplayMode()) return false
-  if (dismissedInMemory || hasDismissedCookie()) return false
+  return !isA2hsDismissed()
+}
+
+// 닫은 적이 있는지 — iOS·안드로이드 배너가 함께 쓴다
+export function isA2hsDismissed(): boolean {
+  if (dismissedInMemory || hasDismissedCookie()) return true
   try {
-    if (window.localStorage.getItem(IOS_A2HS_DISMISSED_KEY) !== 'true') return true
+    if (window.localStorage.getItem(IOS_A2HS_DISMISSED_KEY) !== 'true') return false
     rememberOnServer() // 쿠키 도입 전에 닫은 사용자
-    return false
+    return true
   } catch {
     // 저장소 접근 불가(사생활 보호 모드 등) — 영구 기록은 못 하므로 이번 방문 동안의 메모리 값만 따른다
-    return true
+    return false
   }
 }
 
