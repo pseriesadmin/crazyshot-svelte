@@ -14,7 +14,8 @@ type BundleLinkRpc = (
 	args: { p_product_id: string },
 ) => Promise<{ data: unknown; error: { message: string } | null }>
 
-export async function fetchBundleComponents(productId: string): Promise<BundleComponentView[]> {
+/** 조회 실패는 null — '0개'와 구분한다. */
+async function queryBundleLinks(productId: string): Promise<BundleComponentView[] | null> {
 	try {
 		const { data, error } = await (supabase.rpc as unknown as BundleLinkRpc).call(
 			supabase,
@@ -23,7 +24,7 @@ export async function fetchBundleComponents(productId: string): Promise<BundleCo
 		)
 		if (error) {
 			console.error('[bundleComponents] 결합 구성 조회 실패:', error.message)
-			return []
+			return null
 		}
 		return ((data ?? []) as BundleLinkRpcRow[]).map((r) => ({
 			bundle_product_id: r.bundle_product_id,
@@ -32,6 +33,28 @@ export async function fetchBundleComponents(productId: string): Promise<BundleCo
 		}))
 	} catch (err) {
 		console.error('[bundleComponents] 결합 구성 조회 실패:', err)
+		return null
+	}
+}
+
+export async function fetchBundleComponents(productId: string): Promise<BundleComponentView[]> {
+	return (await queryBundleLinks(productId)) ?? []
+}
+
+/** 결합상품으로 분류됐는데 구성상품이 0개인 id 목록. 조회에 실패한 상품은 넣지 않는다. */
+export async function fetchEmptyBundleIds(productIds: string[]): Promise<string[]> {
+	if (productIds.length === 0) return []
+	const { data, error } = await supabase
+		.from('products')
+		.select<string, { id: string }>('id')
+		.in('id', productIds)
+		.eq('is_bundle_product', true)
+	if (error) {
+		console.error('[bundleComponents] 결합상품 여부 조회 실패:', error.message)
 		return []
 	}
+	const checked = await Promise.all(
+		(data ?? []).map(async ({ id }) => ((await queryBundleLinks(id))?.length === 0 ? id : null)),
+	)
+	return checked.filter((id): id is string => id !== null)
 }

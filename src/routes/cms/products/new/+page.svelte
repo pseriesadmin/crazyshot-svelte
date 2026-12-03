@@ -6,7 +6,7 @@
   import CmsSimilarNameInput from '$lib/components/cms/CmsSimilarNameInput.svelte'
   import CmsDragList from '$lib/components/cms/CmsDragList.svelte'
   import BundleComponentToggle from '$lib/components/products/BundleComponentToggle.svelte'
-  import { fetchBundleComponents } from '$lib/utils/bundleComponentsClient'
+  import { fetchBundleComponents, fetchEmptyBundleIds } from '$lib/utils/bundleComponentsClient'
   import type { BundleComponentView } from '$lib/types/bundleComponent'
   import { applyOptionFlag } from '$lib/utils/optionLinkFlags'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
@@ -76,6 +76,17 @@
   let selectedOptions = $state<SelectedOption[]>([])
   // 옵션으로 담은 결합상품의 구성품(표시 전용)
   let optionComponents = $state<Record<string, BundleComponentView[]>>({})
+  // 결합상품인데 구성상품이 0개인 옵션 — 펼침에 안내를 보여준다
+  let emptyBundleIds = $state<string[]>([])
+  let optionIdKey = $derived(selectedOptions.map((o) => o.option_product_id).join(','))
+  $effect(() => {
+    const ids = optionIdKey ? optionIdKey.split(',') : []
+    let stale = false
+    void fetchEmptyBundleIds(ids).then((found) => {
+      if (!stale) emptyBundleIds = found
+    })
+    return () => { stale = true }
+  })
   let bulkRequired = $state(false)
   let bulkMinSelectRequired = $state(false)
   let bulkDeliveryDisabled = $state(false)
@@ -101,6 +112,7 @@
       .or(productSearchOrFilter(kw))
       .eq('is_active', true)
       .is('deleted_at', null)
+      .is('parent_product_id', null)
       .limit(20)
     optionSearching = false
     if (err) { csToast.error('상품 검색 중 오류가 발생했습니다.'); return }
@@ -1309,7 +1321,7 @@
 
         <CmsDragList bind:items={selectedOptions} itemKey={(o) => o.option_product_id} class="selected-option-list">
           {#snippet renderItem(opt, i)}
-            <div class="selected-option-card" class:selected-option-card--parts={(optionComponents[opt.option_product_id]?.length ?? 0) > 0}>
+            <div class="selected-option-card" class:selected-option-card--parts={(optionComponents[opt.option_product_id]?.length ?? 0) > 0 || emptyBundleIds.includes(opt.option_product_id)}>
               {#if opt.image_url}
                 <img
                   src={opt.image_url}
@@ -1339,7 +1351,7 @@
                   <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].qty_follows_main}
                     onclick={() => { selectedOptions[i].qty_follows_main = !selectedOptions[i].qty_follows_main }}>수량 본상품 연동</button>
                 </div>
-                <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} />
+                <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} emptyNotice={emptyBundleIds.includes(opt.option_product_id)} />
               </div>
               <button
                 type="button"
