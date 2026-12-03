@@ -10,6 +10,8 @@
     name: string
     category?: ProductCategoryEnum | string
     imageUrl: string
+    /** 모바일 폭(767px 이하)에서만 imageUrl 대신 보여줄 이미지(모바일 대표). PC 폭은 항상 imageUrl */
+    mobileImageUrl?: string | null
     price24h?: number | null
     price12h?: number | null
     isSaleOnly?: boolean
@@ -46,6 +48,7 @@
     name,
     category = '',
     imageUrl,
+    mobileImageUrl = null,
     price24h = null,
     price12h = null,
     isSaleOnly = false,
@@ -95,7 +98,10 @@
 {#snippet inner()}
   <!-- 이미지 영역 290×290 -->
   <div class="pc-img-wrap">
-    <img src={imageUrl} alt={name} loading="lazy" class="pc-img" />
+    <picture class="pc-picture">
+      {#if mobileImageUrl}<source media="(max-width: 767px)" srcset={mobileImageUrl} />{/if}
+      <img src={imageUrl} alt={name} loading="lazy" class="pc-img" />
+    </picture>
 
     {#if iconBadges.length > 0}
       <span class="pc-badges">
@@ -253,6 +259,7 @@
     background: var(--cs-lilac);
     flex-shrink: 0;
   }
+  .pc-picture { display: contents; }
   .pc-img {
     width: 100%;
     height: 100%;

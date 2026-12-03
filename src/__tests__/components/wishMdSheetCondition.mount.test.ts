@@ -13,7 +13,7 @@ import { mount, unmount, flushSync } from 'svelte'
 const { default: WishMdSheet } = await import('$lib/components/common/WishMdSheet.svelte')
 const { wishMdSheet, openWishMdSheet, closeWishMdSheet } = await import('$lib/stores/wishMdSheet.svelte')
 
-const fullPayload = { products: [], wishedIds: [], productBadges: {}, productCardKeywords: {}, mdMobileImages: {}, popup: { on_wish: true, on_reserve: true } }
+const fullPayload = { products: [], wishedIds: [], productBadges: {}, productCardKeywords: {}, mdMobileImages: {}, mdPcImages: {}, popup: { on_wish: true, on_reserve: true } }
 let target: HTMLElement
 let app: ReturnType<typeof mount> | null = null
 let fetchMock: ReturnType<typeof vi.fn>

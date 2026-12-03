@@ -11,6 +11,7 @@
   import { supabase } from '$lib/services/supabase';
   import { trackProductView, trackCartAdd } from '$lib/analytics/behaviorTracker';
   import ProductHero from '$lib/components/products/ProductHero.svelte';
+  import { soloMobileHero } from '$lib/utils/mobileImages';
   import CalendarTimePicker from '$lib/components/products/CalendarTimePicker.svelte';
   import ProductDPCard from '$lib/components/products/ProductDPCard.svelte';
   import BadgeChip from '$lib/components/cms/badge/BadgeChip.svelte';
@@ -783,6 +784,8 @@
   // 모바일 전용 이미지 — PC 이미지와 같은 순서로 짝지어 모바일 헤더에서 대체 노출(없으면 null → PC 이미지 그대로)
   let mobileImageList = $derived((product as { mobile_images?: { src: string; url: string; primary?: boolean }[] | null }).mobile_images ?? []);
   let mobileImageUrls = $derived(imageUrls.map((u) => mobileImageList.find((m) => m.src === u)?.url ?? null));
+  // PC 이미지와 짝 없는 모바일 전용 이미지 — 모바일 헤더에만 추가
+  let soloMobile = $derived(soloMobileHero(mobileImageList));
   // 모바일 헤더 순서 — 모바일 대표로 지정한 이미지를 첫 장으로(나머지는 PC 순서 유지). PC 화면은 영향 없음
   let mobileOrder = $derived.by((): number[] => {
     const natural = imageUrls.map((_, i) => i);
@@ -866,7 +869,7 @@
 </svelte:head>
 
 <!-- ① Hero (PC sub-GNB는 ProductHero 내부에서 hero overlay 배치) -->
-<ProductHero imageUrls={imageUrls} mobileImageUrls={mobileImageUrls} mobileOrder={mobileOrder} category={product.category ?? 'camera'} categoryLabel={data.categoryLabel} productName={product.name} categories={data.categories} />
+<ProductHero imageUrls={imageUrls} mobileImageUrls={mobileImageUrls} mobileOrder={mobileOrder} mobileExtraUrls={soloMobile.urls} mobileExtraFirst={soloMobile.first} category={product.category ?? 'camera'} categoryLabel={data.categoryLabel} productName={product.name} categories={data.categories} />
 
 <!-- ② ProductInfo Section -->
 <section class="info-section">

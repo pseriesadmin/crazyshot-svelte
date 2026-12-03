@@ -916,7 +916,8 @@
             variant="pick"
             id={prod.id}
             name={prod.name}
-            imageUrl={data.mdMobileImages?.[prod.id] ?? productImg(prod)}
+            imageUrl={data.mdPcImages?.[prod.id] ?? productImg(prod)}
+            mobileImageUrl={data.mdMobileImages?.[prod.id]}
             price24h={mdDay > 0 ? mdDay : null}
             price12h={prod.price_12h || null}
             isSaleOnly={prod.sale_only}

@@ -2,7 +2,7 @@ import { json } from '@sveltejs/kit'
 import { getWishedProductIds } from '$lib/server/getWishedProductIds'
 import { loadProductBadgeMap } from '$lib/server/productBadges'
 import { loadCardKeywordMap } from '$lib/server/productCardKeywords'
-import { loadMobileImageMap } from '$lib/server/productMobileImages'
+import { loadCardImageMaps } from '$lib/server/productMobileImages'
 import { attachCardPrices, type ProductCard } from '$lib/server/products/productGrid'
 import { orderByOnceSeed, type ProductListMode } from '$lib/utils/productListOrder'
 import { resolveOnceSeed } from '$lib/server/onceRandomSeed'
@@ -10,7 +10,7 @@ import { normalizeMdPopupCondition } from '$lib/utils/mdPopupCondition'
 import type { RequestHandler } from './$types'
 
 // 찜 추가 직후 'MD 추천' 바텀 팝업이 쓰는 조회 — /products 페이지의 MD 추천 구간과 같은 설정(product_page_md_picks)·같은 정렬 규칙·같은 카드 정보
-// GET /products/_md  →  { products, wishedIds, productBadges, productCardKeywords, mdMobileImages }
+// GET /products/_md  →  { products, wishedIds, productBadges, productCardKeywords, mdMobileImages, mdPcImages }
 export const GET: RequestHandler = async ({ locals, url, cookies }) => {
   const { session } = await locals.safeGetSession()
 
@@ -31,7 +31,7 @@ export const GET: RequestHandler = async ({ locals, url, cookies }) => {
   if (url.searchParams.get('only') === 'popup') return json({ popup })
   const ids = setting.products.map((p) => p.id)
   if (ids.length === 0) {
-    return json({ products: [], wishedIds: [], productBadges: {}, productCardKeywords: {}, mdMobileImages: {}, popup })
+    return json({ products: [], wishedIds: [], productBadges: {}, productCardKeywords: {}, mdMobileImages: {}, mdPcImages: {}, popup })
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -55,12 +55,12 @@ export const GET: RequestHandler = async ({ locals, url, cookies }) => {
 
   const products = await attachCardPrices(locals.supabase, ordered)
   const productIds = products.map((p) => p.id)
-  const [wishedIds, productBadges, productCardKeywords, mdMobileImages] = await Promise.all([
+  const [wishedIds, productBadges, productCardKeywords, cardImages] = await Promise.all([
     getWishedProductIds(locals.supabase, session?.user.id, productIds),
     loadProductBadgeMap(locals.supabase, productIds),
     loadCardKeywordMap(locals.supabase, productIds),
-    loadMobileImageMap(locals.supabase, productIds),
+    loadCardImageMaps(locals.supabase, productIds),
   ])
 
-  return json({ products, wishedIds, productBadges, productCardKeywords, mdMobileImages, popup })
+  return json({ products, wishedIds, productBadges, productCardKeywords, mdMobileImages: cardImages.mobile, mdPcImages: cardImages.pc, popup })
 }

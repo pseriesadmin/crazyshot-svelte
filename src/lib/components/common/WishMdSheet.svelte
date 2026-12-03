@@ -27,6 +27,7 @@
     productBadges: Record<string, CustomerBadge[]>
     productCardKeywords: Record<string, string[]>
     mdMobileImages: Record<string, string>
+    mdPcImages: Record<string, string>
   }
 
   let payload = $state<MdPayload | null>(null)
@@ -207,7 +208,8 @@
               variant="pick"
               id={prod.id}
               name={prod.name}
-              imageUrl={payload.mdMobileImages[prod.id] ?? prod.image_urls?.[0] ?? '/images/products/grid-flat.png'}
+              imageUrl={payload.mdPcImages?.[prod.id] ?? prod.image_urls?.[0] ?? '/images/products/grid-flat.png'}
+              mobileImageUrl={payload.mdMobileImages[prod.id]}
               price24h={day > 0 ? day : null}
               price12h={prod.price_12h || null}
               isSaleOnly={prod.sale_only}
