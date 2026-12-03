@@ -8,6 +8,8 @@ export const IOS_A2HS_DISMISSED_KEY = 'cs-ios-a2hs-dismissed'
 export function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false
   const ua = navigator.userAgent
+  // Mac 의 안드로이드 모의 화면은 platform 이 MacIntel 로 남아 아래 iPadOS 판정에 걸린다
+  if (/Android/.test(ua)) return false
   const isClassicIOS = /iPad|iPhone|iPod/.test(ua) && !('MSStream' in window)
   // iPadOS 13+는 UA에서 데스크탑 Safari로 위장하므로 터치 포인트로 별도 판별
   const isIPadOS13Up = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1

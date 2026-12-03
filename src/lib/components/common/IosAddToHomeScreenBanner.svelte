@@ -1,7 +1,7 @@
 <script lang="ts">
   // "홈 화면에 추가" 배너 — iOS 16.4+ Safari는 standalone(홈 화면 설치) 웹앱에서만 Web Push를
-  // 허용한다(service-operations.md §15). iOS는 설치창을 띄울 방법이 없어 순서를 안내하고,
-  // 안드로이드는 배너를 누르면 브라우저 설치창을 띄운다.
+  // 허용한다(service-operations.md §15). 문구는 iOS·안드로이드 공통이며,
+  // 안드로이드만 배너를 누르면 브라우저 설치창을 띄운다(iOS는 설치창 호출 수단이 없다).
   import { browser } from '$app/environment'
   import { shouldShowIosAddToHomeScreenBanner, dismissIosAddToHomeScreenBanner } from '$lib/utils/iosPwa'
   import { canOfferAndroidInstall, onAndroidInstallChange, promptAndroidInstall } from '$lib/utils/androidInstall'
@@ -42,7 +42,11 @@
 </script>
 
 {#snippet appIcon()}
-  <img src="/app-icons/icon-192.png" alt="크레이지샷" class="a2hs-icon" width="40" height="40" />
+  <img src="/app-icons/icon-192.png" alt="크레이지샷" class="a2hs-icon" width="95" height="95" />
+{/snippet}
+
+{#snippet subCopy()}
+  크레이지샷 웹앱 설치로 편리하게<br />대여알림을 확인하세요.
 {/snippet}
 
 {#if mode}
@@ -52,22 +56,16 @@
       <button type="button" class="a2hs-body a2hs-install" onclick={handleInstall}>
         {@render appIcon()}
         <span class="a2hs-text">
-          <span class="a2hs-title">앱으로 알림 받기</span>
-          <span class="a2hs-step">눌러서 앱 설치</span>
+          <span class="a2hs-step">{@render subCopy()}</span>
+          <span class="a2hs-title">홈화면 추가하기</span>
         </span>
       </button>
     {:else}
       <div class="a2hs-body">
         {@render appIcon()}
         <div class="a2hs-text">
-          <p class="a2hs-title">앱으로 알림 받기</p>
-          <p class="a2hs-step">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M12 3v12M12 3l-4 4M12 3l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            공유 → 홈 화면에 추가
-          </p>
+          <p class="a2hs-step">{@render subCopy()}</p>
+          <p class="a2hs-title">홈화면 추가하기</p>
         </div>
       </div>
     {/if}
@@ -75,21 +73,22 @@
 {/if}
 
 <style>
+  /* 2026-12-03(Stephen 지시): 가로 띠 → 라운드 정사각 카드 */
   .a2hs-banner {
     position: fixed;
-    left: var(--spacing-3);
-    right: var(--spacing-3);
+    left: 0;
+    right: 0;
     bottom: calc(78px + env(safe-area-inset-bottom, 0px));
     z-index: 60;
-    max-width: 420px;
+    width: 240px;
+    min-height: 240px;
     margin: 0 auto;
-    background: var(--cs-white);
-    border-radius: var(--radius-lg);
+    background: var(--cs-lilac);
+    border-radius: var(--radius-xl);
     box-shadow: 0 4px 20px rgba(16, 11, 50, 0.18);
     display: flex;
-    align-items: center;
-    gap: var(--spacing-2);
-    padding: var(--spacing-3) var(--spacing-1);
+    flex-direction: column;
+    padding: var(--spacing-2);
     animation: a2hs-slide-up 0.3s ease-out;
   }
 
@@ -100,16 +99,19 @@
 
   .a2hs-close {
     /* 2026-10-09(Stephen 지시): 우하단 공통 플로팅 아이콘 메뉴와 터치가 겹쳐 닫기 버튼을 좌측에 둔다 */
+    /* 2026-12-03(Stephen 지시): 카드 바깥 위 */
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + var(--spacing-1));
     width: 44px;
     height: 44px;
-    flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: center;
     background: transparent;
     border: none;
     border-radius: var(--radius-full);
-    color: var(--cs-text-mid);
+    color: var(--cs-white);
     font-size: 16px;
     cursor: pointer;
   }
@@ -117,53 +119,51 @@
   .a2hs-close:active { background: var(--cs-lilac); color: var(--cs-text); }
 
   .a2hs-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: var(--radius-md);
+    width: 95px;
+    height: 95px;
+    border-radius: var(--radius-lg);
     flex-shrink: 0;
   }
 
   .a2hs-body {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: var(--spacing-2);
+    justify-content: center;
+    gap: 19px; /* 2026-12-03(Stephen 지시): 아이콘↔글자 보이는 여백 약 30% 추가 */
     flex: 1;
-    min-width: 0;
+    padding: 0;
+    text-align: center;
   }
 
   .a2hs-install {
-    min-height: 44px;
-    padding: 0;
     background: transparent;
     border: none;
-    border-radius: var(--radius-md);
-    text-align: left;
+    border-radius: var(--radius-lg);
     cursor: pointer;
   }
   .a2hs-install:hover,
-  .a2hs-install:active { background: var(--cs-lilac); }
+  .a2hs-install:active { background: var(--cs-white); }
 
-  .a2hs-text { display: block; min-width: 0; }
+  .a2hs-text { display: block; }
 
   .a2hs-title {
     display: block;
-    font: var(--text-m-body-16B);
-    color: var(--cs-text);
-    margin: 0;
+    width: 192px; /* 2026-12-03(Stephen 지시): 글자를 줄여도 바 가로폭 유지 */
+    font: var(--text-m-script-14B);
+    color: var(--cs-white);
+    margin: 0 auto;
+    padding: 4px 12px;
+    background: var(--cs-purple-light);
+    border-radius: var(--radius-full);
   }
 
   .a2hs-step {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    margin: 0;
-    font: var(--text-m-script-14B);
+    display: block;
+    margin: 0 0 9px;
+    font: var(--text-m-script-14);
+    line-height: 150%; /* 2026-12-03(Stephen 지시): 행간 여백 50% 축소(200%→150%) */
     color: var(--cs-purple);
-    white-space: nowrap;
-  }
-
-  /* 좁은 화면: 우하단 플로팅 버튼이 글자를 가리지 않게 앱 아이콘을 뺀다 */
-  @media (max-width: 359px) {
-    .a2hs-icon { display: none; }
+    word-break: keep-all;
   }
 </style>
