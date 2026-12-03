@@ -32,3 +32,16 @@ describe('contract-data — 옵션 장비번호', () => {
     expect(src).toMatch(/if \(assetErr\) return byOpt/)
   })
 })
+
+describe('contract-data — 패키지 옵션 구성품(2026-12-02)', () => {
+  it('두 경로 모두 옵션 상품의 결합 구성을 읽어 옵션에 붙인다', () => {
+    expect(src).toContain('bundles: o.option_product_id ? (optionBundlesMap[o.option_product_id as string] ?? []) : []')
+    expect(src).toContain('bundles: o.option_product_id ? (soloOptionBundlesMap[o.option_product_id as string] ?? []) : []')
+  })
+
+  it('구성·옵션 상품 조회 실패는 구성품이 빠진 채 넘어가지 않고 실패 처리한다', () => {
+    expect(src).toMatch(/if \(bundleErr\) \{[\s\S]{0,200}error\(500/)
+    expect(src).toMatch(/if \(optionProductErr\) error\(500/)
+    expect(src).toMatch(/if \(soloOptProductErr\) error\(500/)
+  })
+})

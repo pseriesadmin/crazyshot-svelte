@@ -132,3 +132,32 @@ describe('구성품 비고 — 고객 옵션 선택 후보 문구 제외', () =>
     expect(formatComponentsText([{ key: 'A(고객 옵션 선택)', value: '1' }])).toBe('-')
   })
 })
+
+describe('패키지 옵션 — 구성품 나열(옵션 행 아래, 수량 = 패키지 수)', () => {
+  const comps = [
+    { bundle_product_id: 'c1', bundle_name: '카메라 본체', components: [{ key: '배터리', value: '1' }] },
+    { bundle_product_id: 'c2', bundle_name: '짐벌' },
+  ]
+  const pkg = { option_name: '촬영 패키지', qty: 2, unit_price: 30000, product_code: null, bundles: comps }
+
+  it('옵션 행 바로 아래 구성품마다 한 줄, 수량은 옵션 qty × 묶인 건수, 금액 "-"', () => {
+    const items = buildLineItems([res('R6', 'A', {}, [pkg]), res('R6', 'B', {}, [pkg])])
+    expect(items.map((i) => i.상품명)).toEqual(['R6', '┖[옵션] 촬영 패키지', '　┖[구성] 카메라 본체', '　┖[구성] 짐벌'])
+    expect(items.slice(1).map((i) => i.수량)).toEqual(['4', '4', '4'])
+    expect(items[1].금액).toBe('30,000원')
+    expect(items.slice(2).map((i) => [i.금액, i.상품코드, i.순번])).toEqual([['-', '', ''], ['-', '', '']])
+    expect(items[2].비고).toBe('배터리: 1')
+    expect(items[3].비고).toBe('-')
+  })
+
+  it('구성품은 자기 옵션 아래에만 붙고, 구성 없는 옵션은 한 줄 그대로다', () => {
+    const plain = { option_name: '삼각대', qty: 1, unit_price: 1000, product_code: null }
+    const items = buildLineItems([res('R6', 'A', {}, [{ ...pkg, qty: 1 }, plain])])
+    expect(items.map((i) => i.상품명)).toEqual(['R6', '┖[옵션] 촬영 패키지', '　┖[구성] 카메라 본체', '　┖[구성] 짐벌', '┖[옵션] 삼각대'])
+  })
+
+  it('같은 옵션이라도 구성이 다르면 한 묶음으로 합치지 않는다', () => {
+    const items = buildLineItems([res('R6', 'A', {}, [pkg]), res('R6', 'B', {}, [{ ...pkg, bundles: [comps[0]] }])])
+    expect(items.filter((i) => i.상품명 === 'R6').map((i) => i.수량)).toEqual(['1', '1'])
+  })
+})

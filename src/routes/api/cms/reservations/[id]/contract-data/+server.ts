@@ -2,7 +2,7 @@ import { requireMenuAccessApi } from '$lib/server/requireMenuAccess'
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
-import { json } from '@sveltejs/kit'
+import { error, json } from '@sveltejs/kit'
 import type { RequestHandler } from './$types'
 import type { ContractSubstitutionData } from '$lib/types/contract-module'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
@@ -184,7 +184,8 @@ export const GET: RequestHandler = async ({ params, locals }) => {
         .is('deleted_at', null)
         .order('display_order', { ascending: true })
       if (bundleErr) {
-        return byOwner
+        // 구성품 줄이 빠진 계약서가 발행되지 않도록 실패 처리한다(2026-12-02, 본상품 결합·패키지 옵션 공통)
+        error(500, '결합상품 구성을 불러오지 못해 계약 데이터를 만들 수 없습니다.')
       }
       for (const row of data ?? []) {
         const b = Array.isArray(row.bundle) ? row.bundle[0] : row.bundle
@@ -447,9 +448,11 @@ export const GET: RequestHandler = async ({ params, locals }) => {
         ),
       ]
 
-      const { data: optionProductRows } = optionProductIds.length > 0
+      const { data: optionProductRows, error: optionProductErr } = optionProductIds.length > 0
         ? await admin.from('products').select('id, product_code, components, parent_product_id').in('id', optionProductIds)
-        : { data: [] }
+        : { data: [], error: null }
+      // 옵션 상품을 못 읽으면 패키지 구성품 줄이 통째로 빠지므로 실패 처리
+      if (optionProductErr) error(500, '옵션상품 정보를 불러오지 못해 계약 데이터를 만들 수 없습니다.')
 
       const optionCodeMap: Record<string, string | null> = Object.fromEntries(
         (optionProductRows ?? []).map(p => [p.id as string, p.product_code as string | null])
@@ -483,6 +486,14 @@ export const GET: RequestHandler = async ({ params, locals }) => {
         (allOptions ?? []).map(o => o.id as number),
       )
 
+      // 패키지 옵션의 구성품 — 현재 등록된 구성 기준(옵션 상품 id → 구성 목록)
+      const optionBundlesMap = await resolveBundlesMap(
+        (optionProductRows ?? []).map(p => ({
+          id: p.id as string,
+          parent_product_id: p.parent_product_id as string | null,
+        })),
+      )
+
       // ReservationForLineItems 배열 구성
       lineItemReservations = (siblingRows ?? []).map(row => {
         const pid = row.product_id as string
@@ -503,6 +514,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
           components: o.option_product_id
             ? (optionComponentsMap[o.option_product_id as string] ?? null)
             : null,
+          bundles: o.option_product_id ? (optionBundlesMap[o.option_product_id as string] ?? []) : [],
         }))
         return { mainProduct: { ...prod, ...priceInfo }, options: opts, bundles: assignedBundlesByResId[row.id as number] ?? bundlesByProductId[pid] ?? [] }
       })
@@ -523,9 +535,10 @@ export const GET: RequestHandler = async ({ params, locals }) => {
       ),
     ]
 
-    const { data: soloOptProductRows } = soloOptProductIds.length > 0
+    const { data: soloOptProductRows, error: soloOptProductErr } = soloOptProductIds.length > 0
       ? await admin.from('products').select('id, product_code, components, parent_product_id').in('id', soloOptProductIds)
-      : { data: [] }
+      : { data: [], error: null }
+    if (soloOptProductErr) error(500, '옵션상품 정보를 불러오지 못해 계약 데이터를 만들 수 없습니다.')
 
     const soloCodeMap: Record<string, string | null> = Object.fromEntries(
       (soloOptProductRows ?? []).map(p => [p.id as string, p.product_code as string | null])
@@ -550,6 +563,13 @@ export const GET: RequestHandler = async ({ params, locals }) => {
           parent_product_id: (productRes.data?.parent_product_id as string | null) ?? null,
         }]))[soloPid] ?? []
       : [])
+
+    const soloOptionBundlesMap = await resolveBundlesMap(
+      (soloOptProductRows ?? []).map(p => ({
+        id: p.id as string,
+        parent_product_id: p.parent_product_id as string | null,
+      })),
+    )
 
     lineItemReservations = [
       {
@@ -583,6 +603,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
           components: o.option_product_id
             ? (soloComponentsMap[o.option_product_id as string] ?? null)
             : null,
+          bundles: o.option_product_id ? (soloOptionBundlesMap[o.option_product_id as string] ?? []) : [],
         })),
         bundles: soloBundleLinks,
       },

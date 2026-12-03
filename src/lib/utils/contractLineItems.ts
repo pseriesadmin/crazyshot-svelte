@@ -122,6 +122,11 @@ export interface ReservationOption {
   product_code: string | null
   /** 옵션상품의 products.components(구성품 JSONB, 2026-09-08 신설) */
   components?: unknown
+  /**
+   * 옵션이 패키지(결합상품 구성을 가진 상품)일 때의 구성품 목록 (2026-12-02).
+   * 있으면 옵션 행 바로 아래에 구성품마다 한 줄씩 나열한다. 수량은 옵션 qty × 묶인 건수.
+   */
+  bundles?: BundleLink[]
 }
 
 /**
@@ -187,7 +192,10 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
       return true
     })
     const priceLabel = formatUnitPriceLabel(r.mainProduct)
-    const optSig = r.options.map((o) => `${o.option_name}|${o.qty}|${o.unit_price}`).sort().join(';')
+    const optSig = r.options
+      .map((o) => `${o.option_name}|${o.qty}|${o.unit_price}|${(o.bundles ?? []).map((b) => b.bundle_product_id).sort().join(',')}`)
+      .sort()
+      .join(';')
     const bundleSig = bundles.map((b) => b.bundle_product_id).sort().join(';')
     const key = [r.mainProduct.name, priceLabel, optSig, bundleSig].join('\u0001')
 
@@ -266,6 +274,18 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
         비고: formatComponentsText(opt.components),
         순번: '',
       })
+      // 패키지 옵션의 구성품 — 패키지 1개 = 구성품 1개씩이라 수량은 옵션 수량과 같다.
+      // 앞의 전각 공백은 옵션 하위 줄임을 보이기 위한 들여쓰기(HTML에서 접히지 않는다)
+      for (const part of opt.bundles ?? []) {
+        items.push({
+          상품명: `\u3000┖[구성] ${part.bundle_name}`,
+          상품코드: '',
+          수량: String(opt.qty * group.count),
+          금액: '-',
+          비고: formatComponentsText(part.components),
+          순번: '',
+        })
+      }
     }
   }
 
