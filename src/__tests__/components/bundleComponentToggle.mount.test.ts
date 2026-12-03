@@ -10,7 +10,7 @@ const parts = [
 let host: HTMLElement | null = null
 let app: ReturnType<typeof mount> | null = null
 
-function render(props: { components: typeof parts; open?: boolean; ontoggle?: () => void; iconOnly?: boolean }) {
+function render(props: { components: typeof parts; open?: boolean; ontoggle?: () => void; iconOnly?: boolean; emptyNotice?: boolean }) {
 	host = document.createElement('div')
 	document.body.appendChild(host)
 	app = mount(BundleComponentToggle, { target: host, props })
@@ -29,6 +29,16 @@ describe('BundleComponentToggle', () => {
 	it('구성품이 없으면 아무것도 그리지 않는다', () => {
 		const el = render({ components: [] })
 		expect(el.querySelector('button')).toBeNull()
+	})
+
+	it('emptyNotice 면 구성이 0개여도 화살표를 두고, 펼치면 안내를 보여준다', () => {
+		const el = render({ components: [], iconOnly: true, emptyNotice: true })
+		const btn = el.querySelector('button') as HTMLButtonElement
+		expect(el.textContent).not.toContain('등록된 구성상품이 없습니다.')
+		btn.click()
+		flushSync()
+		expect(el.textContent).toContain('등록된 구성상품이 없습니다.')
+		expect(el.querySelector('ul')).toBeNull()
 	})
 
 	it('기본은 접힘이고 누르면 이름 목록이 순서대로 나온다', () => {

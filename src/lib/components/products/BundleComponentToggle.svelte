@@ -1,5 +1,5 @@
 <script lang="ts">
-	/** 결합상품 옵션 카드의 구성품 펼침 — '구성 N' + 화살표(iconOnly 면 화살표만·카드 우측), 기본 접힘. 구성이 없으면 아무것도 그리지 않는다. */
+	/** 결합상품 옵션 카드의 구성품 펼침 — '구성 N' + 화살표(iconOnly 면 화살표만·카드 우측), 기본 접힘. 구성이 없으면 아무것도 그리지 않는다(emptyNotice 면 펼쳤을 때 안내). */
 	import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
 	import type { BundleComponentView } from '$lib/types/bundleComponent'
 
@@ -10,8 +10,10 @@
 		ontoggle?: () => void
 		/** 글자 없이 화살표만, 카드 우측에 둔다(부모 카드가 position: relative 여야 한다). 기본 위치는 세로 가운데이고 --bct-icon-top/right/shift 로 바꾼다 */
 		iconOnly?: boolean
+		/** 결합상품인데 구성상품이 0개일 때(CMS 전용) — 화살표를 두고 펼치면 안내를 보여준다 */
+		emptyNotice?: boolean
 	}
-	let { components, open, ontoggle, iconOnly = false }: Props = $props()
+	let { components, open, ontoggle, iconOnly = false, emptyNotice = false }: Props = $props()
 
 	let localOpen = $state(false)
 	let isOpen = $derived(open ?? localOpen)
@@ -24,7 +26,7 @@
 	}
 </script>
 
-{#if components.length > 0}
+{#if components.length > 0 || emptyNotice}
 	<div class="bct" class:bct--icon={iconOnly}>
 		<button
 			type="button"
@@ -37,7 +39,9 @@
 			{#if !iconOnly}<span>구성 {components.length}</span>{/if}
 			<ChevronIcon direction={isOpen ? 'up' : 'down'} color="currentColor" />
 		</button>
-		{#if isOpen}
+		{#if isOpen && components.length === 0}
+			<p class="bct-empty">등록된 구성상품이 없습니다.</p>
+		{:else if isOpen}
 			<ul class="bct-list">
 				{#each components as part (part.bundle_product_id)}
 					<li class="bct-item">
@@ -129,6 +133,12 @@
 		margin: var(--bct-list-gap, 0) 0 0;
 		padding: 0;
 		list-style: none;
+	}
+	.bct-empty {
+		margin: var(--bct-list-gap, 0) 0 0;
+		font-family: var(--font-kr);
+		font-size: 12px;
+		color: var(--cs-text-mid);
 	}
 	.bct-item {
 		display: flex;

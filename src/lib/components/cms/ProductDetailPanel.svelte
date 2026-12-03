@@ -15,7 +15,7 @@
   import CmsSimilarNameInput from '$lib/components/cms/CmsSimilarNameInput.svelte'
   import CmsDragList from '$lib/components/cms/CmsDragList.svelte'
   import BundleComponentToggle from '$lib/components/products/BundleComponentToggle.svelte'
-  import { fetchBundleComponents } from '$lib/utils/bundleComponentsClient'
+  import { fetchBundleComponents, fetchEmptyBundleIds } from '$lib/utils/bundleComponentsClient'
   import type { BundleComponentView } from '$lib/types/bundleComponent'
   import MediaViewer from '$lib/components/common/MediaViewer.svelte'
   import { isLiveMobileSrc, isSoloMobileSrc, newSoloSrc, orderedMobileSrcs } from '$lib/utils/mobileImages'
@@ -1548,6 +1548,17 @@
   // 옵션으로 담은 결합상품의 구성품(표시 전용 — 저장 값·변경 감지에 넣지 않는다)
   let addedComponents = $state<Record<string, BundleComponentView[]>>({})
   let optionComponents = $derived({ ...(product.option_bundle_components ?? {}), ...addedComponents })
+  // 결합상품인데 구성상품이 0개인 옵션 — 펼침에 안내를 보여준다
+  let emptyBundleIds = $state<string[]>([])
+  let optionIdKey = $derived(localOptions.map((o) => o.option_product_id).join(','))
+  $effect(() => {
+    const ids = optionIdKey ? optionIdKey.split(',') : []
+    let stale = false
+    void fetchEmptyBundleIds(ids).then((found) => {
+      if (!stale) emptyBundleIds = found
+    })
+    return () => { stale = true }
+  })
 
   function addOptionProduct(item: OptionSearchResult) {
     if (item.id === product.id) {
@@ -2387,7 +2398,7 @@
           </div>
           <CmsDragList bind:items={localOptions} itemKey={(o) => o.option_product_id} class="selected-option-list">
             {#snippet renderItem(opt, _i)}
-              <div class="selected-option-card" class:selected-option-card--parts={(optionComponents[opt.option_product_id]?.length ?? 0) > 0}>
+              <div class="selected-option-card" class:selected-option-card--parts={(optionComponents[opt.option_product_id]?.length ?? 0) > 0 || emptyBundleIds.includes(opt.option_product_id)}>
                 {#if opt.image_url}
                   <img src={opt.image_url} alt={opt.name} class="selected-option-thumb" width="64" height="48" loading="lazy" />
                 {:else}
@@ -2407,7 +2418,7 @@
                     <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.qty_follows_main}
                       onclick={() => { opt.qty_follows_main = !opt.qty_follows_main }}>수량 본상품 연동</button>
                   </div>
-                  <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} />
+                  <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} emptyNotice={emptyBundleIds.includes(opt.option_product_id)} />
                 </div>
                 <button type="button" class="remove-btn" onclick={() => removeOption(opt.option_product_id)} aria-label="{opt.name} 옵션 제거">✕</button>
               </div>
