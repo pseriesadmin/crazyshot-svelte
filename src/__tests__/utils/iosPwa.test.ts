@@ -56,4 +56,14 @@ describe('iOS 홈 화면 추가 안내 노출 판정', () => {
 		expect((await load()).shouldShowIosAddToHomeScreenBanner()).toBe(false)
 		expect(fetchMock).toHaveBeenCalledTimes(1)
 	})
+
+	it('Mac 에서 안드로이드를 흉내 낸 브라우저(모의 화면)는 iOS 로 보지 않는다', async () => {
+		vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)', platform: 'MacIntel', maxTouchPoints: 5 })
+		expect((await load()).shouldShowIosAddToHomeScreenBanner()).toBe(false)
+	})
+
+	it('데스크탑으로 위장하는 iPadOS 는 계속 iOS 로 본다', async () => {
+		vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 5 })
+		expect((await load()).shouldShowIosAddToHomeScreenBanner()).toBe(true)
+	})
 })
