@@ -2673,7 +2673,7 @@
     min-height: var(--rc-min-h, 320px);
     padding: 16px 20px 40px;
     outline: none;
-    background: var(--cs-surface-gray);
+    background: var(--cs-white);
     font: var(--text-m-body-16L);
     line-height: 1.8;
     color: var(--cs-text-dark);
