@@ -5,6 +5,7 @@
   import type { PageData } from './$types';
   import SubGnb from '$lib/components/common/SubGnb.svelte';
   import CheckIcon from '$lib/components/common/CheckIcon.svelte';
+  import BundleComponentToggle from '$lib/components/products/BundleComponentToggle.svelte';
   import { cartDraftKey, isDraftEmpty, parseDraft, serializeDraft, type CartRentalDraftInput } from '$lib/utils/cartRentalDraft';
   import CalendarGrid from '$lib/components/common/CalendarGrid.svelte';
   import { firstCartSubmitBlocker, firstCartSubmitBlockerTarget, type CartBlockerTarget, type CartSubmitBlockerInput } from '$lib/utils/cartSubmitBlocker';
@@ -43,6 +44,9 @@
 
   interface Props { data: PageData }
   let { data }: Props = $props();
+
+  // 결합상품 옵션의 구성상품 펼침 상태 — 카드형·목록형이 함께 쓴다
+  let openBundleOptions = $state<Record<string, boolean>>({});
 
   // ── Types
   // 5탭 배송 방식 (PRD.1.2.2 Zone2 기준) — ShipmentMethodEnum 정합
@@ -4251,6 +4255,12 @@
                       <button class="opt-qty-arrow" onclick={() => updateOptionQty(item.id, line, opt.optionProductId, opt.qty + 1)} disabled={opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}` || opt.qty >= stockCapFor(opt.optionProductId)} aria-label="옵션 수량 증가">+</button>
                     </div>
                   </div>
+                  <BundleComponentToggle
+                    iconOnly
+                    components={data.optionBundleComponents?.[opt.optionProductId ?? ''] ?? []}
+                    open={openBundleOptions[`${item.id}:${opt.optionProductId}`] ?? false}
+                    ontoggle={() => { const k = `${item.id}:${opt.optionProductId}`; openBundleOptions[k] = !openBundleOptions[k]; }}
+                  />
                 </div>
               </div>
             {/each}
@@ -4386,6 +4396,12 @@
                     <button class="opt-qty-arrow" onclick={(e) => { e.stopPropagation(); updateOptionQty(item.id, line, opt.optionProductId, opt.qty + 1) }} disabled={opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}` || opt.qty >= stockCapFor(opt.optionProductId)} aria-label="옵션 수량 증가">+</button>
                   </div>
                 </div>
+                <BundleComponentToggle
+                  iconOnly
+                  components={data.optionBundleComponents?.[opt.optionProductId ?? ''] ?? []}
+                  open={openBundleOptions[`${item.id}:${opt.optionProductId}`] ?? false}
+                  ontoggle={() => { const k = `${item.id}:${opt.optionProductId}`; openBundleOptions[k] = !openBundleOptions[k]; }}
+                />
               </div>
             </div>
           {/each}
@@ -5539,22 +5555,29 @@
     width: 100%;
     margin-left: 40px;
     padding: 16px 20px;
-    background: var(--cs-lilac);
+    background: color-mix(in srgb, var(--cs-purple-pale) 25%, var(--cs-purple-op10));
     border-radius: 30px;
     box-sizing: border-box;
   }
   /* 옵션 삭제 X — 본상품 카드 X(.delete-btn)와 같은 모양, 카드 우상단에 한 단계 작게 */
   .opt-delete-btn {
     position: absolute;
-    top: 8px;
+    top: 12.6px;
     right: 12px;
     padding: 6px;
     line-height: 0;
     z-index: 1;
   }
   .opt-delete-btn:disabled { opacity: 0.4; cursor: default; }
-  .option-subcard--compact .opt-delete-btn { top: 4px; right: 8px; padding: 4px; }
+  .option-subcard--compact .opt-delete-btn { top: 7.8px; right: 8px; padding: 4px; }
   .option-subcard .option-label-row { padding-right: 22px; }
+  /* 구성상품 펼침 화살표 — 삭제 X 아래, 카드 우측. 누름 영역(위로 6.5px)이 삭제 X와 겹치지 않는 높이를 유지한다. 화살표가 있는 카드만 이름·가격·수량 영역 우측을 비운다 */
+  .option-subcard { --bct-icon-top: 44px; --bct-icon-right: 8px; --bct-icon-shift: 0; --bct-list-gap: 8px; }
+  .option-subcard--compact { --bct-icon-top: 34px; --bct-icon-right: 4px; }
+  .option-subcard:has(:global(.bct-btn--icon)) .option-subcard-info { padding-right: 28px; }
+  .option-subcard:has(:global(.bct-btn--icon)) .option-label-row { padding-right: 0; }
+  /* 카드 면이 옅은 퍼플이라 사진 없는 구성상품의 빈 칸이 묻히지 않게 흰 면 */
+  .option-subcard :global(.bct-thumb) { width: 46.8px; height: 46.8px; background: var(--cs-white); }
   .option-subcard-connector {
     position: absolute;
     left: -40px;

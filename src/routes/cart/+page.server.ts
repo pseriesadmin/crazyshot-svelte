@@ -17,6 +17,7 @@ import { loadPointUseRules } from '$lib/server/pointUseSettings'
 import type { PageServerLoad } from './$types'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { attachZipRanges } from '$lib/utils/deliveryArea'
+import { loadOptionBundleComponents } from '$lib/server/products/optionBundleComponents'
 import { parseEditParam, loadCartEditContext, excludeSubmittedReservations, editRedirectLocation, type CartEditContext } from '$lib/server/cartEditLoader'
 
 // database.ts에 rental_guide_settings 미등록 상태 — cms/set/rental/+page.server.ts와 동일 패턴
@@ -343,6 +344,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   let cartLineItems:  CartLineItem[] = []
   let cartLineGroups: ReturnType<typeof groupCartLineItems> = []
   const availableStock: Record<string, number> = {}
+  // 옵션으로 담긴 결합상품의 구성상품(펼침 표시 전용)
+  let optionBundleComponents: Awaited<ReturnType<typeof loadOptionBundleComponents>> = {}
   let productPriceRules: Record<string, { price12h: number | null; price24h: number | null; deposit: number | null }> = {}
   let calcTotal = 0, calcDiscount = 0, calcFinal = 0, depositTotal = 0
 
@@ -444,6 +447,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
     // 옵션상품 썸네일 — 카드 UI에서 본상품과 동일한 카드 형태로 노출하기 위해 이미지 추가 조회
     const optionProductIds = [...new Set(optionRows.map(r => r.option_product_id).filter((id): id is string => id != null))]
+    optionBundleComponents = await loadOptionBundleComponents(optionProductIds)
     const optionImageMap = new Map<string, string | null>()
     if (optionProductIds.length > 0) {
       const { data: optionProducts } = await supabase
@@ -729,6 +733,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     cartProducts,
     cartLineItems,
     cartLineGroups,
+    optionBundleComponents,
     availableStock,
     productPriceRules,
     depositTotal,
