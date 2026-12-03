@@ -313,3 +313,30 @@ describe('첫 장 <picture> CSS 고정 (소스)', () => {
     expect(SRC).toMatch(/\.hero-slide picture\s*\{[^}]*display:\s*contents/)
   })
 })
+
+describe('짝 없는 모바일 전용 이미지 — 모바일 슬라이드에만 추가', () => {
+  const EXTRA = 'https://img.example.com/solo.webp'
+  function renderExtra(first: boolean): void {
+    cmp = mount(ProductHero, { target: document.body, props: { imageUrls: URLS, mobileExtraUrls: [EXTRA], mobileExtraFirst: first, productName: '소니 FX3', category: 'camera', categoryLabel: '카메라', categories: [] } })
+    flushSync()
+  }
+  const slideImgs = (): string[] => Array.from(document.body.querySelectorAll('.hero-slide img')).map((i) => i.getAttribute('src') ?? '')
+
+  it('PC 이미지 뒤에 붙고 점이 하나 늘며, PC 썸네일 수는 그대로', () => {
+    renderExtra(false)
+    expect(slideImgs()).toHaveLength(4)
+    expect(slideImgs()[3]).toBe(EXTRA)
+    expect(dots()).toHaveLength(4)
+    expect(document.body.querySelectorAll('.thumbs-pc .thumb')).toHaveLength(3)
+  })
+  it('모바일 대표면 첫 장', () => {
+    renderExtra(true)
+    expect(document.body.querySelector('.hero-slide source')?.getAttribute('srcset')).toBe(EXTRA)
+  })
+  it('추가 이미지 점을 눌러도 PC 큰 이미지는 비지 않고 첫 장', () => {
+    renderExtra(false)
+    dots()[3].click()
+    flushSync()
+    expect(document.body.querySelector('.hero-bg')?.getAttribute('style')).toContain(URLS[0])
+  })
+})

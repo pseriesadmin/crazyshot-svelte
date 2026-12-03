@@ -2,7 +2,7 @@ import { getCategoryGroups } from '$lib/server/productCategorySettings'
 import { getWishedProductIds } from '$lib/server/getWishedProductIds'
 import { loadProductBadgeMap } from '$lib/server/productBadges'
 import { loadCardKeywordMap } from '$lib/server/productCardKeywords'
-import { loadMobileImageMap } from '$lib/server/productMobileImages'
+import { loadCardImageMaps } from '$lib/server/productMobileImages'
 import { attachCardPrices, fetchGridRowsWithFixed, GRID_SORT_FIXED, mapGridRows, pickFixedIdsForCategory, pickGridSortForCategory, resolveCategoryCase, resolveGridSort, type ProductCard } from '$lib/server/products/productGrid'
 import { orderByOnceSeed, type ProductListMode } from '$lib/utils/productListOrder'
 import { resolveOnceSeed } from '$lib/server/onceRandomSeed'
@@ -155,8 +155,9 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 
   const productBadges = await loadProductBadgeMap(locals.supabase, allIds)
   const productCardKeywords = await loadCardKeywordMap(locals.supabase, allIds)
-  // MD 추천 슬라이드 카드는 PC·모바일 모두 '모바일 전용 대표 이미지'를 쓴다(없으면 PC 이미지) — 가로로 긴 PC 이미지의 좌우 잘림 완화
-  const mdMobileImages = await loadMobileImageMap(locals.supabase, mdProducts.map((p) => p.id))
+  // MD 추천 슬라이드 카드는 PC·모바일 모두 모바일 비율 이미지를 쓴다(없으면 PC 이미지) — 가로로 긴 PC 이미지의 좌우 잘림 완화.
+  // 직접 지정한 모바일 대표는 모바일 폭에만 적용
+  const { pc: mdPcImages, mobile: mdMobileImages } = await loadCardImageMaps(locals.supabase, mdProducts.map((p) => p.id))
 
   const pricedAll = await attachCardPrices(locals.supabase, [...heroProducts, ...gridProducts, ...mdProducts])
   // 헤더 슬라이드 카드 바탕색(상품별, 없으면 기존 옅은 퍼플) — 설정값을 화이트리스트로 걸러 상품에 붙인다
@@ -172,6 +173,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
     productBadges,
     productCardKeywords,
     mdMobileImages,
+    mdPcImages,
     urlCategory,
     infiniteMode,
     infiniteLimit,

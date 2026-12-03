@@ -25,13 +25,17 @@
     mobileImageUrls?: (string | null)[];
     /** 모바일 헤더 슬라이드 순서(imageUrls 번호 배열) — 모바일 대표 이미지를 첫 장으로 */
     mobileOrder?: number[];
+    /** PC 이미지 없이 모바일에만 등록한 이미지 — 모바일 슬라이드에만 추가 */
+    mobileExtraUrls?: string[];
+    /** 추가 이미지의 첫 장이 모바일 대표면 맨 앞에 놓는다 */
+    mobileExtraFirst?: boolean;
     category?: string;
     categoryLabel?: string | null;
     productName?: string;
     categories?: DisplayCategory[];
   }
 
-  let { imageUrls = [], mobileImageUrls = [], mobileOrder = [], category = 'camera', categoryLabel = null, productName = '', categories = [] }: Props = $props();
+  let { imageUrls = [], mobileImageUrls = [], mobileOrder = [], mobileExtraUrls = [], mobileExtraFirst = false, category = 'camera', categoryLabel = null, productName = '', categories = [] }: Props = $props();
 
   // /products "카테고리 설정"과 동일 정본(icon_url 있는 항목만 아이콘 행에 노출 — 아이콘 없는
   // 카테고리는 /products에서도 텍스트 라벨만 보이지만, 이 컴포넌트는 아이콘 전용 레이아웃이라
@@ -52,7 +56,7 @@
 
   function onTrackScroll() {
     if (!track) return;
-    const idx = slideIndexFromScroll(track.scrollLeft, track.clientWidth, imageUrls.length);
+    const idx = slideIndexFromScroll(track.scrollLeft, track.clientWidth, slides.length);
     if (programmaticTarget !== null) {
       if (idx === programmaticTarget) programmaticTarget = null;
       return;
@@ -73,7 +77,7 @@
   $effect(() => {
     const target = activeThumb;
     if (!track || !track.clientWidth) return;
-    if (slideIndexFromScroll(track.scrollLeft, track.clientWidth, imageUrls.length) === target) return;
+    if (slideIndexFromScroll(track.scrollLeft, track.clientWidth, slides.length) === target) return;
     programmaticTarget = target;
     track.scrollTo({ left: target * track.clientWidth, behavior: 'smooth' });
   });
@@ -97,6 +101,15 @@
     return m ? m : getBgImage(idx);
   }
 
+  // 모바일 슬라이드 = PC 이미지 순서(짝 모바일 이미지 우선) + 모바일에만 등록한 이미지(대표면 첫 장은 맨 앞)
+  const slides = $derived.by((): { key: string; url: string }[] => {
+    const paired = mobileSlides.map((k) => ({ key: `p${k}`, url: getMobileImage(k) }));
+    const extra = mobileExtraUrls.map((url, k) => ({ key: `x${k}`, url }));
+    return mobileExtraFirst && extra.length > 0 ? [extra[0], ...paired, ...extra.slice(1)] : [...paired, ...extra];
+  });
+  // PC 화면은 PC 이미지만 — 모바일에서 추가 이미지를 보던 번호가 넘어오면 첫 장
+  const pcIndex = $derived(activeThumb < imageUrls.length ? activeThumb : 0);
+
   function isLocalPath(url: string): boolean {
     return url.startsWith('/') || url.startsWith('blob:');
   }
@@ -116,10 +129,10 @@
 
 <div class="hero-wrap">
   <!-- Background image -->
-  <div class="hero-bg" style={(!imageUrls[activeThumb] || !isLocalPath(imageUrls[activeThumb])) ? (imageUrls[activeThumb] ? `background-image: url('${getBgImage(activeThumb)}')` : '') : ''}>
-    {#if imageUrls[activeThumb] && isLocalPath(imageUrls[activeThumb])}
+  <div class="hero-bg" style={(!imageUrls[pcIndex] || !isLocalPath(imageUrls[pcIndex])) ? (imageUrls[pcIndex] ? `background-image: url('${getBgImage(pcIndex)}')` : '') : ''}>
+    {#if imageUrls[pcIndex] && isLocalPath(imageUrls[pcIndex])}
       <img
-        src={imageUrls[activeThumb]}
+        src={imageUrls[pcIndex]}
         alt=""
         class="hero-bg-img"
       />
@@ -128,16 +141,16 @@
 
   <!-- 모바일(≤640px) 좌우 스와이프 트랙 — PC는 위 hero-bg + 썸네일 -->
   <div class="hero-track" class:fit-all={fitAll} bind:this={track} onscroll={onTrackScroll}>
-    {#each mobileSlides as srcIdx, i (srcIdx)}
+    {#each slides as slide, i (slide.key)}
       <div class="hero-slide">
         {#if i === 0}
           <!-- 첫 장은 즉시 로딩이 필요한 모바일에서만 요청 — PC는 숨겨진 트랙이 hero-bg와 같은 이미지를 한 번 더 받지 않도록 조건부 소스 + 투명 대체 이미지 -->
           <picture>
-            <source media="(max-width: 640px)" srcset={getMobileImage(srcIdx)} />
+            <source media="(max-width: 640px)" srcset={slide.url} />
             <img src={TRANSPARENT_PIXEL} alt="{productName} 이미지 {i + 1}" draggable="false" />
           </picture>
         {:else}
-          <img src={getMobileImage(srcIdx)} alt="{productName} 이미지 {i + 1}" loading="lazy" draggable="false" />
+          <img src={slide.url} alt="{productName} 이미지 {i + 1}" loading="lazy" draggable="false" />
         {/if}
       </div>
     {/each}
@@ -183,7 +196,7 @@
   <!-- Bottom: Mobile dots / PC thumbnails -->
   <div class="hero-bottom">
     <!-- 모바일 이미지 전체 보기 전환 — 아이콘은 이미지 뷰어(MediaViewer) '크기 맞춤' 버튼과 동일 -->
-    {#if imageUrls.length > 0}
+    {#if slides.length > 0}
       <button
         type="button"
         class="fit-toggle"
@@ -205,9 +218,9 @@
     {/if}
 
     <!-- Mobile dot indicator -->
-    {#if imageUrls.length > 0}
+    {#if slides.length > 0}
       <div class="dots-mobile">
-        {#each imageUrls as _, i}
+        {#each slides as _, i}
           <button
             class="dot"
             class:dot-active={i === activeThumb}
@@ -224,7 +237,7 @@
         {#each imageUrls as url, i}
           <button
             class="thumb"
-            class:thumb-active={i === activeThumb}
+            class:thumb-active={i === pcIndex}
             onclick={() => activeThumb = i}
             aria-label="{i+1}번째 이미지"
           >

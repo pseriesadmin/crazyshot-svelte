@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
   import { enhance, applyAction, deserialize } from '$app/forms'
   import { invalidateAll } from '$app/navigation'
   import type { ActionResult } from '@sveltejs/kit'
@@ -18,6 +18,7 @@
   import { fetchBundleComponents } from '$lib/utils/bundleComponentsClient'
   import type { BundleComponentView } from '$lib/types/bundleComponent'
   import MediaViewer from '$lib/components/common/MediaViewer.svelte'
+  import { isLiveMobileSrc, isSoloMobileSrc, newSoloSrc, orderedMobileSrcs } from '$lib/utils/mobileImages'
   import ProductManualsEditor from '$lib/components/cms/ProductManualsEditor.svelte'
   import { normalizeManualFiles, type ProductManualFile } from '$lib/utils/productManuals'
   import { productSearchOrFilter } from '$lib/utils/similarNameSuggest'
@@ -380,6 +381,20 @@
   )
 
   // ── 이미지 탭 전용 상태 ─────────────────────────────────────
+  // 이 패널은 호출부가 상품 id 로 {#key} 하므로 인스턴스 하나는 상품 하나다. 업로드·저장 중에 다른 상품을 열면 패널은
+  // 파괴돼도 진행 중인 작업은 계속 돌고, 그때 product.id 를 다시 읽으면 새 상품이 나온다 — 대상은 처음 값으로 고정한다.
+  const panelProductId = untrack(() => product.id)
+  const panelFolderId = untrack(() => product.parent_product_id ?? product.id)
+  let panelAlive = true
+  onDestroy(() => { panelAlive = false })
+
+  // 저장 뒤 목록 새로고침 + 선택 유지. 시작 시점에 이미 다른 상품으로 옮겨간 패널은 선택을 되돌리지 않는다.
+  async function refreshAfterImageSave(): Promise<void> {
+    const stillHere = panelAlive
+    await invalidateAll()
+    if (stillHere) onsectionsaved?.(panelProductId)
+  }
+
   let localImages = $state<string[]>([...product.image_urls])
   let localMobile = $state<MobileImage[]>([...(product.mobile_images ?? [])])
   let isDragging = $state(false)
@@ -390,6 +405,8 @@
   let showUrlInput = $state(false)
   let urlInputVal = $state('')
   let fileInputEl = $state<HTMLInputElement | null>(null)
+  // 드래그·파일 선택으로 받은 파일 — 공통/모바일 중 어디에 등록할지 고를 때까지 대기
+  let pendingFiles = $state<File[]>([])
   let viewerOpen = $state(false)
   let viewerIndex = $state(0)
   let holdTimer = $state<ReturnType<typeof setTimeout> | null>(null)
@@ -585,23 +602,23 @@
 
   async function autoSave() {
     if (isAnySaving) return
-    // PRODUCT-NULL-RACE-1: product.id를 시작 시점에 스냅샷(위 handleSectionSave 주석 참고)
-    const savedProductId = product.id
     isAutoSaving = true
     uploadError = null
     try {
       const fd = new FormData()
-      fd.append('product_id', savedProductId)
+      fd.append('product_id', panelProductId)
       fd.append('section_type', 'images')
       fd.append('image_urls', JSON.stringify(localImages.filter(Boolean)))
-      await fetch('?/updateSection', { method: 'POST', body: fd })
-      await invalidateAll()
-      onsectionsaved?.(savedProductId)
-    } catch {
-      uploadError = '저장 실패. 다시 시도해주세요.'
+      const res = await fetch('?/updateSection', { method: 'POST', body: fd })
+      // action의 fail()은 HTTP 200 + type:'failure'로 오므로 응답 내용으로 판정한다(saveMobileImages와 동일 패턴).
+      // 결과를 읽지 않으면 서버가 거절해도(로그인 만료·권한 없음 등) 안내 없이 화면만 되돌아갔다.
+      const result = deserialize(await res.text()) as { type: string; data?: { error?: string } }
+      if (result.type !== 'success') throw new Error(result.data?.error ?? '')
+      await refreshAfterImageSave()
+    } catch (e) {
+      uploadError = (e instanceof Error && e.message) || '저장 실패. 다시 시도해주세요.'
       // 화면에서만 재정렬된 상태로 서버와 어긋나지 않도록 서버 값으로 복구
-      await invalidateAll()
-      onsectionsaved?.(savedProductId)
+      await refreshAfterImageSave()
     } finally {
       isAutoSaving = false
     }
@@ -616,7 +633,7 @@
 
       // 2. 서버 업로드 (Supabase Storage)
       const fd = new FormData()
-      fd.append('product_id', product.id)
+      fd.append('product_id', panelProductId)
       fd.append('thumb', new File([thumb], 'thumb.webp', { type: 'image/webp' }))
       fd.append('large', new File([large], 'large.webp', { type: 'image/webp' }))
 
@@ -677,7 +694,47 @@
     dragCounter = 0
     isDragging = false
     const files = e.dataTransfer?.files
-    if (files?.length) handleFilesUpload(files)
+    if (files?.length) askUploadTarget(files)
+  }
+
+  // FileList 는 입력창을 초기화하면 비워지므로 받는 즉시 배열로 복사한다
+  function askUploadTarget(files: FileList): void {
+    if (isChildProduct) { csToast.warning('대표 상품에서 수정하세요.'); return }
+    pendingFiles = Array.from(files)
+  }
+
+  async function applyUploadTarget(target: 'common' | 'mobile'): Promise<void> {
+    if (isAnySaving || isUploading) { csToast.warning('저장 중입니다. 잠시 후 다시 시도하세요.'); return }
+    const files = pendingFiles
+    pendingFiles = []
+    if (target === 'common') await handleFilesUpload(files)
+    else await handleMobileFilesUpload(files)
+  }
+
+  // 모바일 전용 등록 — PC 이미지(image_urls)에는 넣지 않고 모바일 칸에만 저장한다
+  async function handleMobileFilesUpload(files: File[]): Promise<void> {
+    const room = 8 - localMobile.length
+    if (room <= 0) { csToast.warning('모바일 이미지는 최대 8장까지 등록할 수 있습니다.'); return }
+    if (files.length > room) csToast.warning(`모바일 이미지는 최대 8장이라 ${room}장만 등록합니다.`)
+    const added: MobileImage[] = []
+    isUploading = true
+    uploadError = null
+    try {
+      for (const file of files.slice(0, room)) {
+        // 세로로 긴 모바일 이미지가 기본 상한(높이 900)에 줄지 않도록 상한을 넓힌다
+        const url = await uploadMobileFiles(await resizeProductImage(file, { largeMax: { w: 4000, h: 4000 } }))
+        if (url) added.push({ src: newSoloSrc(), url, enabled: true, primary: false })
+        else csToast.error('모바일 이미지 업로드에 실패했습니다.')
+      }
+    } catch (e) {
+      csToast.error(e instanceof Error ? e.message : '모바일 이미지 업로드에 실패했습니다.')
+    } finally {
+      isUploading = false
+    }
+    if (added.length === 0) return
+    if (!(await saveMobileList([...localMobile, ...added]))) {
+      for (const m of added) fetch('/api/cms/upload', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ largeUrl: m.url }) }).catch(() => {})
+    }
   }
 
   function triggerFileInput(e: MouseEvent) {
@@ -688,7 +745,7 @@
 
   function handleFileSelect(e: Event) {
     const files = (e.target as HTMLInputElement).files
-    if (files?.length) handleFilesUpload(files)
+    if (files?.length) askUploadTarget(files)
     // input 초기화 (같은 파일 재선택 허용)
     ;(e.target as HTMLInputElement).value = ''
   }
@@ -749,25 +806,22 @@
   }
 
   async function saveMobileList(next: MobileImage[]): Promise<boolean> {
-    const savedProductId = product.id
     isAutoSaving = true
     uploadError = null
     try {
       const fd = new FormData()
-      fd.append('product_id', savedProductId)
+      fd.append('product_id', panelProductId)
       fd.append('section_type', 'mobile_images')
       fd.append('mobile_images', JSON.stringify(next))
       const res = await fetch('?/updateSection', { method: 'POST', body: fd })
       const result = deserialize(await res.text())
       if (result.type !== 'success') throw new Error('save')
       localMobile = next
-      await invalidateAll()
-      onsectionsaved?.(savedProductId)
+      await refreshAfterImageSave()
       return true
     } catch {
       uploadError = '모바일 이미지 저장 실패. 다시 시도해주세요.'
-      await invalidateAll()
-      onsectionsaved?.(savedProductId)
+      await refreshAfterImageSave()
       return false
     } finally {
       isAutoSaving = false
@@ -777,7 +831,7 @@
   // 모바일 이미지 파일 업로드 — 상품 폴더의 mobile/ 하위에 저장(상품 이미지 목록에 자동으로 붙지 않는 경로, 서버가 부모 id 폴더로 받는다)
   async function uploadMobileFiles(files: { large: Blob; thumb: Blob }): Promise<string | null> {
     const fd = new FormData()
-    fd.append('product_id', `${product.parent_product_id ?? product.id}/mobile`)
+    fd.append('product_id', `${panelFolderId}/mobile`)
     fd.append('thumb', new File([files.thumb], 'thumb.webp', { type: 'image/webp' }))
     fd.append('large', new File([files.large], 'large.webp', { type: 'image/webp' }))
     const res = await fetch('/api/cms/upload', { method: 'POST', body: fd })
@@ -791,6 +845,7 @@
     if (isAnySaving || isUploading) { csToast.warning('저장 중입니다. 잠시 후 다시 시도하세요.'); return false }
     const src = localImages.filter(Boolean)[i]
     if (!src) return false
+    if (!mobileOf(src) && localMobile.length >= 8) { csToast.warning('모바일 이미지는 최대 8장까지 등록할 수 있습니다.'); return false }
     isUploading = true
     let newUrl: string | null
     try { newUrl = await uploadMobileFiles(files) } catch { newUrl = null } finally { isUploading = false }
@@ -806,26 +861,39 @@
     // 같은 이미지로 만들어 둔 이전 모바일 이미지는 새 것으로 교체됐으니 파일 정리
     if (old) fetch('/api/cms/upload', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ largeUrl: old.url }) }).catch(() => {})
     // 저장 직후 PC 이미지 뷰어를 닫고, 방금 만든 모바일 이미지를 모바일 뷰어로 바로 보여준다
-    const mobIdx = localImages.filter(Boolean).filter((u) => !!mobileOf(u)).indexOf(src)
+    const mobIdx = orderedMobileSrcs(localImages, localMobile).indexOf(src)
     viewerOpen = false
     mobViewerIndex = mobIdx >= 0 ? mobIdx : 0
     mobViewerOpen = true
     return true
   }
 
-  // 모바일 대표(모바일 상품상세 헤더 첫 장) — PC 대표와 같은 방식(2초 누르기), 한 장만 지정
-  let mobHoldTimer = $state<ReturnType<typeof setTimeout> | null>(null)
+  // 모바일 대표(모바일 화면에서만 쓰는 대표) — PC 대표와 같은 방식(2초 누르기), 한 장만 지정.
+  // 지정한 칸을 다시 2초 누르면 해제되어 PC 대표를 따른다.
+  let mobHoldTimer: ReturnType<typeof setTimeout> | null = null
+  let mobHoldFired = false // 길게 누른 뒤 손을 뗄 때의 클릭으로 뷰어가 열리지 않게 한다
   function startMobHold(src: string): void {
     if (isChildProduct) return
+    cancelMobHold()
+    mobHoldFired = false
     mobHoldTimer = setTimeout(async () => {
       mobHoldTimer = null
+      mobHoldFired = true
       if (isAnySaving || isUploading) return
-      if (mobileOf(src)?.primary) return
-      await saveMobileList(localMobile.map((m) => ({ ...m, primary: m.src === src })))
+      const unset = mobileOf(src)?.primary === true
+      await saveMobileList(localMobile.map((m) => ({ ...m, primary: !unset && m.src === src })))
     }, 2000)
   }
   function cancelMobHold(): void {
     if (mobHoldTimer) { clearTimeout(mobHoldTimer); mobHoldTimer = null }
+  }
+  function leaveMobSlot(): void {
+    cancelMobHold()
+    mobHoldFired = false
+  }
+  function clickMobSlot(src: string): void {
+    if (mobHoldFired) { mobHoldFired = false; return }
+    openMobViewer(src)
   }
 
   async function removeMobileImage(src: string): Promise<void> {
@@ -841,7 +909,7 @@
   async function saveEditedMobileImage(i: number, blob: Blob): Promise<boolean> {
     if (isChildProduct) { csToast.warning('대표 상품에서 수정하세요.'); return false }
     if (isAnySaving || isUploading) { csToast.warning('저장 중입니다. 잠시 후 다시 시도하세요.'); return false }
-    const src = localImages.filter(Boolean).filter((u) => !!mobileOf(u))[i]
+    const src = orderedMobileSrcs(localImages, localMobile)[i]
     const old = src ? mobileOf(src) : undefined
     if (!src || !old) return false
     isUploading = true
@@ -864,13 +932,19 @@
   // 모바일 이미지 미리보기 뷰어(읽기 전용) — PC 이미지 순서대로
   let mobViewerOpen = $state(false)
   let mobViewerIndex = $state(0)
+  const soloMobiles = $derived(localMobile.filter((m) => isSoloMobileSrc(m.src)))
+  // 모바일에서 대표로 보이는 칸 — 직접 지정한 모바일 대표, 없으면 PC 대표(첫 이미지), PC 이미지가 없으면 첫 모바일 이미지
+  const mobileRepSrc = $derived(
+    localMobile.find((m) => m.primary && isLiveMobileSrc(m.src, localImages))?.src ?? localImages.find(Boolean) ?? soloMobiles[0]?.src ?? null
+  )
   const mobViewerItems = $derived(
-    localImages.filter(Boolean).map((u, i) => ({ src: u, i, m: localMobile.find((x) => x.src === u) }))
-      .filter((x) => !!x.m)
-      .map((x) => ({ url: x.m?.url ?? '', thumbUrl: thumbUrl(x.m?.url ?? ''), name: `${localBasic.name || product.name} 모바일 이미지 ${x.i + 1}` }))
+    orderedMobileSrcs(localImages, localMobile).map((src, n) => {
+      const url = localMobile.find((x) => x.src === src)?.url ?? ''
+      return { url, thumbUrl: thumbUrl(url), name: `${localBasic.name || product.name} 모바일 이미지 ${n + 1}` }
+    })
   )
   function openMobViewer(src: string): void {
-    const idx = localImages.filter(Boolean).filter((u) => !!mobileOf(u)).indexOf(src)
+    const idx = orderedMobileSrcs(localImages, localMobile).indexOf(src)
     mobViewerIndex = idx >= 0 ? idx : 0
     mobViewerOpen = true
   }
@@ -2813,13 +2887,29 @@
             style="display:none"
             onchange={handleFileSelect}
           />
-          <p class="dz-text">이미지를 드래그하거나 클릭하여 업로드</p>
+          <p class="dz-text" class:dz-covered={pendingFiles.length > 0}>이미지를 드래그하거나 클릭하여 업로드</p>
           <button
             type="button"
             class="dz-url-btn"
+            class:dz-covered={pendingFiles.length > 0}
             onclick={toggleUrlInput}
             aria-label="URL로 이미지 추가"
           >+URL</button>
+          <!-- 드래그·파일 선택 뒤 등록 대상 선택 — 안내 문구를 덮고, 안에서 누른 것은 파일 선택 창으로 번지지 않는다 -->
+          {#if pendingFiles.length > 0}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <div
+              class="upload-target-row"
+              role="group"
+              aria-label="이미지 등록 대상 선택"
+              onclick={(e) => e.stopPropagation()}
+              onkeydown={(e) => e.stopPropagation()}
+            >
+              <button type="button" class="upload-target-chip" disabled={isAnySaving || isUploading} onclick={() => applyUploadTarget('common')}>공통 이미지</button>
+              <button type="button" class="upload-target-chip" disabled={isAnySaving || isUploading} onclick={() => applyUploadTarget('mobile')}>모바일 이미지</button>
+              <button type="button" class="btn-icon-close" onclick={() => (pendingFiles = [])} aria-label="이미지 등록 취소">✕</button>
+            </div>
+          {/if}
         </div>
 
         <!-- URL 입력 (접이식) -->
@@ -2839,7 +2929,35 @@
         {/if}
 
         <!-- 이미지 카드 그리드 -->
-        {#if localImages.filter(Boolean).length > 0}
+        {#snippet mobSlot(src: string, label: string)}
+          {@const mob = mobileOf(src)}
+          <div class="img-mob-slot" class:primary={mobileRepSrc === src}>
+            <button
+              type="button"
+              class="img-mob-view"
+              onclick={() => clickMobSlot(src)}
+              onmousedown={(e) => { if (e.button === 0) startMobHold(src) }}
+              onmouseup={cancelMobHold}
+              ondragstart={(e) => { e.preventDefault(); leaveMobSlot() }}
+              onmouseleave={leaveMobSlot}
+              aria-label={`${label} 모바일 전용 이미지 보기${mobileRepSrc === src ? ' (모바일 대표)' : ''}`}
+              title={mob?.primary ? '클릭: 크게 보기 · 2초간 누르기: 모바일 대표 해제(PC 대표를 따름)' : '클릭: 크게 보기 · 2초간 누르기: 모바일 대표 이미지로 설정'}
+            >
+              <img src={thumbUrl(mob?.url ?? '')} alt={`${label} 모바일 전용`} loading="lazy" />
+            </button>
+            {#if mobileRepSrc === src}<span class="img-rep-badge">대표</span>{/if}
+            <button
+              type="button"
+              class="img-mob-remove"
+              disabled={isAnySaving || isUploading || isChildProduct}
+              onclick={() => removeMobileImage(src)}
+              aria-label={`${label} 모바일 전용 이미지 제거`}
+              title="모바일 이미지 제거"
+            >✕</button>
+          </div>
+        {/snippet}
+
+        {#if localImages.filter(Boolean).length > 0 || soloMobiles.length > 0}
           <div class="img-card-grid">
             {#each localImages.filter(Boolean) as url, i}
               <div class="img-cell">
@@ -2877,6 +2995,7 @@
                   />
                   <span class="img-card-overlay">🔍 확대</span>
                 </button>
+                {#if i === 0}<span class="img-rep-badge">대표</span>{/if}
                 <button
                   type="button"
                   class="img-card-remove"
@@ -2888,32 +3007,17 @@
               </div>
               <!-- 모바일 전용 이미지 칸 — PC 이미지 아래, 있으면 썸네일(2초 누르기 = 모바일 대표) / 없으면 빈 칸 -->
               {#if mobileOf(url)}
-                {@const mob = mobileOf(url)}
-                <div class="img-mob-slot" class:primary={mob?.primary}>
-                  <button
-                    type="button"
-                    class="img-mob-view"
-                    onclick={() => openMobViewer(url)}
-                    onmousedown={() => startMobHold(url)}
-                    onmouseup={cancelMobHold}
-                    onmouseleave={cancelMobHold}
-                    aria-label={`이미지 ${i + 1} 모바일 전용 이미지 보기`}
-                    title="클릭: 크게 보기 · 2초간 누르기: 모바일 대표 이미지로 설정"
-                  >
-                    <img src={thumbUrl(mob?.url ?? '')} alt={`이미지 ${i + 1} 모바일 전용`} loading="lazy" />
-                  </button>
-                  <button
-                    type="button"
-                    class="img-mob-remove"
-                    disabled={isAnySaving || isUploading || isChildProduct}
-                    onclick={() => removeMobileImage(url)}
-                    aria-label={`이미지 ${i + 1} 모바일 전용 이미지 제거`}
-                    title="모바일 이미지 제거"
-                  >✕</button>
-                </div>
+                {@render mobSlot(url, `이미지 ${i + 1}`)}
               {:else}
-                <div class="img-mob-slot img-mob-slot--empty"><span class="img-mob-label">모바일 이미지 없음</span></div>
+                <div class="img-mob-slot img-mob-slot--empty" class:primary={mobileRepSrc === url}>{#if mobileRepSrc === url}<span class="img-rep-badge">대표</span>{/if}<span class="img-mob-label">모바일 이미지 없음</span></div>
               {/if}
+              </div>
+            {/each}
+            <!-- 짝 없는 모바일 전용 이미지 — 위(PC) 자리는 비우고 모바일 칸만 -->
+            {#each soloMobiles as solo, n (solo.src)}
+              <div class="img-cell">
+                {#if localImages.filter(Boolean).length > 0}<div class="img-card-gap" aria-hidden="true"></div>{/if}
+                {@render mobSlot(solo.src, `모바일 이미지 ${n + 1}`)}
               </div>
             {/each}
           </div>
@@ -4150,6 +4254,7 @@
 
   /* 드롭존 */
   .drop-zone {
+    position: relative;
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -4222,7 +4327,26 @@
   }
   .btn-icon-close:hover { background: rgba(255,53,53,0.08); color: var(--cs-red-badge); }
 
+  /* 업로드 대상 선택 — CMS 콤보버튼(옵션 선택) 표준 mk-chip */
+  .dz-covered { visibility: hidden; }
+  .upload-target-row { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: default; }
+  .upload-target-chip {
+    height: 32px;
+    padding: 0 14px;
+    border: 1.5px solid var(--cs-lilac);
+    border-radius: var(--cms-radius-xl, 30px);
+    background: var(--cs-white);
+    color: var(--cs-text-mid);
+    font: var(--text-pc-script-12);
+    font-weight: 600;
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .upload-target-chip:hover:not(:disabled) { border-color: var(--cs-purple); color: var(--cs-purple); }
+  .upload-target-chip:disabled { cursor: not-allowed; opacity: 0.38; }
+
   /* 이미지 카드 그리드 */
+  .img-card-gap { aspect-ratio: 1; }
   .img-card-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
@@ -4327,6 +4451,13 @@
   .img-mob-slot:hover .img-mob-remove { opacity: 1; }
   .img-mob-remove:hover:not(:disabled) { background: var(--cs-red-badge); }
   .img-mob-remove:disabled { cursor: not-allowed; }
+
+  /* 대표 배지 — 구독 상품 이미지(SubscriptionDetailPanel)와 같은 모양. 아래 칸의 누르기·클릭을 가리지 않는다 */
+  .img-rep-badge {
+    position: absolute; top: 4px; left: 4px; padding: 2px 6px; border-radius: var(--radius-sm);
+    background: var(--cs-purple); color: var(--cs-white); font: var(--text-pc-descript-10); font-weight: 700;
+    pointer-events: none; z-index: 1;
+  }
 
   /* 대표이미지 아웃라인 */
   .img-card.primary { outline: 3px solid var(--cs-purple); outline-offset: -1px; }
