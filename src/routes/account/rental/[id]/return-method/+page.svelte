@@ -7,6 +7,7 @@
    * Svelte 5 Runes 전용 — Svelte 4 문법 금지
    */
   import type { PageData } from './$types'
+  import { returnDeliveryNotice } from '$lib/utils/returnDeliveryNotice'
 
   interface Props { data: PageData }
   let { data }: Props = $props()
@@ -31,6 +32,14 @@
   })
 
   let reservationId = $derived(data.rental.id)
+
+  let deliveryNotice = $derived(returnDeliveryNotice({
+    status: data.rental.status,
+    pickupMethod: data.rental.pickup_method,
+    currentReturnMethod: data.rental.return_method,
+    selectedMethod,
+    deliveryMethods: data.deliveryMethods,
+  }))
 
   // ── 유틸 ────────────────────────────────────────────────────
   function formatDate(dt: string | null): string {
@@ -149,6 +158,10 @@
           {/each}
         </div>
       </div>
+
+      {#if deliveryNotice && !saveSuccess}
+        <p class="delivery-notice" role="status">{deliveryNotice}</p>
+      {/if}
 
       {#if saveError}
         <p class="save-error" role="alert">{saveError}</p>
@@ -370,6 +383,14 @@
 
   .combo-btn.selected .combo-sub {
     color: rgba(255, 255, 255, 0.8);
+  }
+
+  /* ── 저장 전 배송비 안내 ─────────────────────────────────── */
+  .delivery-notice {
+    font: 700 13px/1.5 'Noto Sans KR', sans-serif;
+    color: var(--cs-text, #100B32);
+    margin: 0;
+    padding: 0 4px;
   }
 
   /* ── 에러 / 성공 ─────────────────────────────────────────── */

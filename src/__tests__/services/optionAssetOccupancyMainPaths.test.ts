@@ -10,6 +10,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
 import { approveTestCustomer } from '../helpers/approveTestCustomer'
+import { linkOptionsToReservation } from '../helpers/linkOptionsToReservation'
 
 const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
@@ -96,6 +97,7 @@ async function reservationWithOption(optParentId: string, range: { start: string
   const main = await createProduct('메인A', 1)
   const h = await hold(s.client, main.parentId, range.start, range.end)
   expect(h.success).toBe(true)
+  await linkOptionsToReservation(admin, h.reservation_id, [optParentId])
   const { error } = await s.client.rpc('set_reservation_options', {
     p_reservation_id: h.reservation_id,
     p_options: [{ option_product_id: optParentId, option_name: '옵션P', qty, unit_price: 0 }],

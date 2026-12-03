@@ -228,10 +228,12 @@ describe('ensureDirectPayDeadline — 처음 한 번만 설정', () => {
 describe('buildPaidSuccessQuery — 기존 완료 화면(/payment/success/dev)용 쿼리', () => {
   it('Q1 서버 저장값으로 항목·금액을 조립하고 paid=1을 붙인다', async () => {
     const { orderId, resId } = await saleOrder()
-    await admin.from('orders').update({ total_amount: 10000, discount_amount: 0, coupon_discount_amount: 500, delivery_fee: 3500, selected_points: 700, final_amount: 12300 }).eq('id', orderId)
+    await admin.from('orders').update({ total_amount: 10000, discount_amount: 0, coupon_discount_amount: 500, selected_points: 700, final_amount: 12300 }).eq('id', orderId)
     const loaded = await loadDirectPayOrder(admin, orderId, userId)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) return
+    // 배송비는 불러온 뒤에 넣는다 — loadDirectPayOrder 는 저장 배송비가 서버 계산과 다르면 FEE_CHANGED 로 막는다
+    await admin.from('orders').update({ delivery_fee: 3500 }).eq('id', orderId)
     const q = new URLSearchParams(await buildPaidSuccessQuery(admin, loaded.order, '카드'))
     expect(q.get('paid')).toBe('1')
     expect(q.get('amount')).toBe('12300')

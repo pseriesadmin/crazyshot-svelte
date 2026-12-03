@@ -17,6 +17,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
 import { approveTestCustomer } from '../helpers/approveTestCustomer'
+import { linkOptionsToReservation } from '../helpers/linkOptionsToReservation'
 
 const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
@@ -109,6 +110,26 @@ async function findGroup(
   return (data as GroupRow[] | null)?.[0] ?? null
 }
 
+/** 24시간 요금과 활성 재고를 가진 격리 옵션상품 (상품을 지우면 요금·연결도 함께 정리) */
+async function createPricedOption(price: number, stock: number): Promise<string> {
+  const { data, error } = await admin.from('products')
+    .insert({ name: `[TDD] 그룹옵션 ${Date.now()}`, category: 'other', is_active: true })
+    .select('id').single()
+  if (error || !data) throw new Error(`옵션상품 생성 실패: ${error?.message}`)
+  const parentId = (data as { id: string }).id
+  cleanups.push(async () => {
+    await admin.from('reservation_options').delete().eq('option_product_id', parentId)
+    await admin.from('products').delete().eq('parent_product_id', parentId)
+    await admin.from('products').delete().eq('id', parentId)
+  })
+  for (let i = 0; i < stock; i++) {
+    await admin.from('products').insert({ name: '[TDD] 그룹옵션 자식', category: 'other', is_active: true, parent_product_id: parentId })
+  }
+  const { error: priceError } = await admin.from('price_rules').insert({ product_id: parentId, duration_type: '24h', price, is_active: true })
+  if (priceError) throw new Error(`요금 생성 실패: ${priceError.message}`)
+  return parentId
+}
+
 describe('[TDD] find_matching_cart_reservation_group — hold 경로', () => {
   it('같은 부모상품+같은 날짜로 hold 2건 생성 후 조회하면 canonical=최소id, member=오름차순 전체', async () => {
     const { client } = await createEphemeralSession()
@@ -131,9 +152,11 @@ describe('[TDD] find_matching_cart_reservation_group — hold 경로', () => {
     const id1 = await createHold(client, start, end)
     await createHold(client, start, end)
 
+    const optionId = await createPricedOption(1000, 2)
+    await linkOptionsToReservation(admin, id1, [optionId])
     const { error: optErr } = await client.rpc('set_reservation_options', {
       p_reservation_id: id1,
-      p_options: [{ option_product_id: null, option_name: '테스트옵션', qty: 2, unit_price: 1000 }],
+      p_options: [{ option_product_id: optionId, option_name: '테스트옵션', qty: 2, unit_price: 1000 }],
     })
     if (optErr) throw new Error(`set_reservation_options 오류: ${optErr.message}`)
 
@@ -141,7 +164,7 @@ describe('[TDD] find_matching_cart_reservation_group — hold 경로', () => {
 
     expect(group?.canonical_reservation_id).toBe(id1)
     expect(group?.existing_options).toEqual([
-      { option_product_id: null, option_name: '테스트옵션', qty: 2, unit_price: 1000 },
+      { option_product_id: optionId, option_name: '테스트옵션', qty: 2, unit_price: 1000 },
     ])
   })
 

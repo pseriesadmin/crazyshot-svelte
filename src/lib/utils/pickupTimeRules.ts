@@ -116,6 +116,14 @@ export function returnTimeLimits(
   return { disabledBefore: before, disabledAfter: after }
 }
 
+/**
+ * 같은 날 반납 시각이 수령 시각보다 늦지 않은가 — 배송형 수령이 아니면 서버가 신청을 거절한다(INVALID_TIME, Migration 868).
+ * 날짜·시각이 비어 있으면 false(필수 여부는 호출부가 따로 본다).
+ */
+export function isReturnNotAfterPickup(pickupDate: string, pickupTime: string, returnDate: string, returnTime: string): boolean {
+  return !!pickupDate && pickupDate === returnDate && !!pickupTime && !!returnTime && returnTime <= pickupTime
+}
+
 /** 시각 t('HH:MM')가 범위 안인가 — 비어 있으면 true(필수 여부는 호출부가 따로 본다) */
 export function isTimeWithinLimits(limits: TimeLimits, t: string | null | undefined): boolean {
   if (!t) return true

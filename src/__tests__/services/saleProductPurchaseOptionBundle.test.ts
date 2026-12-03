@@ -161,12 +161,13 @@ describe('O. 판매전용 옵션상품 — 자체 판매금액×수량 결제 �
     expect(await optionRow(rid, opt.parentId)).toEqual({ qty: 2, unit_price: 13500 })
   })
 
-  it('O2 일반(대여) 옵션은 기존대로 클라이언트 단가 유지(회귀 없음)', async () => {
+  it('O2 일반(대여) 옵션은 화면 값이 아니라 상품의 24시간 요금으로 저장(Migration #862)', async () => {
     const main = await createProduct({ saleOnly: false })
     const opt = await createProduct({ saleOnly: false, children: 3 })
     await linkOption(main.parentId, opt.parentId)
+    await admin.from('price_rules').insert({ product_id: opt.parentId, duration_type: '24h', price: 7700, is_active: true })
     const rid = await hold(main.parentId)
-    expect(await setOptions(rid, [{ id: opt.parentId, qty: 1, price: 7700 }])).toBeNull()
+    expect(await setOptions(rid, [{ id: opt.parentId, qty: 1, price: 1 }])).toBeNull()
     expect(await optionRow(rid, opt.parentId)).toEqual({ qty: 1, unit_price: 7700 })
   })
 

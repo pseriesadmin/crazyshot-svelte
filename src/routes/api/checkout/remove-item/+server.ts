@@ -28,6 +28,21 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
   if (!res) return json({ ok: false, error: '삭제할 수 없는 예약입니다' }, { status: 403 })
 
+  // 이미 접수한(주문에 연결된) 예약은 여기서 취소하지 않는다 — 취소하면 주문 금액만 남는다
+  // (reservations/cancel-hold 와 같은 판정)
+  const { data: linked, error: linkErr } = await admin
+    .from('order_items')
+    .select('order_id')
+    .eq('reservation_id', reservationId)
+    .limit(1)
+  if (linkErr) return json({ ok: false, error: '삭제 처리 실패' }, { status: 500 })
+  if ((linked ?? []).length > 0) {
+    return json(
+      { ok: false, error: '이미 접수된 신청의 상품은 장바구니에서 뺄 수 없어요. 상담채팅으로 문의해 주세요.', code: 'ALREADY_SUBMITTED' },
+      { status: 409 },
+    )
+  }
+
   const { data: rpcResult, error } = await admin.rpc('update_reservation_status', {
     p_reservation_id: reservationId,
     p_new_status: 'cancelled',

@@ -1,3 +1,4 @@
+import { isReturnNotAfterPickup } from '$lib/utils/pickupTimeRules'
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { firstCartSubmitBlocker, firstCartSubmitBlockerTarget, type CartSubmitBlockerInput } from '$lib/utils/cartSubmitBlocker'
@@ -141,5 +142,25 @@ describe('firstCartSubmitBlockerTarget — 누락 항목 이동 대상(문구와
 
   it('마감 지남은 수령일 위치로 안내', () => {
     expect(firstCartSubmitBlockerTarget({ ...OK, deadlineOk: false })).toEqual({ leg: 'rental', part: 'date' })
+  })
+})
+
+describe('[TDD] 당일 반납 시각이 수령 시각 이하', () => {
+  it('같은 날 같은 시각·이른 시각이면 true, 늦거나 다른 날이면 false', () => {
+    expect(isReturnNotAfterPickup('2047-01-01', '10:00', '2047-01-01', '10:00')).toBe(true)
+    expect(isReturnNotAfterPickup('2047-01-01', '23:00', '2047-01-01', '00:00')).toBe(true)
+    expect(isReturnNotAfterPickup('2047-01-01', '10:00', '2047-01-01', '10:30')).toBe(false)
+    expect(isReturnNotAfterPickup('2047-01-01', '10:00', '2047-01-02', '10:00')).toBe(false)
+    expect(isReturnNotAfterPickup('2047-01-01', '', '2047-01-01', '10:00')).toBe(false)
+  })
+})
+
+
+describe('장바구니 배선 — 쿠폰 제외 뒤 다시 신청 (#868)', () => {
+  const cart = readFileSync('src/routes/cart/+page.svelte', 'utf8')
+
+  it('이미 신청된 예약이라는 거절은, 직전에 저장한 값과 같을 때만 저장된 것으로 본다', () => {
+    expect(cart).toMatch(/ORDER_ALREADY_SUBMITTED'\) && lastSavedShipment\.get\(resId\) === savedKey/)
+    expect(cart).toMatch(/lastSavedShipment\.set\(resId, savedKey\)/)
   })
 })

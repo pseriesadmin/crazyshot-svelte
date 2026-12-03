@@ -942,8 +942,9 @@ describe('[TDD] 합계 정합 — 수량 연동 옵션(유지 줄 포함)·취�
     if (error) throw new Error(`연동 옵션 연결 실패: ${error.message}`)
     const sub = await submit(s, [main])
     const { data: rule } = await admin.from('price_rules').select('price').eq('product_id', option).eq('duration_type', '24h').eq('is_active', true).is('deleted_at', null).limit(1).single()
-    const { error: oErr } = await s.client.rpc('set_reservation_options', {
-      p_reservation_id: sub.ids[0], p_options: [{ option_product_id: option, option_name: '연동옵션', qty: 1, unit_price: Number((rule as { price: number }).price) }],
+    // 신청 완료 예약은 고객 RPC 로 옵션을 바꿀 수 없으므로(#863), 이미 담겨 있던 상태를 직접 만든다
+    const { error: oErr } = await admin.from('reservation_options').insert({
+      reservation_id: sub.ids[0], option_product_id: option, option_name: '연동옵션', qty: 1, unit_price: Number((rule as { price: number }).price),
     })
     expect(oErr, `옵션 fixture 실패: ${oErr?.message}`).toBeNull()
     const res = await editOk(s.client, sub.ids[0], sub.ids, [keepLine(sub.ids[0]), newLine(main, sub)])
