@@ -5,7 +5,14 @@ import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { sendPushToAdmins, sendPushToManagers } from '$lib/server/push'
 import type { RequestHandler } from './$types'
 
-// 예약 신청(hold) 시점 주문(orders/order_items) 연결 — Migration 280 create_reservation_order.
+const CHECKOUT_REJECTIONS: Record<string, string> = {
+  INVALID_TIME: '반납 일시가 수령 일시보다 늦어야 합니다. 일정을 다시 선택해 주세요.',
+  ZERO_RENTAL_FEE: '대여요금이 계산되지 않는 일정입니다. 일정을 다시 선택해 주세요.',
+  ORDER_ALREADY_SUBMITTED: '이미 신청이 접수된 예약입니다. 마이페이지에서 확인해 주세요.',
+  DELIVERY_FEE_FAILED: '배송비를 확인하지 못했습니다. 수령·반납 방식을 다시 선택해 주세요.',
+}
+
+// 예약 신청(hold) 시점 주문(orders/order_items) 연결 — create_checkout_reservation_order(Migration 868).
 // 표시 편의 기능(CMS "대여정보" 탭 통합 표시 기반)이지 예약 성립의 필수 조건이 아니므로,
 // 실패해도 500만 반환한다 — 호출부(cart/+page.svelte)는 이 실패로 예약/체크아웃 흐름을
 // 막지 않는다(TASK.md 2026-08-17 "예약 신청 시점 주문 연결" 핵심제약).
@@ -32,55 +39,24 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     : (typeof body.couponId === 'string' && body.couponId ? [body.couponId] : [])
   const selectedCouponIds = [...new Set(rawCouponIds.filter((v): v is string => typeof v === 'string' && v.length > 0))]
   const selectedPoints = Number.isFinite(body.points) && body.points > 0 ? Math.floor(body.points) : 0
-  // 2026-08-31(Migration 395): 장바구니가 이미 계산해 고객에게 보여준 배송비(등급별 우대할인
-  // 반영된 최종값)를 그대로 받아 orders.final_amount에 합산 — 실결제 금액과 장바구니 총액
-  // 불일치 해소(toss_payments_pg_integration_2026-08-30.md F1 후속 지적).
-  const deliveryFee = Number.isFinite(body.deliveryFee) && body.deliveryFee > 0 ? Math.floor(body.deliveryFee) : 0
-
   const admin = createClient(getSupabaseUrl(), env.SUPABASE_SERVICE_ROLE_KEY)
 
-  // 구독 "혜택관리" 무료배송(FREE_SHIPPING) — 판정(preview)과 소진(consume) 분리(Migration 554,
-  // 2026-09-27). 실제 토스 청구금액은 계약서명 화면에서 이 hold 신청 시점에 기록되는
-  // orders.final_amount를 기준으로 결정되므로, "0원 적용 여부"는 반드시 여기서 미리 반영해야
-  // 한다(그래야 실결제 고객도 청구액에 혜택이 반영됨) — 다만 월 사용횟수는 아직 소진하지
-  // 않는다(p_consume:false). 실제 소진은 결제가 진짜로 확정되는 시점(pay-mock·pay-result)에서만
-  // 일어난다 — 그래야 결제·계약서명 전에 취소·방치된 예약이 월 한도를 낭비시키지 않는다.
-  // fail-soft — 혜택 판정 실패가 주문 생성 자체를 막지 않는다.
-  let finalDeliveryFee = deliveryFee
-  if (finalDeliveryFee > 0) {
-    try {
-      const { data: shippingResult } = await admin.rpc('apply_subscription_free_shipping', {
-        p_user_id: session.user.id,
-        p_reservation_ids: reservationIds,
-        p_consume: false,
-      })
-      if ((shippingResult as { applies?: boolean } | null)?.applies) {
-        finalDeliveryFee = 0
-      }
-    } catch (err) {
-      console.error('[reservations/create-order] apply_subscription_free_shipping(preview) 실패:', err)
-    }
-  }
-
-  type CreateReservationOrderRpcFn = (
-    name: 'create_reservation_order',
+  // 배송비는 화면 값이 아니라 DB 함수가 저장된 방식·설정으로 계산한다(Migration 868). 구독 무료배송도
+  // 그 안에서 판정만 하고, 월 사용횟수 소진은 결제가 확정되는 시점(pay-mock·pay-result)에만 한다.
+  type CheckoutOrderRpcFn = (
+    name: 'create_checkout_reservation_order',
     args: {
       p_user_id: string
       p_reservation_ids: number[]
-      p_selected_coupon_id: string | null
       p_selected_points: number
-      p_delivery_fee: number
       p_selected_coupon_ids: string[] | null
     }
-  ) => Promise<{ data: { order_id: number; order_key: string; final_amount: number }[] | null; error: unknown }>
+  ) => Promise<{ data: { order_id: number; order_key: string; final_amount: number; delivery_fee: number }[] | null; error: unknown }>
   const callCreateOrder = (couponIds: string[]) =>
-    (admin.rpc as unknown as CreateReservationOrderRpcFn)('create_reservation_order', {
+    (admin.rpc as unknown as CheckoutOrderRpcFn)('create_checkout_reservation_order', {
       p_user_id: session.user.id,
       p_reservation_ids: reservationIds,
-      // 구 단일값 파라미터는 항상 null — 다중쿠폰 배열(p_selected_coupon_ids)만 사용
-      p_selected_coupon_id: null,
       p_selected_points: selectedPoints,
-      p_delivery_fee: finalDeliveryFee,
       p_selected_coupon_ids: couponIds.length > 0 ? couponIds : null,
     })
   let { data, error } = await callCreateOrder(selectedCouponIds)
@@ -108,7 +84,12 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         { status: 400 },
       )
     }
-    console.error('[reservations/create-order] create_reservation_order 실패:', error)
+    // 서버 확인 거절(Migration 868) — 시각·0원·재신청·배송비 판정 불가
+    const rejected = Object.entries(CHECKOUT_REJECTIONS).find(([code]) => errMessage.includes(code))
+    if (rejected) {
+      return json({ error: rejected[1], code: rejected[0] }, { status: 400 })
+    }
+    console.error('[reservations/create-order] create_checkout_reservation_order 실패:', error)
     return json({ error: '주문 연결 생성 실패' }, { status: 500 })
   }
 

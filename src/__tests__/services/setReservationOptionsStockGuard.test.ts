@@ -25,6 +25,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
 import { approveTestCustomer } from '../helpers/approveTestCustomer'
+import { linkOptionsToReservation } from '../helpers/linkOptionsToReservation'
 
 const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
@@ -100,6 +101,7 @@ async function setOptions(
   reservationId: number,
   options: Array<{ option_product_id: string | null; option_name: string; qty: number; unit_price?: number }>,
 ): Promise<{ error: { message?: string } | null }> {
+  await linkOptionsToReservation(admin, reservationId, options.map(o => o.option_product_id))
   const { error } = await client.rpc('set_reservation_options', {
     p_reservation_id: reservationId,
     p_options: options.map(o => ({ ...o, unit_price: o.unit_price ?? 0 })),
@@ -108,7 +110,9 @@ async function setOptions(
 }
 
 async function markHold(reservationId: number): Promise<void> {
-  const { error } = await admin.from('rental_reservations').update({ status: 'hold' }).eq('id', reservationId)
+  // 공용 시험 상품에 남은 다른 예약과 겹치지 않도록 먼 미래 날짜를 준다(날짜 없는 hold 는 전 기간 점유로 본다)
+  const day = new Date(Date.UTC(2041, 0, 1) + Math.floor(Math.random() * 3000) * 86400000).toISOString().slice(0, 10)
+  const { error } = await admin.from('rental_reservations').update({ status: 'hold', start_date: day, end_date: day }).eq('id', reservationId)
   if (error) throw new Error(`markHold 실패: ${error.message}`)
 }
 
@@ -230,7 +234,7 @@ describe('[TDD] set_reservation_options — 예약 간 누적 점유(교차예�
 })
 
 describe('[TDD] set_reservation_options — 검증 예외 케이스', () => {
-  it('option_product_id가 NULL(실물 미연결 텍스트 옵션)이면 재고 검증을 건너뛰고 큰 qty도 저장된다', async () => {
+  it('option_product_id가 NULL(상품 없는 줄)이면 오류 없이 저장하지 않는다 (Migration #862)', async () => {
     const { client } = await createEphemeralSession()
     const resId = await createCarrierReservation(client)
     const { error } = await setOptions(client, resId, [
@@ -238,7 +242,7 @@ describe('[TDD] set_reservation_options — 검증 예외 케이스', () => {
     ])
     expect(error).toBeNull()
     const rows = await readOptions(resId)
-    expect(rows).toEqual([{ option_product_id: null, qty: 9999 }])
+    expect(rows).toEqual([])
   })
 
   it('활성 자식이 0개(재고 자체가 없는 옵션상품)면 qty=1도 실패한다', async () => {

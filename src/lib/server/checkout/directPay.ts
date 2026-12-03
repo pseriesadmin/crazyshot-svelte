@@ -37,6 +37,7 @@ export type DirectPayFailCode =
   | 'NOT_DIRECT_PAY'    // 대여 상품이 섞였거나 구매 건이 아님 → 계약서명 결제 흐름 대상
   | 'ALREADY_PAID'      // 이미 결제·확정됨
   | 'NOT_ACTIVE'        // 취소·만료 등으로 더 이상 결제할 수 없음
+  | 'FEE_CHANGED'       // 신청 뒤 수령 방법·요금이 달라져 저장된 배송비와 맞지 않음
 
 export interface DirectPayOrder {
   orderId: number
@@ -79,7 +80,7 @@ export async function loadDirectPayOrder(
 
   const { data: orderRow } = await admin
     .from('orders')
-    .select('id, user_id, final_amount, coupon_discount_amount, selected_points, direct_pay_expires_at')
+    .select('id, user_id, final_amount, coupon_discount_amount, selected_points, direct_pay_expires_at, delivery_fee')
     .eq('id', orderId)
     .maybeSingle()
   const order = orderRow as {
@@ -89,6 +90,7 @@ export async function loadDirectPayOrder(
     coupon_discount_amount: number | null
     selected_points: number | null
     direct_pay_expires_at: string | null
+    delivery_fee: number | null
   } | null
   if (!order) return { ok: false, code: 'ORDER_NOT_FOUND' }
   if (order.user_id !== userId) return { ok: false, code: 'NOT_OWNER' }
@@ -136,6 +138,13 @@ export async function loadDirectPayOrder(
 
   if (reservations.every((r) => r.status === 'confirmed')) return { ok: false, code: 'ALREADY_PAID' }
   if (!reservations.every((r) => r.status === 'hold')) return { ok: false, code: 'NOT_ACTIVE' }
+
+  // 신청 뒤 수령 방법을 바꾸면 저장된 배송비가 남는다 — 결제 전에 다시 계산해 다르면 진행하지 않는다(다시 신청하면 갱신)
+  const { data: feeNow, error: feeError } = await admin.rpc('quote_checkout_delivery_fee', {
+    p_user_id: userId,
+    p_reservation_ids: reservationIds,
+  })
+  if (feeError || Number(feeNow) !== Number(order.delivery_fee ?? 0)) return { ok: false, code: 'FEE_CHANGED' }
 
   const { data: couponRows } = await admin.from('order_coupons').select('user_coupon_id').eq('order_id', orderId)
   const userCouponIds = ((couponRows ?? []) as { user_coupon_id: string | null }[])

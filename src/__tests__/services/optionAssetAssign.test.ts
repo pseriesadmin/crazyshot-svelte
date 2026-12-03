@@ -11,6 +11,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
 import { approveTestCustomer } from '../helpers/approveTestCustomer'
+import { linkOptionsToReservation } from '../helpers/linkOptionsToReservation'
 
 const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
@@ -88,6 +89,7 @@ async function hold(client: SupabaseClient, productId: string, start: string, en
 }
 
 async function setOptions(client: SupabaseClient, resId: number, opts: Array<{ id: string; name: string; qty: number }>) {
+  await linkOptionsToReservation(admin, resId, opts.map(o => o.id))
   return client.rpc('set_reservation_options', {
     p_reservation_id: resId,
     p_options: opts.map(o => ({ option_product_id: o.id, option_name: o.name, qty: o.qty, unit_price: 1000 })),

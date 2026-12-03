@@ -19,6 +19,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
 import { approveTestCustomer } from '../helpers/approveTestCustomer'
+import { linkOptionsToReservation } from '../helpers/linkOptionsToReservation'
 
 const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
@@ -547,6 +548,7 @@ describe('[TDD] 옵션 수량 가드 무회귀 (P2-5)', () => {
     const { data, error } = await client.rpc('create_draft_reservation', { p_product_id: main.parentId })
     expect(error).toBeNull()
     const id = ((data as Array<{ reservation_id: number }>)[0]).reservation_id
+    await linkOptionsToReservation(admin, id, [opt.parentId])
     const ok = await client.rpc('set_reservation_options', {
       p_reservation_id: id,
       p_options: [{ option_product_id: opt.parentId, option_name: '옵션', qty: 1, unit_price: 0 }],

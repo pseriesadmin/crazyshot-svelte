@@ -21,6 +21,7 @@ export interface RentalForReturnMethod {
   start_date: string | null
   end_date: string | null
   return_method: string | null
+  pickup_method: string | null
   product_name: string | null
 }
 
@@ -36,7 +37,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
   // 예약 정보 조회 (소유권 검증 포함 — user_id 필터)
   const { data: reservation, error: resErr } = await locals.supabase
     .from('rental_reservations')
-    .select('id, status, reservation_code, start_date, end_date, return_method, product_id, products!rental_reservations_product_id_fkey(name, parent_product_id)')
+    .select('id, status, reservation_code, start_date, end_date, return_method, pickup_method, product_id, products!rental_reservations_product_id_fkey(name, parent_product_id)')
     .eq('id', reservationId)
     .eq('user_id', session.user.id)
     .maybeSingle()
@@ -57,11 +58,24 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
     start_date:       r.start_date as string | null,
     end_date:         r.end_date as string | null,
     return_method:    r.return_method as string | null,
+    pickup_method:    r.pickup_method as string | null,
     product_name:     product?.name ?? null,
   }
 
+  // 배송비 대상 방식 — 배송비 계산(calc_order_delivery_fee)과 같이 퀵은 뺀다
+  const { data: methods, error: methodErr } = await locals.supabase
+    .from('rental_method_options')
+    .select('method_key')
+    .eq('is_delivery_type', true)
+    .is('deleted_at', null)
+  if (methodErr) console.error('[return-method] 배송 방식 조회 실패:', methodErr.message)
+  const deliveryMethods = ((methods ?? []) as Array<{ method_key: string }>)
+    .map((m) => m.method_key)
+    .filter((key) => key !== 'quick')
+
   return {
     rental,
+    deliveryMethods,
     isLocked: LOCKED_STATUSES.has(rental.status),
   }
 }

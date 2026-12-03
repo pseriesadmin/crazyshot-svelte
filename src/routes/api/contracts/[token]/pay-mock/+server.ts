@@ -1,12 +1,10 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { json } from '@sveltejs/kit'
 import { sendPaymentCompletedAdminPush } from '$lib/server/push'
 import { resolveApprovalNotifyPlan } from '$lib/server/reservationApprovalNotify'
 import { sendApprovalNotifications } from '$lib/server/sendApprovalNotifications'
-import { consumeSelectedCoupons } from '$lib/server/coupons/consumeCoupons'
-import { deductOrderPoints } from '$lib/server/checkout/deductOrderPoints'
 import type { RequestHandler } from './$types'
 
 // 3단계(계약서명 완료 후) mock 결제 트리거 — TASK.md "예약 결제·계약서명 순서 재설계"
@@ -14,19 +12,29 @@ import type { RequestHandler } from './$types'
 // 엔드포인트로 분리(토큰 기반 단건 예약 컨텍스트가 confirm-mock의 reservationIds 배열
 // 기반과 맞지 않음). 내부적으로는 confirm-mock과 동일하게 mark_reservation_payment_confirmed
 // /try_confirm_reservation RPC(Migration 284, 시그니처·게이팅 로직 절대 변경 금지)를 그대로
-// 재사용한다.
+// 재사용한다(Migration #873 의 confirm_free_contract_order 안에서).
 //
 // 인증: 계약서명 엔드포인트(/api/contracts/[token]/sign)와 동일한 토큰 기반 — 로그인 세션을
 // 요구하지 않는다. /contract/[token] 페이지 자체가 이미 비로그인 접근 가능한 토큰 기반 화면
 // (contract.md 정책)이라, 그 화면에서만 노출되는 결제 트리거도 동일한 신뢰 모델(토큰 자체가
 // 접근 권한)을 따르는 것이 기존 설계와 일관적이다 — 별도 세션 인증을 추가로 요구하면 오히려
 // 토큰만으로 서명은 되는데 결제는 로그인해야 하는 불일치가 생긴다.
+async function isShortOfPoints(admin: SupabaseClient, userId: string, orderId: number): Promise<boolean> {
+  const [{ data: order }, { data: profile }] = await Promise.all([
+    admin.from('orders').select('selected_points').eq('id', orderId).maybeSingle(),
+    admin.from('user_profiles').select('points').eq('id', userId).maybeSingle(),
+  ])
+  const wanted = Number((order as { selected_points: number | null } | null)?.selected_points ?? 0)
+  const balance = Number((profile as { points: number | null } | null)?.points ?? 0)
+  return wanted > balance
+}
+
 export const POST: RequestHandler = async ({ params, request }) => {
   const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
   const { data: signing, error: findErr } = await admin
     .from('contract_signings')
-    .select('id, contract_id, user_id')
+    .select('id, contract_id, user_id, signed_at')
     .eq('token', params.token)
     .maybeSingle()
 
@@ -68,16 +76,19 @@ export const POST: RequestHandler = async ({ params, request }) => {
     })
   }
 
+  // 서명한 뒤에만 결제를 기록한다(pay-result 의 NOT_SIGNED 와 같은 규칙, 2026-12-03)
+  if (!(signing as { signed_at: string | null }).signed_at) {
+    return json({ error: '계약서에 서명한 뒤에 결제를 진행해 주세요.', code: 'NOT_SIGNED' }, { status: 409 })
+  }
+
   const body = await request.json().catch(() => ({}))
   // 2026-09-23(쿠폰 다중중첩 체크아웃 구조 전환 후속): 장바구니(1단계)가 다중쿠폰을 선택해
   // orders/order_coupons에 반영해도, 이 3단계 결제확정 엔드포인트가 여전히 단일값
   // userCouponId만 읽으면 계약서명 페이지가 보낸 나머지 쿠폰이 전혀 소진되지 않는다 —
   // couponIds 배열로 통일(contract/[token]/+page.svelte가 이제 배열로 전송).
-  let couponIds = Array.isArray(body.couponIds)
+  const couponIds = Array.isArray(body.couponIds)
     ? (body.couponIds as unknown[]).filter((v): v is string => typeof v === 'string' && v.length > 0)
     : []
-  // 포인트는 body 값을 쓰지 않는다 — 아래에서 주문 저장값(selected_points)으로 정한다
-  let pointsUsed: number
 
   // 이 예약이 속한 주문(order) — 쿠폰/포인트 소진 연결(migration 297/303)에 사용.
   // create_reservation_order(cart 1단계 체크아웃)가 이미 생성해둔 값을 그대로 조회만 한다.
@@ -101,7 +112,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
   {
     const { data: orderRow, error: orderErr } = await admin
       .from('orders')
-      .select('final_amount, selected_points')
+      .select('final_amount')
       .eq('id', orderId)
       .maybeSingle()
     const finalAmount = Number((orderRow as { final_amount: number | string | null } | null)?.final_amount ?? NaN)
@@ -112,62 +123,60 @@ export const POST: RequestHandler = async ({ params, request }) => {
     if (finalAmount > 0) {
       return json({ error: '결제가 필요한 주문입니다. 결제를 진행해 주세요.', code: 'PAYMENT_REQUIRED' }, { status: 402 })
     }
-    const storedPoints = Number((orderRow as { selected_points: number | null }).selected_points ?? 0)
-    pointsUsed = Number.isFinite(storedPoints) ? Math.max(0, Math.trunc(storedPoints)) : 0
-    const { data: orderCouponRows } = await admin
-      .from('order_coupons')
-      .select('user_coupon_id')
-      .eq('order_id', orderId)
-    const storedCouponIds = ((orderCouponRows ?? []) as { user_coupon_id: string | null }[])
-      .map((r) => r.user_coupon_id)
-      .filter((v): v is string => typeof v === 'string' && v.length > 0)
-    // 다중쿠폰 이전(단일 selected_coupon_id) 레거시 주문은 order_coupons 행이 없어 기존처럼 body 값을 쓴다
-    if (storedCouponIds.length > 0) couponIds = storedCouponIds
   }
 
-  // 2026-08-31(Migration 397/398): 계약이 주문당 1건만 존재해(init-contract 정책) 이
-  // 계약을 소유한 대표 예약뿐 아니라 같은 주문의 형제 예약도 결제 시 함께 payment_confirmed_at을
-  // 기록해야 한다 — mark_reservation_payment_confirmed_order가 주문 전체(단일 예약이면
-  // 자기 자신만)를 순회하며 결제확인 기록 + 게이팅 재확인을 수행한다. (⚠️ 서명 전용
-  // 재확인은 try_confirm_reservation_order를 써야 함 — 이 함수는 결제를 실제로 기록하는
-  // 부수효과가 있어 결제가 확정되는 이 시점에만 호출한다.)
-  // ── 포인트 사전 차감 (2026-10-04, sp3 M-2 (c)) ──────────────────────────────────
-  // 0원 확정은 포인트로 결제금액을 충당하는 경로라, 확정 "이후"에 차감하면 차감이 실패해도(잔액 부족 등)
-  // 포인트 없이 확정된다. 차감에 성공한 뒤에만 확정한다. 재시도로 이중 차감하지 않도록 이 주문의 차감 기록이
-  // 이미 있으면 건너뛴다. 잔액이 신청 이후 줄어 차감이 불가능하면 주문을 현재 잔액 기준으로 재보정해
-  // (결제금액이 0원에서 올라감) 고객이 다시 결제하도록 안내한다.
-  let pointsDeducted = 0
-  if (pointsUsed > 0 && reservationUserId) {
-    const { count: priorUse } = await admin
-      .from('point_transactions')
-      .select('id', { count: 'exact', head: true })
-      .eq('type', 'use')
-      .eq('ref_type', 'order')
-      .eq('ref_id', String(orderId))
-    if ((priorUse ?? 0) === 0) {
-      const deducted = await deductOrderPoints(admin, {
-        userId: reservationUserId, orderId, points: pointsUsed, reservationId,
-        source: 'contracts/pay-mock', alertAdminOnFailure: false,
-      })
-      if (!deducted.ok) {
-        if (deducted.error === 'INSUFFICIENT_POINTS') {
-          await admin.rpc('sync_order_after_composition_change', { p_order_id: orderId })
-          return json({ error: '보유 포인트가 부족해 사용 포인트가 조정되었어요. 화면을 새로고침해 결제 금액을 확인해 주세요.', code: 'POINTS_ADJUSTED' }, { status: 409 })
-        }
-        return json({ error: '포인트 사용 처리에 실패했습니다. 잠시 후 다시 시도해 주세요.', code: 'POINTS_UNAVAILABLE' }, { status: 409 })
-      }
-      pointsDeducted = deducted.deducted
-    }
-  }
-
-  const { data: confirmedIds, error: rpcErr } = await admin.rpc('mark_reservation_payment_confirmed_order', {
+  // 쿠폰·포인트 소진과 결제확정은 한 번에(Migration #873) — 서명·0원을 잠근 상태에서 다시 확인하고,
+  // 하나라도 실패하면 전부 되돌린다. 쿠폰·포인트는 주문 저장값을 쓰며, body 의 couponIds 는
+  // 다중쿠폰 이전(order_coupons 행이 없는) 주문에서만 쓰인다.
+  // 같은 주문의 형제 예약도 함께 확정된다(mark_reservation_payment_confirmed_order 재사용).
+  const { data: confirmData, error: rpcErr } = await admin.rpc('confirm_free_contract_order', {
     p_reservation_id: reservationId,
+    p_fallback_coupon_ids: couponIds,
   })
   if (rpcErr) {
-    console.error('[contracts/pay-mock] mark_reservation_payment_confirmed_order 실패:', rpcErr)
+    if (rpcErr.message.includes('COUPON_STACK_REJECTED')) {
+      return json({ error: '이 주문의 쿠폰을 사용할 수 없어 결제를 완료하지 못했어요. 상담채팅으로 문의해 주세요.', code: 'COUPON_REJECTED' }, { status: 409 })
+    }
+    if (rpcErr.message.includes('POINTS_REJECTED')) {
+      // 신청 뒤 잔액이 줄었으면 주문을 현재 잔액 기준으로 재보정해(결제금액이 0원에서 올라감) 다시 결제하게 한다
+      if (rpcErr.message.includes('INSUFFICIENT_POINTS')) {
+        await admin.rpc('sync_order_after_composition_change', { p_order_id: orderId })
+        return json({ error: '보유 포인트가 부족해 사용 포인트가 조정되었어요. 화면을 새로고침해 결제 금액을 확인해 주세요.', code: 'POINTS_ADJUSTED' }, { status: 409 })
+      }
+      return json({ error: '포인트 사용 처리에 실패했습니다. 잠시 후 다시 시도해 주세요.', code: 'POINTS_UNAVAILABLE' }, { status: 409 })
+    }
+    if (rpcErr.message.includes('NOT_SIGNED')) {
+      return json({ error: '계약서에 서명한 뒤에 결제를 진행해 주세요.', code: 'NOT_SIGNED' }, { status: 409 })
+    }
+    if (rpcErr.message.includes('NOT_FREE')) {
+      // 쿠폰 재계산에서 부족해진 포인트가 줄면 POINTS_REJECTED 대신 NOT_FREE 가 난다 — 되돌려진 저장값은 0원 그대로라
+      // 그냥 두면 새로고침해도 같은 거절이 반복된다. 잔액이 모자란 경우에만 주문을 다시 맞춘다.
+      if (reservationUserId && await isShortOfPoints(admin, reservationUserId, orderId)) {
+        await admin.rpc('sync_order_after_composition_change', { p_order_id: orderId })
+        return json({ error: '보유 포인트가 부족해 사용 포인트가 조정되었어요. 화면을 새로고침해 결제 금액을 확인해 주세요.', code: 'POINTS_ADJUSTED' }, { status: 409 })
+      }
+      return json({ error: '결제 금액이 바뀌었어요. 화면을 새로고침해 확인해 주세요.', code: 'PAYMENT_REQUIRED' }, { status: 402 })
+    }
+    console.error('[contracts/pay-mock] confirm_free_contract_order 실패:', rpcErr)
     return json({ error: '결제 처리 중 오류가 발생했습니다.' }, { status: 500 })
   }
-  const confirmed = ((confirmedIds ?? []) as number[]).includes(reservationId)
+  const result = confirmData as {
+    already: boolean
+    confirmed: boolean
+    coupon_used?: boolean
+    redeemed_code?: string | null
+    points_deducted?: number
+  } | null
+  if (result?.already) {
+    // 동시 요청의 두 번째 — 알림·소진을 다시 하지 않는다
+    return json({
+      ok:               true,
+      confirmed:        result.confirmed,
+      alreadyProcessed: true,
+      reservationCode:  reservation.reservation_code,
+    })
+  }
+  const confirmed = result?.confirmed === true
 
   if (confirmed === true && reservationUserId) {
     // 결제완료 관리자 푸시 — 승인 관련 고객 알림과 별도로 즉시 발송
@@ -211,31 +220,14 @@ export const POST: RequestHandler = async ({ params, request }) => {
     }
   }
 
-  // 쿠폰/포인트 소진(Phase C-4) — confirm-mock과 동일하게 실제로 confirmed 전환된 경우에만
-  // 적용한다(결제만 되고 서명 미완료라 아직 hold인 상태에서는 소진하지 않음).
-  let couponUsed = false
-  let couponRedeemedCode: string | null = null
-  let couponError: string | null = null
-
-  if (confirmed === true && reservationUserId && couponIds.length > 0) {
-    // 다중쿠폰(all-or-nothing) 소진 — use_coupons(Migration #532) 공용 헬퍼 경유.
-    const result = await consumeSelectedCoupons(admin, reservationUserId, orderId, couponIds)
-    couponUsed = result.couponUsed
-    couponRedeemedCode = result.couponRedeemedCode
-    couponError = result.couponError
-    if (couponError) {
-      console.error('[contracts/pay-mock] use_coupons 거부:', couponError)
-    }
-  }
-
   return json({
     ok:               true,
-    confirmed:        confirmed === true,
+    confirmed,
     reservationCode:  reservation.reservation_code,
-    couponUsed,
-    couponRedeemedCode,
-    couponError,
-    pointsDeducted,
+    couponUsed:       result?.coupon_used === true,
+    couponRedeemedCode: result?.redeemed_code ?? null,
+    couponError:      null,
+    pointsDeducted:   result?.points_deducted ?? 0,
     pointsOk: true,
   })
 }

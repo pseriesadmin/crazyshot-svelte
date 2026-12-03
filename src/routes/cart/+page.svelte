@@ -10,7 +10,8 @@
   import { firstCartSubmitBlocker, firstCartSubmitBlockerTarget, type CartBlockerTarget, type CartSubmitBlockerInput } from '$lib/utils/cartSubmitBlocker';
   import TimePickerGrid from '$lib/components/common/TimePickerGrid.svelte';
   import { resolveLeadRule, isPickupDateBlocked, minPickupDate, maxReturnDate as calcMaxReturnDate, leadTimeMessage, stripServerGuardPrefix } from '$lib/utils/pickupLeadTime';
-  import { pickupTimeLimits, returnTimeLimits, isTimeWithinLimits } from '$lib/utils/pickupTimeRules';
+  import { pickupTimeLimits, returnTimeLimits, isTimeWithinLimits, isReturnNotAfterPickup } from '$lib/utils/pickupTimeRules';
+  import { rememberSubmitted, splitResubmit } from '$lib/utils/cartResubmit';
   import { calcEarnPoints, calcEarnBase } from '$lib/utils/cartEarnPoints';
   import { calcVatForCart, couponDaysLeft } from '$lib/utils/cartCouponPoints';
   import { DEFAULT_POINT_USE_RULES, normalizePointUse, maxUsablePoints, describePointUseRules, type PointUseRules } from '$lib/utils/pointUseRules';
@@ -198,6 +199,11 @@
     itemsState = itemsState.map(it => it.id === id ? { ...it, ...patch } : it);
   }
 
+  // 접수한 신청이라 뺄 수 없는 경우는 서버 안내를 그대로 보여준다
+  function removeFailMessage(result: { code?: string; error?: string }): string {
+    return result.code === 'ALREADY_SUBMITTED' && result.error ? result.error : '삭제 처리 중 오류가 발생했습니다.'
+  }
+
   // 카트에서 상품 삭제 — 서버에 취소(cancelled) 반영 후 재로드
   async function removeItem(item: CartItemUiState) {
     updateItem(item.id, { deleted: true })
@@ -212,7 +218,7 @@
       const result = await res.json()
       if (!res.ok || !result.ok) {
         updateItem(item.id, { deleted: false })
-        csToast.error('삭제 처리 중 오류가 발생했습니다.')
+        csToast.error(removeFailMessage(result))
         return
       }
       await invalidateAll()
@@ -322,7 +328,7 @@
     })
     const result = await res.json().catch(() => ({ ok: false }))
     if (!res.ok || !result.ok) {
-      csToast.error('삭제 처리 중 오류가 발생했습니다.')
+      csToast.error(removeFailMessage(result))
       return false
     }
     applyQtyOverride(line.canonicalReservationId, line.qty - 1, line.reservationIds.slice(0, -1), consumeDelta)
@@ -396,7 +402,15 @@
         // 내부)에서 한 번에 일어나게 한다 — 별도 두 단계로 나누면 그 사이 프레임에 화면이
         // 순간적으로 한 칸 더 튀는 깜빡임이 생긴다(2026-09-02 발견·수정, 위 주석 참고).
         const ok = dir === 1 ? await incrementGroupQtyImmediate(fresh, 1) : await decrementGroupQtyImmediate(fresh, -1)
-        if (!ok) break
+        if (!ok) {
+          // 빼기가 거절되면(접수한 신청 등) 화면 수량·금액을 서버 값으로 되돌린다. 남겨 두면 줄어든 값이 계속 보인다.
+          if (dir === -1) {
+            const rest = { ...pendingDelta }
+            delete rest[canonicalId]
+            pendingDelta = rest
+          }
+          break
+        }
       }
       // 본상품 수량이 확정된 뒤 "수량 본상품 연동" 옵션 수량을 서버에도 같은 값으로 맞춘다(2026-10-26)
       await syncFollowOptionsToMainQty(canonicalId)
@@ -2035,6 +2049,13 @@
   // 버렸는데, 그 경우 서버가 저장을 거부해도 클라이언트는 성공한 것처럼 계속 진행해
   // 방식이 저장 안 된 예약이 "성공" 화면까지 도달하는 silent 실패가 있었다(QA 발견, 2026-08-28).
   type RpcFn = (name: string, args: Record<string, unknown>) => Promise<{ error: { message?: string } | null }>
+  // 예약별로 마지막에 저장한 값 — 쿠폰이 제외돼 다시 누르면 이미 신청된 예약이라 저장이 거절되는데, 값이 같으면 이미 저장된 것이다(#868)
+  const lastSavedShipment = new Map<string, string>()
+  // 신청이 접수된 예약(예약 id → 접수 당시 일정·방식·입력값) — 쿠폰 제외 뒤 다시 누르면 재발행·승격·저장을 건너뛴다
+  const submittedLines = new Map<string, string>()
+  const resubmitSignature = (it: CartItemUiState): string => JSON.stringify([
+    it.rentalDate, it.rentalTime, it.returnDate, it.returnTime, it.opts.rentalMethod, it.opts.returnMethod, effectiveForms(it),
+  ])
   async function saveShipmentMethod(
     resId: string | undefined,
     pickup: DeliveryMethod,
@@ -2060,7 +2081,7 @@
     pickupPostalCode?: string,
   ): Promise<{ success: boolean; errorMessage: string | null }> {
     if (!resId) return { success: true, errorMessage: null }
-    const { error } = await (supabase.rpc as unknown as RpcFn)('set_reservation_shipment_method', {
+    const args = {
       p_reservation_id:        Number(resId),
       p_pickup_method:         pickup,
       p_return_method:         return_,
@@ -2073,7 +2094,13 @@
       p_pickup_point_id:       pickupPointId || null,
       p_return_point_id:       returnPointId || null,
       p_pickup_postal_code:    pickupPostalCode || null,
-    })
+    }
+    const savedKey = JSON.stringify(args)
+    const { error } = await (supabase.rpc as unknown as RpcFn)('set_reservation_shipment_method', args)
+    if (!error) lastSavedShipment.set(resId, savedKey)
+    else if (error.message?.includes('ORDER_ALREADY_SUBMITTED') && lastSavedShipment.get(resId) === savedKey) {
+      return { success: true, errorMessage: null }
+    }
     return { success: !error, errorMessage: error?.message ?? null }
   }
 
@@ -2328,7 +2355,13 @@
       return isOutOfDeliveryArea(it.opts.rentalMethod, ef.rental.addr, ef.rental.postalCode) || isOutOfDeliveryArea(it.opts.returnMethod, ef.ret.addr, ef.ret.postalCode)
     })
   )
-  const readyToSubmit = $derived(canProceed && formsComplete && methodSelectionValid && !priceUnsetBlocked && !deliveryAreaBlocked)
+  // 같은 날 반납 시각이 수령 시각 이하이면 대여요금이 0원이 된다 — 서버도 거절한다(배송형 수령은 날짜로 계산하므로 제외)
+  const returnTimeNotAfterPickup = $derived(
+    itemsState.some(it => !it.deleted && it.checked && isRentalLine(groupsById.get(it.id)?.durationType ?? null)
+      && !isDeliveryTypeMethod(it.opts.rentalMethod)
+      && isReturnNotAfterPickup(it.rentalDate, it.rentalTime, it.returnDate, it.returnTime))
+  )
+  const readyToSubmit = $derived(canProceed && formsComplete && methodSelectionValid && !priceUnsetBlocked && !deliveryAreaBlocked && !returnTimeNotAfterPickup)
 
   // 제출이 막힌 이유를 구체적으로 안내(2026-10-05) — "미입력 항목을 확인하세요" 한 문구 대신 화면 위→아래 순서로 첫 번째 빠진 항목을 알린다.
   // 판정은 readyToSubmit 구성요소(datesSet·pickupPointsSet·formsComplete·methodSelectionValid·deadlineOk·priceUnsetBlocked·agreed)와 같은 기준.
@@ -2360,7 +2393,7 @@
     return {
       hasItems, methodInvalid: !methodSelectionValid,
       rentalDateMissing, rentalTimeMissing, returnDateMissing, returnTimeMissing,
-      rentalPointMissing, returnPointMissing, rentalFormMissing, returnFormMissing,
+      rentalPointMissing, returnPointMissing, rentalFormMissing, returnFormMissing, returnTimeNotAfterPickup,
       deadlineOk, priceUnset: priceUnsetBlocked, agreed,
       methodLeg: bulkOpts.rentalMethod ? 'return_' : 'rental',
     }
@@ -2987,6 +3020,7 @@
       USER_CANCEL: '결제를 취소하셨어요. 다시 결제하려면 [결제하기]를 눌러주세요.',
       AMOUNT_MISMATCH: '결제 금액이 주문 금액과 달라 승인되지 않았어요. 다시 시도해 주세요.',
       NOT_ACTIVE: '결제 가능 시간이 지났거나 취소된 주문이에요. 다시 신청해 주세요.',
+      FEE_CHANGED: '배송비가 달라져 결제되지 않았어요. 신청이 자동 취소된 뒤 다시 담아 주세요.',
     }
     csToast.error(known[code] ?? message ?? (code ? `결제에 실패했어요. (${code})` : '결제에 실패했어요. 다시 시도해 주세요.'))
     window.history.replaceState(window.history.state, '', window.location.pathname)
@@ -3557,7 +3591,15 @@
             // ── hold 그룹 — 로컬에서 방식·날짜가 변경됐으면 재발행(reissue)으로 처리
             // promote_draft_reservation이 status='draft'만 지원하므로, hold 상태에서의
             // 방식·날짜 변경은 구 hold 취소 + 신규 hold 생성으로 우회한다(Migration 448).
-            const checkedHoldItems = checkedItemsState.filter(it => groupsById.get(it.id)?.status === 'hold')
+            const resubmit = splitResubmit(submittedLines, checkedItemsState, resubmitSignature, directPay)
+            if (resubmit.blocked) {
+              csToast.error(resubmit.blocked === 'composition'
+                ? '이미 접수된 신청의 상품 선택·수량은 장바구니에서 바꿀 수 없어요. 처음 신청한 그대로 두거나 상담채팅으로 문의해 주세요.'
+                : '이미 접수된 신청의 일정·수령 정보는 장바구니에서 바꿀 수 없어요. 마이페이지의 예약 수정에서 변경해 주세요.')
+              return
+            }
+            // 접수한 판매 직접결제 줄(resave)은 화면 상태가 draft 로 남아 있어도 이미 hold — 승격 없이 저장만 한다
+            const checkedHoldItems = [...resubmit.resave, ...resubmit.fresh.filter(it => groupsById.get(it.id)?.status === 'hold')]
             // 재발행 대상이 1개라도 있으면 사전 확인 — 새 예약코드로 바뀜을 안내
             // 직접결제(판매전용 단독)는 이미 hold인 구매 건도 재발행(구 예약 폐기)하지 않고 선택한 수령 방법만 저장한다 — 재발행은 날짜 기반 대여용 경로
             const hasChangedHolds = !directPay && checkedHoldItems.some(it => {
@@ -3594,7 +3636,19 @@
                 it.rentalDate !== serverGroup.startDate ||
                 it.returnDate !== serverGroup.endDate
               )
-              if (!changed) continue
+              if (!changed) {
+                // 시각만 바꾼 경우는 재발행 없이 저장한다 — 저장하지 않으면 서버가 옛 시각으로 계산·거절한다
+                if (serverGroup && localPickup && (it.rentalTime !== (serverGroup.pickupTime ?? '') || it.returnTime !== (serverGroup.returnTime ?? ''))) {
+                  for (const reservationId of it.reservationIds) {
+                    const saved = await saveShipmentMethod(reservationId, localPickup, localReturn ?? localPickup, it.rentalTime, it.returnTime, effectiveForms(it).rental.addr, effectiveForms(it).rental.addrDetail, effectiveForms(it).rental.notes, effectiveForms(it).ret.notes, effectiveForms(it).rental.pickupPointId, effectiveForms(it).ret.pickupPointId, effectiveForms(it).rental.postalCode)
+                    if (!saved.success) {
+                      csToast.error(saved.errorMessage ?? '수령·반납 시간 저장에 실패했습니다. 다시 선택해주세요.')
+                      return
+                    }
+                  }
+                }
+                continue
+              }
               csToast.info('예약신청 재발행 중...')
               const newReservationIds: string[] = []
               // 대여 기간 유형 계산 — draft 승격 경로(durationTypeCo, 아래 참고)와 동일한
@@ -3652,7 +3706,7 @@
             // 뒤 주문연결 진행. 그룹당 1건이 아니라 그룹 내 모든 개별 예약id를 순회하며 그룹의
             // 공유 날짜/방식/기간유형을 각각 적용한다(병합된 그룹이라도 실제 재고배정은 여전히
             // 1예약행=1대 단위로 이뤄져야 하므로).
-            const checkedDraftItems = checkedItemsState.filter(it => groupsById.get(it.id)?.status === 'draft')
+            const checkedDraftItems = resubmit.fresh.filter(it => groupsById.get(it.id)?.status === 'draft')
             if (checkedDraftItems.length > 0) {
               const nowTimeCo = new Date()
               for (const it of checkedDraftItems) {
@@ -3786,9 +3840,7 @@
                 reservationIds: checkedIds,
                 couponIds:      selectedCouponIds,
                 points:         otPointsUsed,
-                // 2026-08-31: 여기서 고객에게 보여준 배송비를 그대로 주문에 합산 —
-                // 실결제 금액이 이 화면의 총액과 정확히 일치하도록 함
-                deliveryFee:    otDeliveryFee,
+                // 배송비는 보내지 않는다 — 서버가 저장된 방식·설정으로 계산한다
               }),
             }).catch((e) => { console.error('[cart] create-order 실패:', e); return null })
 
@@ -3816,6 +3868,16 @@
                 csToast.error(rejected.error ?? '배송 대여가 불가능한 옵션상품이 포함되어 있어 배송 방식으로 신청할 수 없습니다.')
                 return
               }
+              if (rejected?.code === 'INVALID_TIME' || rejected?.code === 'ZERO_RENTAL_FEE'
+                || rejected?.code === 'ORDER_ALREADY_SUBMITTED' || rejected?.code === 'DELIVERY_FEE_FAILED') {
+                csToast.error(rejected.error ?? '예약을 신청할 수 없습니다.')
+                // 임시예약은 이미 신청대기로 바뀌었다 — 화면 상태를 맞춰야 일정을 고쳐 다시 신청할 수 있다(선택값은 유지)
+                await invalidateAll()
+                return
+              }
+            }
+            if (createOrderRes.ok) {
+              rememberSubmitted(submittedLines, itemsState.filter(s => !s.deleted && s.checked), resubmitSignature)
             }
             // 서버가 사전검증에서 조건 미충족 쿠폰을 제외하고 주문을 다시 계산한 경우 — 화면에 보여준 금액과
             // 주문 금액이 달라지므로 신청완료로 넘어가지 않고 선택을 갱신해 다시 확인하게 한다.
@@ -3860,11 +3922,10 @@
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ orderId: created.orderId }),
                 }).catch(() => null)
-                const free = freeRes?.ok
-                  ? await freeRes.json().catch(() => null) as { ok?: boolean; successQuery?: string; couponError?: string | null } | null
-                  : null
-                if (!free?.ok || !free.successQuery) {
-                  csToast.error('주문 확정 중 오류가 발생했어요. 잠시 후 다시 시도해 주세요.')
+                const free = await freeRes?.json().catch(() => null) as { ok?: boolean; successQuery?: string; couponError?: string | null; code?: string; error?: string } | null | undefined
+                if (!freeRes?.ok || !free?.ok || !free.successQuery) {
+                  const consumeRejected = free?.code === 'COUPON_REJECTED' || free?.code === 'POINTS_REJECTED'
+                  csToast.error((consumeRejected && free?.error) || '주문 확정 중 오류가 발생했어요. 잠시 후 다시 시도해 주세요.')
                   return
                 }
                 if (free.couponError) csToast.warning('쿠폰이 적용되지 않았어요. 고객센터로 문의해 주세요.')

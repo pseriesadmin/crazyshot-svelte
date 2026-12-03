@@ -85,6 +85,11 @@ async function makeLink(mainId: string, optionId: string, o: { isFree: boolean; 
   })
 }
 
+async function makePrice(productId: string, price: number): Promise<void> {
+  const { error } = await admin.from('price_rules').insert({ product_id: productId, duration_type: '24h', price, is_active: true })
+  if (error) throw new Error(`price_rules 생성 실패: ${error.message}`)
+}
+
 type DraftRow = { success: boolean; reservation_id: number | null; error_message: string | null }
 
 /** 사용자 소유 예약을 만들고 product_id를 지정한 값(자식/부모)으로 맞춘 뒤 hold로 전환 */
@@ -141,45 +146,47 @@ describe('[TDD] set_reservation_options — 무료 링크 저장단가 0 강제 
     expect(await storedPrice(resId)).toBe(0)
   })
 
-  it('OF-3: 링크가 자식 id에만 있으면(잘못 저장된 링크) 무시 → 정가 그대로', async () => {
+  it('OF-3: 링크가 자식 id에만 있으면(잘못 저장된 링크) 연결 없음 → 저장하지 않는다', async () => {
     const client = await createSession()
     const main = await makeProduct('본상품', 1)
     const opt = await makeProduct('옵션', 1)
     await makeLink(main.childId as string, opt.parentId, { isFree: true })
     const resId = await makeReservation(client, main.parentId, main.childId as string)
     await saveOption(client, resId, opt.parentId, 5000)
-    expect(await storedPrice(resId)).toBe(5000)
+    expect(await storedPrice(resId)).toBeNull()
   })
 
-  it('OF-4: 다른 본상품에만 무료 링크가 있으면 이 본상품의 같은 옵션은 정가 (무료 번짐 차단)', async () => {
+  it('OF-4: 다른 본상품에만 무료 링크가 있으면 이 본상품의 같은 옵션은 24시간 요금 (무료 번짐 차단)', async () => {
     const client = await createSession()
     const main = await makeProduct('본상품', 1)
     const other = await makeProduct('다른본상품', 1)
     const opt = await makeProduct('옵션', 1)
     await makeLink(other.parentId, opt.parentId, { isFree: true })
     await makeLink(main.parentId, opt.parentId, { isFree: false })
+    await makePrice(opt.parentId, 5000)
     const resId = await makeReservation(client, main.parentId, main.childId as string)
-    await saveOption(client, resId, opt.parentId, 5000)
+    await saveOption(client, resId, opt.parentId, 1)
     expect(await storedPrice(resId)).toBe(5000)
   })
 
-  it('OF-5: 삭제된 무료 링크는 무료로 보지 않음 → 정가', async () => {
+  it('OF-5: 삭제된 링크는 연결 없음 → 저장하지 않는다', async () => {
     const client = await createSession()
     const main = await makeProduct('본상품', 1)
     const opt = await makeProduct('옵션', 1)
     await makeLink(main.parentId, opt.parentId, { isFree: true, deleted: true })
     const resId = await makeReservation(client, main.parentId, main.childId as string)
     await saveOption(client, resId, opt.parentId, 5000)
-    expect(await storedPrice(resId)).toBe(5000)
+    expect(await storedPrice(resId)).toBeNull()
   })
 
-  it('OF-6: 무료가 아닌 링크(is_free=false)는 저장 단가 그대로', async () => {
+  it('OF-6: 무료가 아닌 링크(is_free=false)는 화면 값이 아니라 24시간 요금', async () => {
     const client = await createSession()
     const main = await makeProduct('본상품', 1)
     const opt = await makeProduct('옵션', 1)
     await makeLink(main.parentId, opt.parentId, { isFree: false })
+    await makePrice(opt.parentId, 5000)
     const resId = await makeReservation(client, main.parentId, main.childId as string)
-    await saveOption(client, resId, opt.parentId, 5000)
+    await saveOption(client, resId, opt.parentId, 1)
     expect(await storedPrice(resId)).toBe(5000)
   })
 })

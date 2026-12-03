@@ -8,12 +8,11 @@
  * 처리 순서:
  *   1. 소유권 + hold 상태 검증
  *   2. parent_product_id 조회 (RLS 클라이언트)
- *   3. reservation_options 복사
+ *   3. 신청 완료(order_items 있음) 예약이면 거절 — 금액이 다시 계산되지 않으므로 예약 수정(edit-order)으로만 바꾼다
  *   4. create_hold_reservation_with_shipment (RLS — authenticated 필요)
- *   5. set_reservation_options (RLS — auth.uid() 검사 있음)
- *   6. reassign_order_item_reservation (service_role 전용 RPC)
- *   7. 구 예약 취소 (service_role)
- *   8. 성공 반환 { ok: true, newReservationId }
+ *   5. move_reservation_options (service_role 전용 — 옵션 줄을 수량·단가 그대로 이동, 실패하면 새 hold 취소·구 예약 유지)
+ *   6. 구 예약 취소 (service_role)
+ *   7. 성공 반환 { ok: true, newReservationId }
  */
 import { json } from '@sveltejs/kit'
 import { createClient } from '@supabase/supabase-js'
@@ -68,18 +67,19 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     return json({ ok: false, error: '상품 정보를 가져올 수 없습니다' }, { status: 500 })
   }
 
-  // 3. reservation_options 복사 (신규 hold에 그대로 이어붙일 용도)
-  const { data: optionRows } = await admin
-    .from('reservation_options')
-    .select('option_product_id, option_name, qty, unit_price')
+  // 3. 신청 완료 예약 차단 — 확인하지 못하면 진행하지 않는다
+  const { data: submitted, error: submittedError } = await admin
+    .from('order_items')
+    .select('id')
     .eq('reservation_id', oldReservationId)
+    .limit(1)
 
-  const optionsPayload = (optionRows ?? []).map((o: Record<string, unknown>) => ({
-    option_product_id: o.option_product_id ?? null,
-    option_name:       String(o.option_name),
-    qty:               Number(o.qty),
-    unit_price:        Number(o.unit_price),
-  }))
+  if (submittedError) {
+    return json({ ok: false, error: '예약 상태를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.' }, { status: 500 })
+  }
+  if ((submitted ?? []).length > 0) {
+    return json({ ok: false, error: '이미 신청한 예약은 마이페이지의 예약 수정에서 변경해 주세요.' }, { status: 409 })
+  }
 
   // 4. 신규 hold 생성 — RLS 클라이언트(locals.supabase)로 authenticated 경유
   // create_hold_reservation_with_shipment는 내부에서 auth.uid()를 사용하므로
@@ -114,23 +114,26 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
   const newReservationId = holdRow.reservation_id
 
-  // 5. reservation_options 복사 (RLS — auth.uid() 검사 있음, locals.supabase 사용)
-  if (optionsPayload.length > 0) {
-    await (locals.supabase.rpc as unknown as RpcFn)('set_reservation_options', {
-      p_reservation_id: newReservationId,
-      p_options:        optionsPayload,
-    })
-    // 실패해도 차단하지 않음 — 옵션 누락 경고는 클라이언트에서 처리
-  }
-
-  // 6. order_items 재연결 (service_role 전용 RPC)
-  await admin.rpc('reassign_order_item_reservation', {
+  // 5. 옵션 이동 — 실패하면 옵션이 빠진 채 재신청되지 않도록 새 hold 를 취소하고 구 예약을 남긴다
+  const { error: moveError } = await admin.rpc('move_reservation_options', {
+    p_user_id:            session.user.id,
     p_old_reservation_id: oldReservationId,
     p_new_reservation_id: newReservationId,
   })
-  // 실패해도 차단하지 않음 — order_items가 없으면 no-op
 
-  // 7. 구 예약 취소 (service_role)
+  if (moveError) {
+    await admin.rpc('update_reservation_status', {
+      p_reservation_id: newReservationId,
+      p_new_status:     'cancelled',
+    })
+    const outOfStock = moveError.message.includes('OPTION_STOCK_EXCEEDED')
+    return json(
+      { ok: false, error: outOfStock ? '옵션상품 재고가 부족해 변경하지 못했습니다.' : '옵션상품을 옮기지 못했습니다. 잠시 후 다시 시도해주세요.' },
+      { status: 409 }
+    )
+  }
+
+  // 6. 구 예약 취소 (service_role)
   await admin.rpc('update_reservation_status', {
     p_reservation_id: oldReservationId,
     p_new_status:     'cancelled',
