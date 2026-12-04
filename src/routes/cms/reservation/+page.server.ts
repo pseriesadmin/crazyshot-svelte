@@ -27,6 +27,7 @@ import { isAlreadyCanceledError } from '$lib/server/dheroCancelErrors'
 import { planOrderTransition, ORDER_LIFECYCLE_TARGETS, type OrderUnit } from '$lib/utils/orderStatusTransition'
 import { revertTarget, normalizeRevertReason } from '$lib/utils/rentalRevert'
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
+import { sendOrderChangeNotice, sendOrderStageNotice, orderProductLabel } from '$lib/server/orderUnitNotice'
 
 export interface RentalListRow {
   /** 고객이 취소했고 관리자 취소확인 전("예약취소" 배지·헤더 [예약취소]=취소확인) — /cms/rentals 로더가 부착 */
@@ -537,7 +538,12 @@ async function updateStatusCore(ctx: StatusCtx, reservationId: number, newStatus
     } catch { /* 채팅 알림 발송 실패는 무시 */ }
     // 상태 전환 푸시 알림 병행 발송 (채팅과 독립 — 실패해도 위 처리에 영향 없음)
     try {
-      await sendReservationLifecyclePush(admin, reservationId, notifyType)
+      // 여러 장비를 함께 취소하면 푸시·문자도 '대표 상품명 외 N개 상품'(대화카드와 같은 표기)
+      const bulk = newStatus === 'cancelled' && cancelledSiblingIds.length > 1
+      const rep = bulk ? Math.min(...cancelledSiblingIds) : reservationId
+      const label = bulk ? await orderProductLabel(admin, rep, cancelledSiblingIds.length) : undefined
+      if (label) await sendReservationLifecyclePush(admin, rep, notifyType, { productNameOverride: label })
+      else await sendReservationLifecyclePush(admin, reservationId, notifyType)
     } catch { /* 푸시 알림 발송 실패는 무시 */ }
   }
 
@@ -812,20 +818,8 @@ export const actions: Actions = {
       }
     } catch { /* fail-soft */ }
 
-    // 6. 채팅 알림 발송 — fail-soft
-    try {
-      await admin.rpc('send_rental_chat_notification_batch', {
-        p_reservation_ids: allReservationIds,
-        p_notify_type:     'payment_cancelled_reissue',
-      })
-    } catch { /* fail-soft */ }
-
-    // 7. 푸시 알림 발송 — fail-soft (각 예약별 독립)
-    for (const rid of allReservationIds) {
-      try {
-        await sendReservationLifecyclePush(admin, rid, 'payment_cancelled_reissue')
-      } catch { /* fail-soft */ }
-    }
+    // 6. 고객 안내(대화카드 1건 + 푸시 1건) — 장비 수와 무관하게 예약당 1회, fail-soft
+    await sendOrderChangeNotice(admin, reservationId, allReservationIds)
 
     return { ok: true }
   },
@@ -895,17 +889,10 @@ export const actions: Actions = {
       return fail(500, { message: failed[0]?.message ?? '처리 실패', failed })
     }
 
-    // 고객 알림 — 주문당 1회(대표 예약 기준, 채팅과 푸시는 독립이라 각각 fail-soft)
+    // 고객 알림 — 주문당 1회(대표 예약 기준, fail-soft). 앞서 QR 스캔 등으로 이미 안내한 단계면 다시 보내지 않는다
     const rep = processed.includes(reservationId) ? reservationId : processed[0]
     const notifyType = AUTO_NOTIFY[newStatus]
-    if (notifyType) {
-      try {
-        await admin.rpc('send_rental_chat_notification', { p_reservation_id: rep, p_notify_type: notifyType })
-      } catch { /* 채팅 알림 발송 실패는 무시 */ }
-      try {
-        await sendReservationLifecyclePush(admin, rep, notifyType)
-      } catch { /* 푸시 알림 발송 실패는 무시 */ }
-    }
+    if (notifyType) await sendOrderStageNotice(admin, rep, newStatus, notifyType, processed)
 
     // 두발히어로 — 주문당 1회(성공한 상품 기준, fail-soft)
     const dh = await triggerDheroForTransition(admin, processed, newStatus)

@@ -29,6 +29,7 @@
   import { calcShippingFee, calcShippingDiscountRate, applyShippingDiscount, isRoundTripShippingFee, isFreeDeliveryCouponBlocked, computeReturnVisibleTabs, type ShippingFeeItem, type DeliveryFeeDiscountTier, type DiscountConditionItem } from '$lib/utils/cartShippingFee';
   import { calcRentalDays, calcRentalFee, calcFirstDayFee, hasFullRentalDay, calcRentalPeriodParts, computeCartTotalMinutes, calcHolidayExtension, calcHolidayExtraFee, calcOptionsHolidayExtraFee } from '$lib/utils/cartRentalFee';
   import { toDeliveryMethod, isMethodSelectionValid } from '$lib/utils/cartMethodSelection';
+  import { syncItemsWithGroups } from '$lib/utils/cartLineGrouping'
   import { fireAndLog } from '$lib/utils/fireAndLog';
   import { buildEditOrderLines, buildEditOrderBody, formatAmountChangedToast, type EditLineInput, type EditLineValues } from '$lib/utils/cartEditMode';
   import { planFollowOptionSync, withFollowOptionQty } from '$lib/utils/followOptionSync';
@@ -317,7 +318,6 @@
       // 대여기간유형 저장 실패는 결제·재고 확정을 막을 정도로 치명적이지 않으므로 비차단 경고만
       csToast.error('대여기간유형 저장에 실패했습니다. CMS에 문의해주세요.')
     }
-    fireAndLog('notify-hold', '/api/checkout/notify-hold', { reservationId: row.reservation_id })
     applyQtyOverride(line.canonicalReservationId, line.qty + 1, [...line.reservationIds, String(row.reservation_id)], consumeDelta)
     return true
   }
@@ -1236,7 +1236,7 @@
   $effect(() => {
     const groups = effectiveLineGroups
     const prev = untrack(() => itemsState)
-    itemsState = groups.map(group => prev.find(it => it.id === group.canonicalReservationId) ?? newItemState(group.canonicalReservationId, group.startDate ?? '', group.endDate ?? '', {
+    itemsState = syncItemsWithGroups(groups, prev, (group) => newItemState(group.canonicalReservationId, group.startDate ?? '', group.endDate ?? '', {
       pickupMethod: group.pickupMethod, returnMethod: group.returnMethod,
       pickupTime: group.pickupTime, returnTime: group.returnTime,
       durationType: group.durationType,
@@ -3601,6 +3601,8 @@
           // 본인증명 등록요청 카드는 이 화면에서 보내지 않는다(2026-10-26, Stephen 확정) — 관리자가 '예약승인'을 실행할 때만 발송된다.
           // 서류가 미등록·승인 대기여도 예약신청을 막지 않는다(Migration #716).
           isConfirming = true
+          // 서버의 예약 상태를 바꾸기 시작한 뒤 접수 전에 중단되면 true — finally 에서 화면을 다시 읽는다
+          let reloadOnAbort = false
           try {
             // 수량(±) 디바운스 창이 남아있는 상태로 제출하면 방금 누른 클릭이 실제 예약행으로
             // 반영되기 전에 checkedIds가 먼저 계산돼 최신 수량이 누락될 수 있다 — 반드시 먼저
@@ -3687,6 +3689,7 @@
                 continue
               }
               csToast.info('예약신청 재발행 중...')
+              reloadOnAbort = true
               const newReservationIds: string[] = []
               // 대여 기간 유형 계산 — draft 승격 경로(durationTypeCo, 아래 참고)와 동일한
               // 720분(12시간) 임계값 기준(2026-09-06 QA 지적 수정 — 기존엔 "당일이면 무조건
@@ -3725,11 +3728,6 @@
                   return
                 }
                 newReservationIds.push(String(reissueTyped.newReservationId))
-                // 2026-09-10(Stephen 확정) — 재발행으로 신규 등록된 예약도 draft→hold 승격
-                // (위 promote_draft_reservation 분기, notify-hold 호출 참고)과 동일하게
-                // "예약 신청 확인"(reservation_hold) 채팅 알림을 발송해야 한다 — 기존엔 구
-                // 예약을 취소만 하고 신규 예약에 대한 알림이 전혀 발송되지 않던 결함.
-                if (!directPay) fireAndLog('notify-hold', '/api/checkout/notify-hold', { reservationId: reissueTyped.newReservationId })
               }
               // itemsState의 해당 그룹 reservationIds를 신규 값으로 교체
               itemsState = itemsState.map(s =>
@@ -3821,6 +3819,7 @@
                   // 대여 라인은 고객이 선택한 it.rentalDate/it.returnDate 유지(F2 회귀 방지).
                   const startDateCo = purchaseDatesCo ? purchaseDatesCo.startDate : it.rentalDate
                   const endDateCo   = purchaseDatesCo ? purchaseDatesCo.endDate   : it.returnDate
+                  reloadOnAbort = true
                   const { data: promoteRows, error: promoteError } = await (supabase.rpc as unknown as PromoteRpcFn)('promote_draft_reservation', {
                     p_reservation_id: Number(reservationId),
                     p_start_date:     startDateCo,
@@ -3856,20 +3855,18 @@
                     // 체크아웃은 계속 진행하되, 완전 무음 처리 대신 비차단 경고로 알린다(QA 발견, 2026-09-01).
                     csToast.error('대여기간유형 저장에 실패했습니다. CMS에 문의해주세요.')
                   }
-                  // 채팅 알림 발송 (draft 생성 시 미발송 → 승격 성공 시점에 최초 발송 — FE-2 STEP4 참고)
-                  // 직접결제(판매전용 단독)는 결제 전 "예약신청 완료" 카드를 보내지 않는다 — 결제 후 승인 알림만 발송
-                  if (!directPay) fireAndLog('notify-hold', '/api/checkout/notify-hold', { reservationId: Number(reservationId) })
                 }
               }
             }
-            // 신청(hold) 시점 주문(orders/order_items) 연결 — CMS "대여정보" 탭 통합 표시 기반
-            // 마련(TASK.md 2026-08-17). 이번 제출에 포함된 전체 id(방금 승격된 것 + 이미 hold였던
-            // 체크 항목) 기준. 표시 편의 기능이라 실패해도 예약/체크아웃 흐름을 막지 않는다.
+            // 신청(hold) 시점 주문(orders/order_items) 연결 — 한 번에 신청한 장비 전체(방금 승격된 것 + 이미
+            // hold였던 체크 항목)를 하나의 예약(예약번호 1개)으로 묶는다. 접수안내도 서버가 이 연결 뒤에 1회 보낸다.
+            // 연결에 실패하면 번호가 장비별로 남으므로 신청완료로 넘어가지 않는다.
             // 2026-08-24: 장바구니에서 고른 쿠폰/포인트도 함께 저장(Migration 340,
             // orders.selected_coupon_id/selected_points) — 계약서명 페이지(/contract/[token])
             // 진입 시 이 값을 다시 읽어 자동으로 미리 선택된 상태로 보여준다.
             // 2026-10-01(쿠폰 다중 선택): 단일값 대신 선택한 쿠폰 전체를 배열로 전송
             const selectedCouponIds = [...otSelectedCouponIds]
+            reloadOnAbort = true
             const createOrderRes = await fetch('/api/reservations/create-order', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -3910,14 +3907,17 @@
                 || rejected?.code === 'PRICE_BLOCKED' || rejected?.code === 'OPTION_REQUIRED'
                 || rejected?.code === 'OPTION_SINGLE_SELECT' || rejected?.code === 'OPTION_QTY_LIMIT') {
                 csToast.error(rejected.error ?? '예약을 신청할 수 없습니다.')
-                // 임시예약은 이미 신청대기로 바뀌었다 — 화면 상태를 맞춰야 일정을 고쳐 다시 신청할 수 있다(선택값은 유지)
-                await invalidateAll()
                 return
               }
             }
-            if (createOrderRes.ok) {
-              rememberSubmitted(submittedLines, itemsState.filter(s => !s.deleted && s.checked), resubmitSignature)
+            if (!createOrderRes.ok) {
+              const failed = await createOrderRes.clone().json().catch(() => null) as { code?: string; error?: string } | null
+              csToast.error(failed?.code && failed.error ? failed.error : '예약 신청을 마치지 못했어요. 다시 신청해 주세요.')
+              return
             }
+            // 접수가 끝났다 — 이후 중단(쿠폰 재확인·결제)은 화면의 줄을 그대로 두고 다시 누르게 한다
+            reloadOnAbort = false
+            rememberSubmitted(submittedLines, itemsState.filter(s => !s.deleted && s.checked), resubmitSignature)
             // 서버가 사전검증에서 조건 미충족 쿠폰을 제외하고 주문을 다시 계산한 경우 — 화면에 보여준 금액과
             // 주문 금액이 달라지므로 신청완료로 넘어가지 않고 선택을 갱신해 다시 확인하게 한다.
             if (createOrderRes.ok) {
@@ -4048,6 +4048,8 @@
           } catch {
             csToast.error('네트워크 오류가 발생했습니다.')
           } finally {
+            // 접수 전에 중단됐으면 임시예약이 이미 신청대기로 바뀌었을 수 있다 — 서버 상태로 다시 읽어야 다시 신청할 수 있다
+            if (reloadOnAbort) await invalidateAll()
             isConfirming = false
           }
         }}

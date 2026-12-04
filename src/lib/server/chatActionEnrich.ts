@@ -10,6 +10,7 @@
 //           COUPON_GIFT_CARD, SHIPMENT_TRACKING_CARD, PAYMENT_REQUEST_CARD(연체료)
 //           — 나머지는 기본 페이로드 반환.
 
+import { loadLateFeeGroup, unpaidTotal } from '$lib/server/lateFeeGroup'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ActionPayload } from '$lib/types/chat'
 import { getTrackingStatus } from '$lib/server/courierTracking'
@@ -370,13 +371,20 @@ async function enrichPaymentRequestCard(
     return { ...base, is_expired: true }
   }
 
-  const fee = feeRaw as { id: string; fee_amount: number; hours_late: number }
+  const fee = feeRaw as { id: string; reservation_id: number; fee_amount: number; hours_late: number }
+
+  // 결제는 예약(주문) 단위 — 카드 금액도 그 예약의 미납 합계(확인 실패 시 이 건 금액)
+  let amount = fee.fee_amount
+  try {
+    const total = unpaidTotal(await loadLateFeeGroup(admin, fee.reservation_id))
+    if (total > 0) amount = total
+  } catch { /* 합계 확인 실패 — 단건 금액 */ }
 
   return {
     ...base,
     is_expired: false,
     late_fee_id: fee.id,
-    fee_amount:  fee.fee_amount,
+    fee_amount:  amount,
     hours_late:  fee.hours_late,
     action_url:  `/pay/late-fee/${fee.id}`,
   }

@@ -13,7 +13,7 @@
 //   - AUTO_NOTIFY 매핑: 수동 버튼(updateStatus)과 동일한 알림 타입 사용
 
 import { nextStatus } from '$lib/utils/rentalTransition'
-import { sendReservationLifecyclePush } from '$lib/server/push'
+import { sendOrderStageNotice } from '$lib/server/orderUnitNotice'
 import { awardOnTimeReturnPoints } from '$lib/server/awardOnTimeReturnPoints'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -108,11 +108,8 @@ export async function maybeAutoAdvanceOnDheroDelivered(
       const alreadySent = notifyDedup ? notifyDedup.sent.has(`${newStatus}:${notifyDedup.key}`) : false
       if (notifyType && !alreadySent) {
         if (notifyDedup) notifyDedup.sent.add(`${newStatus}:${notifyDedup.key}`)
-        await admin.rpc('send_rental_chat_notification', {
-          p_reservation_id: reservationId,
-          p_notify_type:    notifyType,
-        })
-        await sendReservationLifecyclePush(admin as Parameters<typeof sendReservationLifecyclePush>[0], reservationId, notifyType)
+        // 수동 조회와 크론이 장비를 나눠 처리해도 예약당 1회
+        await sendOrderStageNotice(admin as unknown as Parameters<typeof sendOrderStageNotice>[0], reservationId, newStatus, notifyType)
       }
     } catch (notifyErr) {
       console.error(

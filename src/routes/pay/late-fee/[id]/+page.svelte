@@ -30,6 +30,8 @@
     try {
       const res = await fetch(`/api/checkout/late-fee/${data.lateFee.id}/pay-mock`, {
         method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expected_total: data.total }),
       })
       const json = await res.json() as { success: boolean; error?: string }
       if (!res.ok || !json.success) {
@@ -71,13 +73,23 @@
         <span class="label">반납 예정일</span>
         <span class="value">{formatDate(data.lateFee.end_date)}</span>
       </div>
-      <div class="row">
-        <span class="label">연체 시간</span>
-        <span class="value highlight">{data.lateFee.hours_late}시간</span>
-      </div>
+      {#if data.lines.length > 1}
+        <!-- 장비별 내역 — 결제는 합계 한 번 -->
+        {#each data.lines as line (line.id)}
+          <div class="row line-row">
+            <span class="label line-name">{line.product_name} · {line.hours_late}시간</span>
+            <span class="value">{line.fee_amount.toLocaleString()}원</span>
+          </div>
+        {/each}
+      {:else}
+        <div class="row">
+          <span class="label">연체 시간</span>
+          <span class="value highlight">{data.lines[0]?.hours_late ?? data.lateFee.hours_late}시간</span>
+        </div>
+      {/if}
       <div class="row amount-row">
         <span class="label">연체료</span>
-        <span class="value amount">{data.lateFee.fee_amount.toLocaleString()}원</span>
+        <span class="value amount">{data.total.toLocaleString()}원</span>
       </div>
     </div>
 
@@ -99,7 +111,7 @@
         disabled={isPaying}
         aria-label="연체료 결제하기"
       >
-        {isPaying ? '처리 중...' : `${data.lateFee.fee_amount.toLocaleString()}원 결제하기`}
+        {isPaying ? '처리 중...' : `${data.total.toLocaleString()}원 결제하기`}
       </button>
       <p class="notice">결제 후 취소는 불가합니다. 결제 전 금액을 확인해 주세요.</p>
     {/if}
@@ -192,6 +204,15 @@
 
   .value.highlight {
     color: var(--cs-orange);
+  }
+
+  .line-row {
+    gap: 12px;
+  }
+
+  .line-name {
+    min-width: 0;
+    line-height: 1.4;
   }
 
   .amount-row {

@@ -217,3 +217,17 @@ export function groupCartLineItems(items: GroupableLineItem[]): CartLineGroup[] 
     }
   })
 }
+
+/**
+ * 서버에서 다시 읽은 카드 묶음에 화면 상태를 맞춘다. 같은 카드의 선택·입력값은 유지하되 예약번호 목록은 항상 새 묶음을 따른다
+ * (일부만 접수되면 카드가 갈라지는데, 옛 목록을 남기면 번호가 겹치고 취소된 번호까지 전송돼 재신청이 계속 실패한다).
+ */
+export function syncItemsWithGroups<
+  G extends { canonicalReservationId: string; reservationIds: string[] },
+  T extends { id: string; reservationIds: string[] },
+>(groups: G[], prev: T[], create: (group: G) => T): T[] {
+  return groups.map((group) => {
+    const kept = prev.find((item) => item.id === group.canonicalReservationId)
+    return kept ? { ...kept, reservationIds: group.reservationIds } : create(group)
+  })
+}
