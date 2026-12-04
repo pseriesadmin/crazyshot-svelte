@@ -1,5 +1,6 @@
 import { requireMenuAccessAction } from '$lib/server/requireMenuAccess'
 import { redirect, fail } from '@sveltejs/kit'
+import { parsePriceDisplayMode, priceDisplayModeError } from '$lib/utils/priceDisplayMode'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
@@ -260,6 +261,7 @@ export const actions: Actions = {
     const salePriceParsed = parseInt(salePriceRaw, 10)
     const salePrice = salePriceRaw === '' || isNaN(salePriceParsed) ? null : salePriceParsed
     const saleOnly = form.get('sale_only') === 'true'
+    const priceDisplayMode = parsePriceDisplayMode(form.get('price_display_mode'))
     // 2026-09-29 Stephen 정책 확정: "결합상품" 분류는 등록 시점에만 결정하고 영구 고정한다
     // (기존 단일상품에 결합상품을 추가해 결합상품으로 전환하는 것은 금지 — ProductDetailPanel의
     // '결합상품' 탭 노출 여부가 이 컬럼으로 게이팅됨).
@@ -289,6 +291,11 @@ export const actions: Actions = {
     if (saleOnly && (salePrice === null || salePrice <= 0))
       return fail(400, { error: '판매전용 상품은 판매금액이 필수입니다.' })
 
+    const modeError = priceDisplayModeError(priceDisplayMode, {
+      price12h: price12hPre || null, price24h: price24hPre || null, saleOnly,
+    })
+    if (modeError) return fail(400, { error: modeError })
+
     const { data: product, error: productError } = await admin
       .from('products')
       .insert({
@@ -306,6 +313,7 @@ export const actions: Actions = {
         is_bundle_product: isBundleProduct,
         sale_price: salePrice,
         sale_only: saleOnly,
+        price_display_mode: priceDisplayMode,
         content_blocks,
         keywords,
         manual_files,

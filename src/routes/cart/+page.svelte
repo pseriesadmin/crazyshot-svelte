@@ -32,6 +32,8 @@
   import { fireAndLog } from '$lib/utils/fireAndLog';
   import { buildEditOrderLines, buildEditOrderBody, formatAmountChangedToast, type EditLineInput, type EditLineValues } from '$lib/utils/cartEditMode';
   import { planFollowOptionSync, withFollowOptionQty } from '$lib/utils/followOptionSync';
+  import { cartPolicyBlockMessage } from '$lib/utils/cartPolicyBlocker';
+  import { parsePriceDisplayMode, priceDisplayLabel } from '$lib/utils/priceDisplayMode';
   import { deriveCartMode, getPurchaseReservationDates, isRentalLine } from '$lib/utils/cartPurchaseMode';
   import {
     resolveParentProductId,
@@ -1158,10 +1160,10 @@
 
   // ── 서버 데이터 추출 (PageData는 +page.ts 기준이므로 server 필드는 캐스트 필요)
   // datesSet 등 canProceed 조건이 라인아이템 목록을 참조하므로 Footer 섹션보다 앞에 선언
-  type ProductRow = { id: string; name: string; category: string; brand: string | null; slug: string; image_urls: string[]; is_active: boolean; shipping_round_trip?: boolean | null; shipping_delivery?: boolean | null; shipping_return?: boolean | null; sale_only?: boolean | null; sale_price?: number | null }
+  type ProductRow = { id: string; name: string; category: string; brand: string | null; slug: string; image_urls: string[]; is_active: boolean; shipping_round_trip?: boolean | null; shipping_delivery?: boolean | null; shipping_return?: boolean | null; sale_only?: boolean | null; sale_price?: number | null; price_display_mode?: string | null }
   type UserCouponExt = { id: string; coupon_id: string; first_viewed_at: string | null; badgeLinked?: boolean; coupons: { id: string; code: string; type: string; discount_type: string; discount_value: number; display_name: string | null; allow_stacking: boolean; allow_coupon_stacking: boolean; discount_scope?: string; valid_until: string | null; validity_type: string; valid_days: number | null; max_discount_amount: number | null; allow_with_points: boolean; min_purchase_amount: number; min_rental_amount: number; min_rental_days: number; is_walk_in_only: boolean; applies_to_rental?: boolean; applies_to_sale?: boolean } | null }
   type PriceRuleExt = { price12h: number | null; price24h: number | null; deposit: number | null }
-  type CartLineItemOption = { optionProductId: string | null; name: string; qty: number; unitPrice: number; unitPrice12h: number | null; imageUrl: string | null; deliveryRentalDisabled: boolean; isRequired: boolean; minSelectRequired: boolean; qtyFollowsMain: boolean; isFree?: boolean }
+  type CartLineItemOption = { optionProductId: string | null; name: string; qty: number; unitPrice: number; unitPrice12h: number | null; imageUrl: string | null; deliveryRentalDisabled: boolean; isRequired: boolean; minSelectRequired: boolean; qtyFollowsMain: boolean; isFree?: boolean; limitToMainQty?: boolean; singleSelect?: boolean }
   type CartLineItem = { reservationId: string; productId: string | null; product: ProductRow | null; price12h: number | null; price24h: number | null; deposit: number | null; startDate: string; endDate: string; pickupMethod: string | null; returnMethod: string | null; pickupTime: string | null; returnTime: string | null; durationType: string | null; options: CartLineItemOption[]; status: string }
   // 2026-08-28: 동일 부모상품 중복담기 병합 — 서버(cartLineGrouping.ts groupCartLineItems)가
   // 예약행(재고단위) 여러 건을 하나의 그룹으로 묶어 내려준다. qty=reservationIds.length,
@@ -1683,22 +1685,33 @@
   //   · 12h만 null → 24시간 단위 올림 계산(calcRentalFee halfDayPrice=null, 서버 Migration 584와 동일)
   // 2026-08-28: 그룹 병합 이후 카드 렌더링은 전부 CartLineGroup 기준으로 동작
   function itemRate24h(line: CartLineGroup | undefined): number | null {
-    if (!line) return null
+    if (!line || isOptionsOnlyLine(line)) return null
     return sdPriceRules[line.productId ?? '']?.price24h ?? line.price24h ?? null
   }
   function itemRate12h(line: CartLineGroup | undefined): number | null {
-    if (!line) return null
+    if (!line || isOptionsOnlyLine(line)) return null
     return sdPriceRules[line.productId ?? '']?.price12h ?? line.price12h ?? null
   }
   // 대여 라인인데 24h 요금이 없는 경우 — 대여요금 산정 불가("요금 미정"). 구매(판매전용) 라인은 대상 아님.
+  function itemPriceMode(line: CartLineGroup | undefined) {
+    return parsePriceDisplayMode(line?.product?.price_display_mode)
+  }
+  // '옵션상품담기' — 본상품 요금 없이 옵션 요금만 청구한다(옵션의 12시간 계산은 유지)
+  function isOptionsOnlyLine(line: CartLineGroup | undefined): boolean {
+    return itemPriceMode(line) === 'options_only'
+  }
   function itemPriceUnset(line: CartLineGroup | undefined): boolean {
-    if (!line || !isRentalLine(line.durationType ?? null)) return false
+    if (!line || !isRentalLine(line.durationType ?? null) || itemPriceMode(line)) return false
     return itemRate24h(line) === null
   }
   // 카드 요금 표시용 — 구매 라인은 실제 판매금액, 대여 라인은 등록된 24h/12h 실값(없으면 null)
   function itemPriceDisplay(line: CartLineGroup | undefined):
     | { kind: 'purchase'; price: number }
-    | { kind: 'rental'; day: number | null; half: number | null } {
+    | { kind: 'rental'; day: number | null; half: number | null }
+    | { kind: 'mode'; label: string }
+    | { kind: 'blank' } {
+    if (priceDisplayLabel(itemPriceMode(line))) return { kind: 'mode', label: priceDisplayLabel(itemPriceMode(line)) }
+    if (isOptionsOnlyLine(line)) return { kind: 'blank' }
     if (line?.durationType === 'purchase') return { kind: 'purchase', price: line.product?.sale_price ?? 0 }
     return { kind: 'rental', day: itemRate24h(line), half: itemRate12h(line) }
   }
@@ -1776,7 +1789,7 @@
     return Math.max(fullFee - extensionDays * r24, 0)
   }
   function itemDeposit(line: CartLineGroup | undefined): number {
-    if (!line) return 0
+    if (!line || isOptionsOnlyLine(line)) return 0
     return sdPriceRules[line.productId ?? '']?.deposit ?? line.deposit ?? 0
   }
   // 옵션상품 금액 합계 — 2026-09-03(Stephen 확정, 2026-08-18 결정 번복): 옵션도 본상품과
@@ -1818,7 +1831,7 @@
       dailyPrice: o.unitPrice,
       // 본상품이 12h 요금 없음이면 옵션도 본상품과 동일하게 24시간 단위 올림 일수를 따른다
       // (서버 compute_reservation_line_amount는 옵션에 본상품의 v_days·v_has_half를 그대로 쓴다)
-      halfDayPrice: itemRate12h(line) === null ? null : o.unitPrice12h,
+      halfDayPrice: itemRate12h(line) === null && !isOptionsOnlyLine(line) ? null : o.unitPrice12h,
       deliveryLocked: isDeliveryTypeMethod(it.opts.rentalMethod),
     })
     const extensionDays = ext.pickupExtraDays + ext.returnExtraDays
@@ -1838,7 +1851,7 @@
     it: { rentalDate: string; returnDate: string; rentalTime: string; returnTime: string; opts: { rentalMethod: DeliveryMethod | null; returnMethod: DeliveryMethod | null } },
   ): number {
     if (!line || line.durationType === 'purchase') return 0
-    const r24 = itemRate24h(line)
+    const r24 = itemRate24h(line) ?? (isOptionsOnlyLine(line) ? 0 : null)
     if (r24 === null) return 0
     const ext = itemHolidayExtension(it)
     const units = Math.max(line.qty ?? 1, 1)
@@ -1866,9 +1879,9 @@
     const total = rent + itemOptionsAmount(line, it)
     // units(수량 N대): 서버와 동일 — 옵션은 대표 예약 1건에만 있어 나머지 N-1대는 본상품만 계산(2026-10-11 정정)
     if (line.durationType === 'purchase') return rent * (units - 1) + total
-    const r24 = itemRate24h(line)
+    const r24 = itemRate24h(line) ?? (isOptionsOnlyLine(line) ? 0 : null)
     if (r24 === null) return 0
-    const r12 = itemRate12h(line)
+    const r12 = itemRate12h(line) ?? (isOptionsOnlyLine(line) ? 0 : null)
     const ext = itemHolidayExtension(it)
     const feeInput = {
       startDate: ext.effectiveStart,
@@ -2147,6 +2160,10 @@
       csToast.error('예약 가능한 재고가 없습니다.')
       return
     }
+    if (line.options.some(o => o.optionProductId === optionProductId && o.limitToMainQty && newQty > o.qty) && newQty > line.qty) {
+      csToast.error('옵션 수량은 상품 수량을 넘을 수 없습니다.')
+      return
+    }
     if (data.isEditMode) {
       // 예약정보 수정 모드: 서버에 바로 저장하지 않고 화면 상태에만 반영(저장 때 줄의 옵션으로 전송)
       editOptionOverrides = { ...editOptionOverrides, [line.canonicalReservationId]: line.options.map(o => o.optionProductId === optionProductId ? { ...o, qty: newQty } : o) }
@@ -2352,6 +2369,19 @@
   const priceUnsetBlocked = $derived(
     itemsState.some(it => !it.deleted && it.checked && itemPriceUnset(groupsById.get(it.id)))
   )
+  // 입고예정·가격문의 / 옵션상품담기 유료 옵션 필수 / 단일 선택 / 수량 제한 — 서버 규칙과 동일(cartPolicyBlocker)
+  const policyBlockMessage = $derived(cartPolicyBlockMessage(
+    itemsState.filter(it => !it.deleted && it.checked).flatMap(it => {
+      const line = groupsById.get(it.id)
+      if (!line) return []
+      return [{
+        mainId: resolveParentProductId(line.product) ?? line.canonicalReservationId,
+        priceDisplayMode: line.product?.price_display_mode,
+        qty: line.qty,
+        options: line.options,
+      }]
+    })
+  ))
   const deliveryAreaBlocked = $derived(
     itemsState.some(it => {
       if (it.deleted || !it.checked) return false
@@ -2365,7 +2395,7 @@
       && !isDeliveryTypeMethod(it.opts.rentalMethod)
       && isReturnNotAfterPickup(it.rentalDate, it.rentalTime, it.returnDate, it.returnTime))
   )
-  const readyToSubmit = $derived(canProceed && formsComplete && methodSelectionValid && !priceUnsetBlocked && !deliveryAreaBlocked && !returnTimeNotAfterPickup)
+  const readyToSubmit = $derived(canProceed && formsComplete && methodSelectionValid && !priceUnsetBlocked && !policyBlockMessage && !deliveryAreaBlocked && !returnTimeNotAfterPickup)
 
   // 제출이 막힌 이유를 구체적으로 안내(2026-10-05) — "미입력 항목을 확인하세요" 한 문구 대신 화면 위→아래 순서로 첫 번째 빠진 항목을 알린다.
   // 판정은 readyToSubmit 구성요소(datesSet·pickupPointsSet·formsComplete·methodSelectionValid·deadlineOk·priceUnsetBlocked·agreed)와 같은 기준.
@@ -2398,7 +2428,7 @@
       hasItems, methodInvalid: !methodSelectionValid,
       rentalDateMissing, rentalTimeMissing, returnDateMissing, returnTimeMissing,
       rentalPointMissing, returnPointMissing, rentalFormMissing, returnFormMissing, returnTimeNotAfterPickup,
-      deadlineOk, priceUnset: priceUnsetBlocked, agreed,
+      deadlineOk, priceUnset: priceUnsetBlocked, policyMessage: policyBlockMessage, agreed,
       methodLeg: bulkOpts.rentalMethod ? 'return_' : 'rental',
     }
   }
@@ -2930,7 +2960,7 @@
       .filter(it => !it.deleted && it.checked)
       .map(it => groupsById.get(it.id))
       .filter(line => !!line && isRentalLine(line.durationType ?? null))
-    return lines.length > 0 && lines.every(line => itemRate12h(line) === null)
+    return lines.length > 0 && lines.every(line => itemRate12h(line) === null && !isOptionsOnlyLine(line))
   })
   const otRentalPeriodParts = $derived(calcRentalPeriodParts(otTotalMinutes, !otAllLinesHalfless))
   const otHasPurchaseItem = $derived(
@@ -3552,6 +3582,9 @@
       {#if priceUnsetBlocked}
         <p class="footer-method-warning">요금이 등록되지 않은 상품이 있어 예약 신청할 수 없습니다. 해당 상품을 선택 해제하거나 삭제해 주세요.</p>
       {/if}
+      {#if policyBlockMessage}
+        <p class="footer-method-warning">{policyBlockMessage}</p>
+      {/if}
       <button
         class="footer-cta"
         class:footer-cta-active={readyToSubmit && !isConfirming}
@@ -3873,7 +3906,9 @@
                 return
               }
               if (rejected?.code === 'INVALID_TIME' || rejected?.code === 'ZERO_RENTAL_FEE'
-                || rejected?.code === 'ORDER_ALREADY_SUBMITTED' || rejected?.code === 'DELIVERY_FEE_FAILED') {
+                || rejected?.code === 'ORDER_ALREADY_SUBMITTED' || rejected?.code === 'DELIVERY_FEE_FAILED'
+                || rejected?.code === 'PRICE_BLOCKED' || rejected?.code === 'OPTION_REQUIRED'
+                || rejected?.code === 'OPTION_SINGLE_SELECT' || rejected?.code === 'OPTION_QTY_LIMIT') {
                 csToast.error(rejected.error ?? '예약을 신청할 수 없습니다.')
                 // 임시예약은 이미 신청대기로 바뀌었다 — 화면 상태를 맞춰야 일정을 고쳐 다시 신청할 수 있다(선택값은 유지)
                 await invalidateAll()
@@ -4163,6 +4198,11 @@
                   <span class="price-amount">{fmtKrw(pd.price * (line?.qty ?? 1))}</span>
                   <span class="price-currency">원</span>
                 </div>
+              {:else if pd.kind === 'mode'}
+                <div class="price-unit">
+                  <span class="price-amount">{pd.label}</span>
+                </div>
+              {:else if pd.kind === 'blank'}
               {:else if pd.day === null}
                 <div class="price-unit">
                   <span class="price-amount">요금 미정</span>
@@ -4252,7 +4292,7 @@
                     <div class="opt-qty-ctrl">
                       <button class="opt-qty-arrow" onclick={() => updateOptionQty(item.id, line, opt.optionProductId, opt.qty - 1)} disabled={opt.qty <= 1 || opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}`} aria-label="옵션 수량 감소">−</button>
                       <span class="opt-qty-num">{opt.qty}</span>
-                      <button class="opt-qty-arrow" onclick={() => updateOptionQty(item.id, line, opt.optionProductId, opt.qty + 1)} disabled={opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}` || opt.qty >= stockCapFor(opt.optionProductId)} aria-label="옵션 수량 증가">+</button>
+                      <button class="opt-qty-arrow" onclick={() => updateOptionQty(item.id, line, opt.optionProductId, opt.qty + 1)} disabled={opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}` || opt.qty >= stockCapFor(opt.optionProductId) || (opt.limitToMainQty && opt.qty >= (line?.qty ?? 1))} aria-label="옵션 수량 증가">+</button>
                     </div>
                   </div>
                   <BundleComponentToggle
@@ -4306,6 +4346,11 @@
                   <span class="price-amount">{fmtKrw(pd.price * (line?.qty ?? 1))}</span>
                   <span class="price-currency">원</span>
                 </div>
+              {:else if pd.kind === 'mode'}
+                <div class="price-unit">
+                  <span class="price-amount">{pd.label}</span>
+                </div>
+              {:else if pd.kind === 'blank'}
               {:else if pd.day === null}
                 <div class="price-unit">
                   <span class="price-amount">요금 미정</span>
@@ -4393,7 +4438,7 @@
                   <div class="opt-qty-ctrl">
                     <button class="opt-qty-arrow" onclick={(e) => { e.stopPropagation(); updateOptionQty(item.id, line, opt.optionProductId, opt.qty - 1) }} disabled={opt.qty <= 1 || opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}`} aria-label="옵션 수량 감소">−</button>
                     <span class="opt-qty-num">{opt.qty}</span>
-                    <button class="opt-qty-arrow" onclick={(e) => { e.stopPropagation(); updateOptionQty(item.id, line, opt.optionProductId, opt.qty + 1) }} disabled={opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}` || opt.qty >= stockCapFor(opt.optionProductId)} aria-label="옵션 수량 증가">+</button>
+                    <button class="opt-qty-arrow" onclick={(e) => { e.stopPropagation(); updateOptionQty(item.id, line, opt.optionProductId, opt.qty + 1) }} disabled={opt.qtyFollowsMain || pendingOptionKey === `${item.id}:${opt.optionProductId}` || opt.qty >= stockCapFor(opt.optionProductId) || (opt.limitToMainQty && opt.qty >= (line?.qty ?? 1))} aria-label="옵션 수량 증가">+</button>
                   </div>
                 </div>
                 <BundleComponentToggle

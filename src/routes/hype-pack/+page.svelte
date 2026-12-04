@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { priceDisplayLabel } from '$lib/utils/priceDisplayMode'
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import HypePackBannerModal from '$lib/components/hype-pack/HypePackBannerModal.svelte'
   import HypePackThemeGroupModal from '$lib/components/hype-pack/HypePackThemeGroupModal.svelte'
   import { truncateKeywordLabel } from '$lib/utils/keywordDisplay'
+  import { HYPE_PACK_PAGE_TITLE, HYPE_PACK_META_DESCRIPTION } from '$lib/utils/pageMeta'
+  import SeoHead from '$lib/components/common/SeoHead.svelte'
   import type { PageData } from './$types'
 
   interface Props { data: PageData }
@@ -75,8 +78,11 @@
 
 </script>
 
+<SeoHead title={HYPE_PACK_PAGE_TITLE} description={HYPE_PACK_META_DESCRIPTION} path="/hype-pack" />
+
 <svelte:head>
-  <title>하입팩 — CRAZYSHOT</title>
+  <title>{HYPE_PACK_PAGE_TITLE}</title>
+  <meta name="description" content={HYPE_PACK_META_DESCRIPTION} />
 </svelte:head>
 
 <!-- ─── MOBILE BODY ────────────────────────────────────────────────── -->
@@ -154,10 +160,10 @@
             {#if bannerItem?.sale_only}
               Price / {formatWon(bannerItem.sale_price ?? 0)}
             {:else}
-              {bannerItem?.price24h ? `1 day / ${formatWon(bannerItem.price24h)}` : '1 day / 10,000 원'}
+              {bannerItem?.price_display_mode ? priceDisplayLabel(bannerItem.price_display_mode) : bannerItem?.price24h ? `1 day / ${formatWon(bannerItem.price24h)}` : '1 day / 10,000 원'}
             {/if}
           </p>
-          {#if bannerItem?.price12h}
+          {#if bannerItem?.price12h && !bannerItem.price_display_mode}
             <p class="m-ad-banner-price">12H / {formatWon(bannerItem.price12h)}</p>
           {/if}
         </div>
@@ -273,10 +279,10 @@
                 {#if bannerItem?.sale_only}
                   Price / {formatWon(bannerItem.sale_price ?? 0)}
                 {:else}
-                  {bannerItem?.price24h ? `1 day / ${formatWon(bannerItem.price24h)}` : '1 day / 10,000 원'}
+                  {bannerItem?.price_display_mode ? priceDisplayLabel(bannerItem.price_display_mode) : bannerItem?.price24h ? `1 day / ${formatWon(bannerItem.price24h)}` : '1 day / 10,000 원'}
                 {/if}
               </p>
-              {#if bannerItem?.price12h}
+              {#if bannerItem?.price12h && !bannerItem.price_display_mode}
                 <p class="d-ad-banner-price">12H / {formatWon(bannerItem.price12h)}</p>
               {/if}
             </div>

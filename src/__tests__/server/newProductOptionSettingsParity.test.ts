@@ -84,7 +84,8 @@ describe('상품 등록 화면 — 일괄 적용 콤보를 누르면 옵션 카�
   for (const [label, key, bulkVar] of MAP) {
     it(`일괄 '${label}' 버튼이 ${bulkVar} 를 뒤집고 모든 카드의 ${key} 에 같은 값을 적용한다`, () => {
       const re = new RegExp(
-        `onclick=\\{\\(\\) => \\{ ${bulkVar} = !${bulkVar}; selectedOptions = applyOptionFlag\\(selectedOptions, '${key}', ${bulkVar}\\) \\}\\}>${label}</button>`,
+        // 뒤에 배타 설정 해제(필수↔단일 선택, 수량 연동↔수량 제한) 문장이 더 붙을 수 있다
+        `onclick=\\{\\(\\) => \\{ ${bulkVar} = !${bulkVar}; selectedOptions = applyOptionFlag\\(selectedOptions, '${key}', ${bulkVar}\\)(?:;[^\\n]*)? \\}\\}>${label}</button>`,
       )
       expect(bulkRow).toMatch(re)
     })

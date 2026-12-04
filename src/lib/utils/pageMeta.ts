@@ -83,3 +83,53 @@ export function buildProductMetaDescription(p: ProductMetaInput): string {
   }
   return truncateMeta(sentences.join(' '), META_MAX)
 }
+
+/** 크레이지로그·하입팩·멤버십·도움말 — 제목은 화면에 이미 쓰던 값 그대로(2026-12-02) */
+export const CRAZYLOG_PAGE_TITLE = '크레이지로그 — CRAZYSHOT'
+export const CRAZYLOG_LIST_PAGE_TITLE = '크레이지로그 목록 — CRAZYSHOT'
+export const HYPE_PACK_PAGE_TITLE = '하입팩 — CRAZYSHOT'
+export const MEMBERS_PAGE_TITLE = 'Members — CrazyShot'
+export const HELP_PAGE_TITLE = 'Help Center | CRAZYSHOT'
+
+export const CRAZYLOG_META_DESCRIPTION =
+  '촬영장비 리뷰와 유튜브 채널 소식, 최신 촬영 트렌드를 만나는 크레이지샷 크레이지로그. 대여 예약 전에 참고하면 좋은 콘텐츠를 살펴보세요.'
+export const CRAZYLOG_LIST_META_DESCRIPTION =
+  '크레이지샷 크레이지로그 전체 글 목록. 촬영장비 리뷰와 촬영 이야기를 검색하고 최신 글을 확인하세요.'
+export const HYPE_PACK_META_DESCRIPTION =
+  '테마별로 묶은 촬영장비 구성, 크레이지샷 하입팩. 원하는 촬영 테마를 골라 필요한 장비를 비대면으로 대여하세요.'
+export const MEMBERS_META_DESCRIPTION =
+  'CrazyShot 멤버십 — 촬영장비 구독 서비스. Easy, Pop, Crazy 플랜으로 나에게 맞는 혜택을 누리세요.'
+export const HELP_META_DESCRIPTION = '크레이지샷 렌탈 FAQ — 예약, 배송, 장비 관리, 멤버십 자주 묻는 질문'
+
+/** 하입팩 테마 상세 — 테마에 등록된 소개 문구가 있으면 그것, 없으면 테마 이름으로 만든다 */
+export function buildThemeMetaDescription(title: string | null | undefined, subCopy: string | null | undefined): string {
+  const sub = truncateMeta(subCopy ?? '')
+  if (sub) return sub
+  const name = truncateMeta(title ?? '', 60)
+  return name ? `${name} 테마의 촬영장비를 모은 크레이지샷 하입팩. 필요한 장비를 비대면으로 대여하세요.` : HYPE_PACK_META_DESCRIPTION
+}
+
+/** 크레이지로그 글 — 본문의 글자 블록에서 앞부분을 뽑는다. 글자가 없으면(사진·영상만) 제목으로 만든다 */
+export function buildPostMetaDescription(title: string | null | undefined, blocks: readonly unknown[] | null | undefined): string {
+  const parts: string[] = []
+  for (const block of blocks ?? []) {
+    if (!block || typeof block !== 'object') continue
+    const b = block as { type?: unknown; html?: unknown; content?: unknown }
+    const raw = b.type === 'text' ? b.html : b.type === 'html' ? b.content : null
+    if (typeof raw !== 'string') continue
+    parts.push(
+      raw
+        .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"'),
+    )
+    if (parts.join(' ').length > 600) break
+  }
+  const text = truncateMeta(parts.join(' '))
+  if (text) return text
+  const name = truncateMeta(title ?? '', 100)
+  return name ? `${name} — 크레이지샷 크레이지로그` : CRAZYLOG_META_DESCRIPTION
+}

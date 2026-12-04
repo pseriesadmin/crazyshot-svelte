@@ -161,6 +161,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         price_12h: price12hMap[id] ?? null,
         sale_only: saleMap[id]?.sale_only ?? false,
         sale_price: saleMap[id]?.sale_price ?? null,
+        price_display_mode: saleMap[id]?.price_display_mode ?? null,
         wished: wishedSet.has(id),
       }
     })
@@ -262,6 +263,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
       price_12h: price12hMap[id] ?? null,
       sale_only: saleMap[id]?.sale_only ?? false,
       sale_price: saleMap[id]?.sale_price ?? null,
+      price_display_mode: saleMap[id]?.price_display_mode ?? null,
       wished: wishedSet.has(id),
     }
   })
@@ -296,13 +298,14 @@ async function observeShadow(
 async function getSaleInfoForProducts(
   supabase: App.Locals['supabase'],
   ids: string[],
-): Promise<Record<string, { sale_only: boolean; sale_price: number | null }>> {
-  const out: Record<string, { sale_only: boolean; sale_price: number | null }> = {}
+): Promise<Record<string, { sale_only: boolean; sale_price: number | null; price_display_mode?: string }>> {
+  const out: Record<string, { sale_only: boolean; sale_price: number | null; price_display_mode?: string }> = {}
   const uniq = [...new Set(ids.filter(Boolean))]
   if (uniq.length === 0) return out
-  const { data } = await supabase.from('products').select('id, sale_only, sale_price').in('id', uniq)
-  for (const r of (data ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null }[]) {
+  const { data } = await supabase.from('products').select('id, sale_only, sale_price, price_display_mode').in('id', uniq)
+  for (const r of (data ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null; price_display_mode?: string | null }[]) {
     if (r.sale_only) out[r.id] = { sale_only: true, sale_price: r.sale_price != null ? Number(r.sale_price) : null }
+    else if (r.price_display_mode) out[r.id] = { sale_only: false, sale_price: null, price_display_mode: r.price_display_mode }
   }
   return out
 }

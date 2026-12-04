@@ -1,3 +1,4 @@
+import { loadPriceModeMap } from '$lib/utils/priceDisplayMode'
 import { error } from '@sveltejs/kit'
 import { loadProductBadgeMap } from '$lib/server/productBadges'
 import { loadCardKeywordMap } from '$lib/server/productCardKeywords'
@@ -25,6 +26,7 @@ interface ThemeGroupWithProducts {
 export interface ThemeGroupProductCard extends ThemeGroupProduct {
   price24h: number | null
   price12h: number | null
+  price_display_mode: string | null
 }
 
 export const load: PageServerLoad = async ({ locals, params }) => {
@@ -55,10 +57,12 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 
   // 2026-09-09: CMS 가격정책(price_rules) 우선 — products/[id]/+page.server.ts attachPrices()와
   // 동일한 우선순위 수정(동일 버그 패턴).
+  const priceModeMap = await loadPriceModeMap(locals.supabase, productIds)
   const products: ThemeGroupProductCard[] = group.products.map((p) => ({
     ...p,
     price24h: price24hMap[p.id] ?? (p.base_price_daily > 0 ? p.base_price_daily : null),
     price12h: price12hMap[p.id] ?? null,
+    price_display_mode: priceModeMap[p.id] ?? null,
   }))
 
   const wishedIds = await getWishedProductIds(locals.supabase, session?.user.id, productIds)

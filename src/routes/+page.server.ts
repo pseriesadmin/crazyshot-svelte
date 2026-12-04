@@ -255,6 +255,7 @@ export const load: PageServerLoad = async ({ locals, cookies, url }) => {
     image_urls: string[] | null; base_price_daily: number
     price_12h?: number | null; price_24h?: number | null
     sale_only?: boolean; sale_price?: number | null
+    price_display_mode?: string | null
     /** 슬라이드 카드 바탕색('white'|'dark'|'lilac', 없으면 기존 다크) — 테마그룹 상품별 설정 */
     card_tone?: 'white' | 'dark' | 'lilac' | null
   }
@@ -334,6 +335,7 @@ export const load: PageServerLoad = async ({ locals, cookies, url }) => {
     product_caption: string | null; is_active: boolean
     price_12h?: number | null; price_24h?: number | null
     sale_only?: boolean; sale_price?: number | null
+    price_display_mode?: string | null
     /** 슬라이드 카드 바탕색(카테고리 상품 슬라이드의 상품별 설정, 없으면 기존 다크) */
     card_tone?: CardTone | null
   }
@@ -426,12 +428,14 @@ export const load: PageServerLoad = async ({ locals, cookies, url }) => {
   // sale_price/sale_only를 별도로 조회해 카드에 실어준다 — /products 목록과 동일한 수정.
   const salePriceMap: Record<string, number> = {}
   const saleOnlyMap: Record<string, boolean> = {}
+  const priceModeMap: Record<string, string | null> = {}
   if (priceProductIds.length > 0) {
     const { data: saleRows } = await locals.supabase
       .from('products')
-      .select('id, sale_only, sale_price')
+      .select('id, sale_only, sale_price, price_display_mode')
       .in('id', priceProductIds)
-    for (const r of (saleRows ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null }[]) {
+    for (const r of (saleRows ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null; price_display_mode?: string | null }[]) {
+      priceModeMap[r.id] = r.price_display_mode ?? null
       saleOnlyMap[r.id] = !!r.sale_only
       if (r.sale_price != null) salePriceMap[r.id] = Number(r.sale_price)
     }
@@ -443,6 +447,7 @@ export const load: PageServerLoad = async ({ locals, cookies, url }) => {
     price_24h: price24hMap[p.id] ?? (p.base_price_daily > 0 ? p.base_price_daily : null),
     sale_only: saleOnlyMap[p.id] ?? false,
     sale_price: salePriceMap[p.id] ?? null,
+    price_display_mode: priceModeMap[p.id] ?? null,
   })
   for (const g of themeGroups) g.products = g.products.map(withDualPrice)
   for (const g of themeGroupsAdmin) g.products = g.products.map(withDualPrice)

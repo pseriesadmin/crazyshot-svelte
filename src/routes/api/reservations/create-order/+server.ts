@@ -10,6 +10,11 @@ const CHECKOUT_REJECTIONS: Record<string, string> = {
   ZERO_RENTAL_FEE: '대여요금이 계산되지 않는 일정입니다. 일정을 다시 선택해 주세요.',
   ORDER_ALREADY_SUBMITTED: '이미 신청이 접수된 예약입니다. 마이페이지에서 확인해 주세요.',
   DELIVERY_FEE_FAILED: '배송비를 확인하지 못했습니다. 수령·반납 방식을 다시 선택해 주세요.',
+  // 요금 대체 표기·옵션 설정(Migration 875)
+  PRICE_BLOCKED: '지금은 예약신청을 받지 않는 상품이 있습니다. 해당 상품을 빼고 다시 신청해 주세요.',
+  OPTION_REQUIRED: '옵션상품을 1개 이상 담아야 신청할 수 있습니다.',
+  OPTION_SINGLE_SELECT: '하나만 선택할 수 있는 옵션이 두 가지 이상 담겨 있습니다.',
+  OPTION_QTY_LIMIT: '옵션 수량은 상품 수량을 넘을 수 없습니다.',
 }
 
 // 예약 신청(hold) 시점 주문(orders/order_items) 연결 — create_checkout_reservation_order(Migration 868).

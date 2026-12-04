@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { priceDisplayLabel } from '$lib/utils/priceDisplayMode'
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import type { CustomerBadge } from '$lib/types/badge'
   import SubGnb from '$lib/components/common/SubGnb.svelte'
@@ -52,6 +53,7 @@
     price12h: number | null
     isSaleOnly?: boolean
     salePrice?: number | null
+    priceMode?: string | null
     img: string
     slug?: string
     href?: string
@@ -96,6 +98,7 @@
       price12h: r['price_12h'] != null ? Number(r['price_12h']) : null,
       isSaleOnly: Boolean(r['sale_only']),
       salePrice:  r['sale_price'] != null ? Number(r['sale_price']) : null,
+      priceMode:  r['price_display_mode'] ? String(r['price_display_mode']) : null,
       img:      ((r['image_urls'] as string[] | null)?.[0])
         ?? (r['image_url'] ? String(r['image_url']) : '/images/products/grid-flat.png'),
       href:     slug ? `/products/${slug}` : undefined,
@@ -135,7 +138,7 @@
   })
 
   const pickerOptions = $derived<SuggestPickerOption[]>(
-    suggestResults.map(p => ({ id: p.id, label: p.name, meta: [p.isSaleOnly ? (p.salePrice ?? 0).toLocaleString('ko-KR') + '원' : p.price24h.toLocaleString('ko-KR') + '원/일'] }))
+    suggestResults.map(p => ({ id: p.id, label: p.name, meta: p.priceMode === 'options_only' ? [] : [priceDisplayLabel(p.priceMode) || (p.isSaleOnly ? (p.salePrice ?? 0).toLocaleString('ko-KR') + '원' : p.price24h.toLocaleString('ko-KR') + '원/일')] }))
   )
 
   /** 입력 중에는 결과 그리드를 건드리지 않고 자동완성 드롭다운만 (디바운스·2자 이상) 갱신 */

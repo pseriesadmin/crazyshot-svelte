@@ -1,4 +1,6 @@
 <script lang="ts">
+  import BundleComponentToggle from '$lib/components/products/BundleComponentToggle.svelte'
+  import type { BundleComponentView } from '$lib/types/bundleComponent'
   import { untrack, tick } from 'svelte'
   import { enhance } from '$app/forms'
   import type { SubmitFunction } from '@sveltejs/kit'
@@ -232,7 +234,8 @@
     (LOCKER_FIELD_METHODS.includes(row.pickup_method ?? '') ||
      LOCKER_FIELD_METHODS.includes(row.return_method ?? ''))
   )
-  let lockerPwClosed = $derived(row.status === 'cancelled' || row.status === 'expired')
+  // 완료 예약도 닫는다(2026-11-29, Migration #861) — 완료 시 번호·비밀번호가 지워지고(#833) 서버도 다시 저장을 거절한다
+  let lockerPwClosed = $derived(row.status === 'cancelled' || row.status === 'expired' || row.status === 'completed')
 
   let qrOverlayOpen = $state(false)
 
@@ -1065,6 +1068,7 @@
     qty:          number
     unit_price:   number
     product_code: string | null
+    bundle_components?: BundleComponentView[]
   }
 
   // 예약 시점에 배정된 결합상품 실물(reservation_bundle_assets, 결합상품 Phase 2) — 상품 정보 박스에서 조회·재배정
@@ -3189,6 +3193,8 @@
                   >✕</button>
                 {/if}
               </div>
+              <!-- 옵션이 결합상품이면 구성상품 목록 펼침(구성이 없으면 아무것도 그리지 않는다) -->
+              <BundleComponentToggle components={opt.bundle_components ?? []} />
               {#if (optionAssetsByOption[opt.id] ?? []).length > 0}
                 <!-- 옵션 실물 배정(Migration 654) — 상품 코드 행 하나당 실물 1대. 메인 상품 코드 행과 같은 구조(.unit-block + 재배정 줄) -->
                 {#each optionAssetsByOption[opt.id] ?? [] as oa, i (oa.id)}

@@ -7,6 +7,7 @@ import { RESERVATION_COMPOSITION_EDIT_ENABLED, COMPOSITION_EDIT_BLOCKED_MESSAGE 
 import type { RequestHandler } from './$types'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { hasSettingsAccess } from '$lib/utils/cmsPermissions'
+import { loadOptionBundleComponents } from '$lib/server/products/optionBundleComponents'
 
 // ⛔ POST·PATCH·DELETE(옵션 추가·수량·삭제)는 2026-10-06부터 정책으로 차단(reservationCompositionPolicy.ts) — GET 조회만 유지.
 // 예약(reservation_options)에 담긴 옵션상품 조회 — 대여는 예약 정보를 그대로 관리하는
@@ -50,6 +51,9 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     )
   }
 
+  // 옵션이 결합상품이면 구성상품 목록도 함께 내려준다(대여정보 탭 펼침)
+  const componentMap = await loadOptionBundleComponents(productIds)
+
   const options = (rows ?? []).map(r => ({
     id:           r.id as number,
     option_name:  r.option_name as string,
@@ -57,6 +61,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     // 정책 결정 2026-11-11(Stephen): 옵션 단가는 파트너 노출 불가 — 파트너에게는 0 으로 내려준다(화면은 옵션 이름·수량만 표시)
     unit_price:   hasSettingsAccess(cmsRole) ? (r.unit_price as number) : 0,
     product_code: r.option_product_id ? (codeMap[r.option_product_id as string] ?? null) : null,
+    bundle_components: r.option_product_id ? (componentMap[r.option_product_id as string] ?? []) : [],
   }))
 
   return json({ options })

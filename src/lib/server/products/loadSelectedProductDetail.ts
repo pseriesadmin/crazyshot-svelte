@@ -3,6 +3,7 @@
 // 그대로 이관 — +page.server.ts(전체 load 경로)와 신규
 // src/routes/cms/products/[id]/detail/+server.ts(선택 전환 전용 client fetch 경로) 양쪽에서
 // 동일하게 재사용한다. 로직 변경 없음, 순수 이동.
+import { parsePriceDisplayMode, type PriceDisplayMode } from '$lib/utils/priceDisplayMode'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildComboCategoryCode, getRootCode } from '$lib/utils/comboCategoryCode'
 import type { KeyValueItem } from '$lib/utils/keyValueList'
@@ -57,6 +58,7 @@ export type SelectedProduct = {
   qr_payload: string | null
   sale_price: number | null
   sale_only: boolean
+  price_display_mode: PriceDisplayMode | null
   option_only: boolean
   /** 옵션 전용인데 어느 부모 상품의 옵션으로도 연결되지 않아 고객에게 어디서도 노출되지 않는 상태(2026-11-16) */
   option_only_unlinked?: boolean
@@ -160,7 +162,7 @@ export async function loadSelectedProductDetail(
       spParentId
         ? admin
             .from('products')
-            .select('name, brand, category, product_caption, slug, image_urls, mobile_images, allowed_period_ids, allowed_method_ids, allowed_pickup_ids, shipping_round_trip, shipping_delivery, shipping_return, sale_price, sale_only, option_only, is_bundle_product, content_blocks, keywords, components, specifications, manual_files')
+            .select('name, brand, category, product_caption, slug, image_urls, mobile_images, allowed_period_ids, allowed_method_ids, allowed_pickup_ids, shipping_round_trip, shipping_delivery, shipping_return, sale_price, sale_only, option_only, is_bundle_product, price_display_mode, content_blocks, keywords, components, specifications, manual_files')
             .eq('id', spParentId)
             .is('deleted_at', null)  // BND-2: 삭제된 부모가 선택된 경우 데이터 노출 차단
             .single()
@@ -195,6 +197,7 @@ export async function loadSelectedProductDetail(
       product_caption: (src.product_caption as string | null) ?? null,
       sale_price: (src.sale_price as number | null) ?? null,
       sale_only: (src.sale_only as boolean) ?? false,
+      price_display_mode: parsePriceDisplayMode(src.price_display_mode),
       option_only: (src.option_only as boolean) ?? false,
       is_bundle_product: (src.is_bundle_product as boolean) ?? false,
       allowed_period_ids: (src.allowed_period_ids as string[] | null) ?? [],

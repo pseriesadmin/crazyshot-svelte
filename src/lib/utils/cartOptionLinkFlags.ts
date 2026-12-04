@@ -15,6 +15,8 @@ export interface OptionLinkRow {
   min_select_required: boolean | null
   qty_follows_main: boolean | null
   is_free: boolean | null
+  limit_to_main_qty?: boolean | null
+  single_select?: boolean | null
   deleted_at: string | null
 }
 
@@ -24,6 +26,9 @@ export interface OptionLinkFlags {
   minSelectRequired: boolean
   qtyFollowsMain: boolean
   isFree: boolean
+  // 켜진 옵션에만 true 를 싣는다
+  limitToMainQty?: boolean
+  singleSelect?: boolean
 }
 
 const NO_FLAGS: OptionLinkFlags = {
@@ -52,6 +57,8 @@ export function buildOptionLinkFlagIndex(rows: OptionLinkRow[]): Map<string, Opt
       minSelectRequired: prev.minSelectRequired || !!l.min_select_required,
       qtyFollowsMain: prev.qtyFollowsMain || !!l.qty_follows_main,
       isFree: prev.isFree || !!l.is_free,
+      ...(prev.limitToMainQty || l.limit_to_main_qty ? { limitToMainQty: true } : {}),
+      ...(prev.singleSelect || l.single_select ? { singleSelect: true } : {}),
     })
   }
   return index

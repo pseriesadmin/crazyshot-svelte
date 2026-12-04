@@ -90,6 +90,11 @@ const FAILURES: Record<string, EditOrderFailure> = {
   INVALID_METHOD: BAD('사용할 수 없는 수령·반납 방식이 포함되어 있어요.'),
   INVALID_TIME: BAD('수령·반납 시간이 올바르지 않아요. 시간을 확인해 주세요.'),
   PRICE_UNSET: BAD('요금이 등록되지 않은 상품이 있어 저장할 수 없어요.'),
+  // 요금 대체 표기·옵션 설정(Migration 875)
+  PRICE_BLOCKED: BAD('지금은 예약신청을 받지 않는 상품이 포함되어 있어 저장할 수 없어요.'),
+  OPTION_REQUIRED: BAD('옵션상품을 1개 이상 담아야 저장할 수 있어요.'),
+  OPTION_SINGLE_SELECT: BAD('하나만 선택할 수 있는 옵션이 두 가지 이상 담겨 있어요.'),
+  OPTION_QTY_LIMIT: BAD('옵션 수량은 상품 수량을 넘을 수 없어요.'),
   OPTION_DELIVERY_DISABLED: BAD('배송이 불가능한 옵션이 포함되어 있어요. 수령·반납 방식을 바꿔 주세요.'),
   OPTION_NOT_LINKED: BAD('이 상품에 연결되지 않은 옵션이 포함되어 있어요.'),
   COUPON_STACKING_NOT_ALLOWED: BAD('함께 사용할 수 없는 쿠폰이 포함되어 있어요.'),

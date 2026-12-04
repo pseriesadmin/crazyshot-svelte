@@ -34,6 +34,8 @@
     selectedMethodId?: string;
     selectedPeriodId?: string;
     reserveDisabled?: boolean;
+    /** 요금 대체 표기(입고예정·가격문의) — 예약신청·장바구니 담기를 비활성 표시(버튼 글자는 그대로) */
+    bookingBlocked?: boolean;
     onreserve?: (data: { startDate: string; endDate: string; startHour: number; startMin: number; endHour: number; endMin: number; methodId: string; periodId: string; addOnly?: boolean }) => void;
     /** 장바구니 담기 아이콘으로 이미 담은 상태 — 예약신청 버튼이 '예약신청확인'(담지 않고 장바구니 이동)으로 바뀐다 */
     cartAdded?: boolean;
@@ -59,6 +61,7 @@
     selectedMethodId = $bindable(''),
     selectedPeriodId = $bindable(''),
     reserveDisabled = false,
+    bookingBlocked = false,
     onreserve,
     onchange,
     cartAdded = false,
@@ -518,7 +521,7 @@
         <button
           class="cart-add-btn"
           onclick={handleAddCart}
-          disabled={reserveDisabled || cartAdded}
+          disabled={reserveDisabled || bookingBlocked || cartAdded}
           aria-label={cartAdded ? '장바구니에 담김' : '장바구니 담기'}
         >
           <svg xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 35 35" fill="none" aria-hidden="true">
@@ -531,7 +534,7 @@
       <button
         class="reserve-btn"
         onclick={handleReserve}
-        disabled={reserveDisabled}
+        disabled={reserveDisabled || bookingBlocked}
         aria-label={cartAdded ? '예약신청확인' : saleOnly ? '구매신청' : '예약신청'}
       >
         {reserveDisabled ? '필수 옵션을 선택해주세요' : cartAdded ? '예약신청확인' : saleOnly ? '구매신청' : '예약신청'}

@@ -8,6 +8,7 @@
     name: string
     category?: string
     price24h?: number | null
+    priceMode?: string | null
     price12h?: number | null
     isSaleOnly?: boolean
     salePrice?: number | null
@@ -74,6 +75,7 @@
               price12h={p.price12h ?? null}
               isSaleOnly={p.isSaleOnly ?? false}
               salePrice={p.salePrice ?? null}
+              priceMode={p.priceMode}
               href={p.href ?? `/products/${p.id}`}
               wished={resolveWished(String(p.id), p.wished ?? false)}
               badges={p.badges ?? []}

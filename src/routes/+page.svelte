@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { priceDisplayLabel } from '$lib/utils/priceDisplayMode'
+  import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte'
   import { resolveWished } from '$lib/stores/wishState.svelte'
   import { goto } from '$app/navigation'
 
@@ -74,6 +76,8 @@
   }
   import { HOME_META_DESCRIPTION, HOME_PAGE_TITLE } from '$lib/utils/pageMeta'
   import SeoHead from '$lib/components/common/SeoHead.svelte'
+  import JsonLd from '$lib/components/common/JsonLd.svelte'
+  import { buildHomeJsonLd } from '$lib/utils/jsonLd'
   import { untrack } from 'svelte'
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import HeroMedia from '$lib/components/home/HeroMedia.svelte'
@@ -588,6 +592,7 @@
 </script>
 
 <SeoHead title={HOME_PAGE_TITLE} description={HOME_META_DESCRIPTION} path="/" />
+<JsonLd data={buildHomeJsonLd({ description: HOME_META_DESCRIPTION })} />
 
 <svelte:head>
   <title>{HOME_PAGE_TITLE}</title>
@@ -776,7 +781,9 @@
                 <div class="prod-card-price">
                   {#if prod.sale_only}
                     <span class="price-label">Price</span><span class="price-num">{(prod.sale_price ?? 0).toLocaleString('ko-KR')}</span>
-                  {:else}
+                  {:else if priceDisplayLabel(prod.price_display_mode)}
+                    <PriceModeBadge label={priceDisplayLabel(prod.price_display_mode)} />
+                  {:else if prod.price_display_mode !== 'options_only'}
                     {#if prod.price_24h}<span class="price-label">Day</span><span class="price-num">{prod.price_24h.toLocaleString('ko-KR')}</span>{/if}
                     {#if prod.price_24h && prod.price_12h}<span class="price-sep">/</span>{/if}
                     {#if prod.price_12h}<span class="price-label">12H</span><span class="price-num">{prod.price_12h.toLocaleString('ko-KR')}</span>{/if}
@@ -898,7 +905,9 @@
                 <div class="prod-card-price">
                   {#if p.sale_only}
                     <span class="price-label">Price</span><span class="price-num">{(p.sale_price ?? 0).toLocaleString('ko-KR')}</span>
-                  {:else}
+                  {:else if priceDisplayLabel(p.price_display_mode)}
+                    <PriceModeBadge label={priceDisplayLabel(p.price_display_mode)} />
+                  {:else if p.price_display_mode !== 'options_only'}
                     {#if p.price_24h}<span class="price-label">Day</span><span class="price-num">{p.price_24h.toLocaleString('ko-KR')}</span>{/if}
                     {#if p.price_24h && p.price_12h}<span class="price-sep">/</span>{/if}
                     {#if p.price_12h}<span class="price-label">12H</span><span class="price-num">{p.price_12h.toLocaleString('ko-KR')}</span>{/if}
@@ -1135,7 +1144,9 @@
                 <div class="m-prod-price">
                   {#if prod.sale_only}
                     <span class="price-label">Price</span><span class="price-num">{(prod.sale_price ?? 0).toLocaleString('ko-KR')}</span>
-                  {:else}
+                  {:else if priceDisplayLabel(prod.price_display_mode)}
+                    <PriceModeBadge label={priceDisplayLabel(prod.price_display_mode)} />
+                  {:else if prod.price_display_mode !== 'options_only'}
                     {#if prod.price_24h}<span class="price-label">Day</span><span class="price-num">{prod.price_24h.toLocaleString('ko-KR')}</span>{/if}
                     {#if prod.price_24h && prod.price_12h}<span class="price-sep">/</span>{/if}
                     {#if prod.price_12h}<span class="price-label">12H</span><span class="price-num">{prod.price_12h.toLocaleString('ko-KR')}</span>{/if}
@@ -1222,6 +1233,7 @@
             price12h={prod.price_12h || null}
             isSaleOnly={prod.sale_only}
             salePrice={prod.sale_price}
+            priceMode={prod.price_display_mode}
             href={'/products/' + (prod.slug || prod.id)}
             wished={resolveWished(prod.id, wishedSet.has(prod.id))}
             onWishToggle={data.isLoggedIn ? handleWishToggle : undefined}

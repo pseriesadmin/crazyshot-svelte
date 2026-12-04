@@ -66,6 +66,7 @@ export interface EnrichedBannerItem {
   price12h: number | null
   sale_only: boolean
   sale_price: number | null
+  price_display_mode: string | null
 }
 
 interface ThemeGroupProduct {
@@ -179,13 +180,15 @@ export const load: PageServerLoad = async ({ locals }) => {
   // 판매전용(sale_only) 상품은 대여가격(price_rules)이 없는 게 정상이라(products.md §2-9),
   // sale_price/sale_only를 별도로 조회한다 — /products·홈 목록과 동일한 수정.
   const saleOnlyMap: Record<string, boolean> = {}
+  const priceModeMap: Record<string, string | null> = {}
   const salePriceMap: Record<string, number> = {}
   if (allPriceIds.length > 0) {
     const { data: saleRows } = await locals.supabase
       .from('products')
-      .select('id, sale_only, sale_price')
+      .select('id, sale_only, sale_price, price_display_mode')
       .in('id', allPriceIds)
-    for (const r of (saleRows ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null }[]) {
+    for (const r of (saleRows ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null; price_display_mode?: string | null }[]) {
+      priceModeMap[r.id] = r.price_display_mode ?? null
       saleOnlyMap[r.id] = !!r.sale_only
       if (r.sale_price != null) salePriceMap[r.id] = Number(r.sale_price)
     }
@@ -230,6 +233,7 @@ export const load: PageServerLoad = async ({ locals }) => {
           price12h: price12hMap[item.product_id] ?? null,
           sale_only: saleOnlyMap[item.product_id] ?? false,
           sale_price: salePriceMap[item.product_id] ?? null,
+          price_display_mode: priceModeMap[item.product_id] ?? null,
         }
       })
       .filter((i) => i.name)
