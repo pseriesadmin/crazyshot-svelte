@@ -6,7 +6,7 @@
   import { csToast } from '$lib/utils/toast'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
   import type { SuggestPickerOption } from '$lib/types/suggest-picker'
-  import { validateUploadFile } from '$lib/utils/fileValidation'
+  import { validateUploadFile, isDocUploadTooLarge, DOC_UPLOAD_TOO_LARGE_MESSAGE } from '$lib/utils/fileValidation'
   import { identityRequiredMet, foreignRequiredMet } from '$lib/utils/docApproval'
   import {
     IDENTITY_TYPE_LABELS, FOREIGN_TYPE_LABELS, identityTypeLabel, identityFileLabel,
@@ -167,8 +167,9 @@
     const input = e.target as HTMLInputElement
     const file = input.files?.[0] ?? null
     if (!file) return
-    if (file.size > 10 * 1024 * 1024) {
-      fileError[type] = '파일 크기는 10MB 이하여야 합니다.'
+    if (isDocUploadTooLarge(file.size)) {
+      fileError[type] = DOC_UPLOAD_TOO_LARGE_MESSAGE
+      csToast.error(DOC_UPLOAD_TOO_LARGE_MESSAGE)
       pickedFile[type] = null
       input.value = ''
       return
@@ -210,6 +211,8 @@
       fd.append('file', file)
       fd.append('slot_type', slot)
       const res = await fetch('/api/cms/upload-doc', { method: 'POST', body: fd })
+      // 호스팅이 막은 응답은 JSON 이 아니라서, 해석하기 전에 판정하지 않으면 '네트워크 오류'로 보인다
+      if (res.status === 413) { csToast.error(DOC_UPLOAD_TOO_LARGE_MESSAGE); return }
       const data = await res.json() as { ok: boolean; error?: string }
       if (data.ok) {
         const wasRegistered = ((type === 'identity' ? identityTypes : foreignTypes) ?? []).includes(slot)
@@ -390,7 +393,7 @@
 
 {#snippet uploadBox(type: DocType, options: SuggestPickerOption[])}
   <div class="reupload-box">
-    <p class="reupload-hint">PNG · JPEG · WebP · HEIF · PDF (최대 10MB)</p>
+    <p class="reupload-hint">PNG · JPEG · WebP · HEIF · PDF (최대 4MB)</p>
     <label for="doc-slot-{type}-{userId}" class="reupload-slot-label">서류 종류 — 선택한 종류의 서류 1건만 교체되고 다른 서류는 유지돼요</label>
     {#key pickerKey[type]}
     <SuggestPicker id="doc-slot-{type}-{userId}" bind:selectedId={uploadSlot[type]} {options} placeholder="서류 종류 선택" listLabel="서류 종류" variant="generic" minChars={0}>

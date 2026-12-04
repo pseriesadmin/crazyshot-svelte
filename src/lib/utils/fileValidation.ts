@@ -1,6 +1,8 @@
 // front-uiux.md §15-3 표준 정의 — 강제 적용
 // 이미지 업로드 시 클라이언트·서버 양쪽에서 반드시 validateUploadFile() 호출
 
+import { SERVER_UPLOAD_MAX_BYTES } from './imageResize'
+
 export const UPLOAD_ACCEPTED_TYPES = [
   'image/png',
   'image/jpeg',
@@ -36,6 +38,16 @@ export function validateUploadFileSize(
     return { ok: false, error: `파일 크기는 ${MAX_UPLOAD_FILE_SIZE_LABEL} 이하여야 합니다.` }
   }
   return { ok: true }
+}
+
+/* 고객 본인증명·외국인증명 업로드는 앱 서버를 거친다 — 호스팅의 요청 본문 한도(약 4.5MB)를 넘으면 서버 코드에
+   닿기 전에 413 으로 막히므로, 그보다 작은 4MB 에서 먼저 알려 준다(2026-12-04). */
+export const DOC_UPLOAD_MAX_BYTES = SERVER_UPLOAD_MAX_BYTES
+export const DOC_UPLOAD_TOO_LARGE_MESSAGE =
+  '파일 용량이 4MB를 넘어 올릴 수 없어요. 용량을 줄이거나 화면을 캡처해서 다시 올려 주세요.'
+
+export function isDocUploadTooLarge(bytes: number): boolean {
+  return bytes > DOC_UPLOAD_MAX_BYTES
 }
 
 export function getMimeExtension(mimeType: string): string {
