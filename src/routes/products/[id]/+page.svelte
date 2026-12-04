@@ -679,7 +679,7 @@
             );
           }
         }
-        // notify-hold는 draft 생성 시 발송하지 않음 — 체크아웃 승격(FE-4) 성공 시점에 발송
+        // 접수안내는 여기서 보내지 않는다 — 장바구니 신청 때 서버(create-order)가 예약 1건당 1회 보낸다
         // 장바구니 담기 아이콘(addOnly): 같은 저장 흐름을 거치되 화면 이동 없이 안내만 한다(2026-10-11)
         if (e.addOnly) { cartAdded = true; cartIds = [...(existingGroup?.member_reservation_ids ?? []), ...outcome.reservationIds]; csToast.success('장바구니에 담았어요.'); }
         else { openWishMdSheet('reserve'); goto('/cart'); }
@@ -757,7 +757,6 @@
         // 최신 제출값이 그룹 전체에 반영된다(orders.selected_coupon_id/points의 "최신값 우선"과
         // 동일 원칙). 옵션은 위에서 이미 canonical 1건에만 병합 반영했으므로 이 루프에서는 제외.
         const allMemberIds = [...(existingGroup?.member_reservation_ids ?? []), ...outcome.reservationIds];
-        const newlyCreatedIds = new Set(outcome.reservationIds);
         for (const reservationId of allMemberIds) {
           // A-2: 반출·반납 시각 저장 (Migration 147 set_reservation_shipment_method)
           const { error: shipError } = await (supabase.rpc as unknown as ShipRpcFn)('set_reservation_shipment_method', {
@@ -779,16 +778,6 @@
           if (durationError) {
             console.error('[products/[id]] set_reservation_duration 저장 실패:', durationError);
             csToast.error('대여기간 정보 저장에 실패했습니다. 체크아웃에서 다시 확인해 주세요.');
-          }
-
-          // 예약신청(hold) 채팅 알림 발송 — fire-and-forget. 기존 그룹 멤버는 담을 당시 이미
-          // 알림을 받았으므로 이번에 새로 생성된 예약에만 발송.
-          if (newlyCreatedIds.has(reservationId)) {
-            fetch('/api/checkout/notify-hold', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ reservationId }),
-            }).catch(() => {})
           }
         }
         // 장바구니 담기 아이콘(addOnly): 같은 저장 흐름을 거치되 화면 이동 없이 안내만 한다(2026-10-11)

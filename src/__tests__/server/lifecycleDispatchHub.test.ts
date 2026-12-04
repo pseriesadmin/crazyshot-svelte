@@ -233,8 +233,7 @@ describe('sendApprovalNotifications — 승인 채팅카드와 SMS는 주문당 
 describe('호출부 배선 — 채팅카드 발송 지점마다 허브 호출이 뒤따른다(소스 점검)', () => {
   const read = (p: string) => readFileSync(p, 'utf8')
   const FILES = [
-    'src/lib/server/rentalQrTransition.ts',
-    'src/lib/server/dheroAutoAdvance.ts',
+    'src/lib/server/orderUnitNotice.ts',
     'src/lib/server/cancelReservationWithRefund.ts',
     'src/lib/server/sendApprovalNotifications.ts',
     'src/routes/cms/rentals/+page.server.ts',
@@ -244,6 +243,9 @@ describe('호출부 배선 — 채팅카드 발송 지점마다 허브 호출이
     'src/routes/api/cms/reservations/[id]/tracking/+server.ts',
     'src/routes/api/cron/return-remind/+server.ts',
   ]
+  it.each(['src/lib/server/rentalQrTransition.ts', 'src/lib/server/dheroAutoAdvance.ts'])('%s: 예약당 1회 안내 함수를 거친다', (f) => {
+    expect(read(f)).toContain('sendOrderStageNotice(')
+  })
   for (const f of FILES) {
     it(`${f}: 채팅카드 RPC 이후에 허브 호출이 있다`, () => {
       const src = read(f)

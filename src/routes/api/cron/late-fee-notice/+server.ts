@@ -16,6 +16,7 @@ import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient } from '@supabase/supabase-js'
 import { notifyLateFeeRequested } from '$lib/server/lateFeeNotify'
+import { groupClaimedLateFees } from '$lib/server/lateFeeGroup'
 import type { RequestHandler } from './$types'
 
 const BATCH_SIZE = 100
@@ -54,25 +55,29 @@ export const GET: RequestHandler = async ({ request }) => {
     const rows = (data ?? []) as ClaimedLateFee[]
     if (rows.length === 0) break
 
-    for (const row of rows) {
-      processed++
+    // 푸시·문자는 예약(주문) 1건당 1회 — 금액은 그 예약의 미납 합계
+    for (const group of await groupClaimedLateFees(admin, rows)) {
+      const { claimedIds, ...notice } = group
+      processed += claimedIds.length
       let delivered = false
       let reason = '푸시·문자 모두 발송하지 못함'
       try {
-        delivered = await notifyLateFeeRequested(admin, { lateFeeId: row.late_fee_id, reservationId: row.rsv_id, feeAmount: Number(row.amount) })
+        delivered = await notifyLateFeeRequested(admin, notice)
       } catch (err) {
         reason = err instanceof Error ? err.message : '알 수 없는 예외'
       }
       if (delivered) {
-        succeeded++
+        succeeded += claimedIds.length
         continue
       }
-      failed++
-      errors.push({ lateFeeId: row.late_fee_id, error: reason })
-      try {
-        await admin.rpc('release_late_fee_notice', { p_late_fee_id: row.late_fee_id })
-      } catch {
-        /* 되돌림 실패는 다음 수동 점검 대상 — 이 건만 건너뛴다 */
+      failed += claimedIds.length
+      for (const lateFeeId of claimedIds) {
+        errors.push({ lateFeeId, error: reason })
+        try {
+          await admin.rpc('release_late_fee_notice', { p_late_fee_id: lateFeeId })
+        } catch {
+          /* 되돌림 실패는 다음 수동 점검 대상 — 이 건만 건너뛴다 */
+        }
       }
     }
 

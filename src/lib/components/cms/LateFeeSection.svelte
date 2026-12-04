@@ -26,6 +26,9 @@
 
   let lateFees = $state<LateFee[]>([])
   let confirmingId = $state<string | null>(null)
+  // 결제는 예약 1건 단위 — 미납분 합계를 한 번에 확인한다
+  let unpaid = $derived(lateFees.filter((f) => !f.is_paid))
+  let unpaidSum = $derived(unpaid.reduce((sum, f) => sum + Number(f.fee_amount), 0))
 
   async function load(): Promise<void> {
     try {
@@ -54,19 +57,21 @@
     return `${d.getUTCFullYear()}.${pad(d.getUTCMonth() + 1)}.${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
   }
 
-  async function confirmPaid(fee: LateFee): Promise<void> {
-    if (confirmingId) return
-    if (!window.confirm(`연체료 ${won(fee.fee_amount)}을 결제 완료로 확인할까요? 고객에게 결제 완료 안내(채팅카드·푸시·문자)가 발송됩니다.`)) return
+  async function confirmPaid(): Promise<void> {
+    const fee = unpaid[0]
+    if (confirmingId || !fee) return
+    if (!window.confirm(`연체료 ${won(unpaidSum)}을 결제 완료로 확인할까요? 고객에게 결제 완료 안내(채팅카드·푸시·문자)가 발송됩니다.`)) return
     confirmingId = fee.id
     try {
       const res = await fetch(`/api/cms/reservations/${reservationId}/late-fees`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ late_fee_id: fee.id }),
+        body: JSON.stringify({ late_fee_id: fee.id, expected_total: unpaidSum }),
       })
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string }
         csToast.error(body.error ?? '결제 확인에 실패했습니다.')
+        await load() // 합계가 바뀌었을 수 있다
         return
       }
       csToast.success('연체료 결제를 확인했습니다. 고객에게 안내가 발송됩니다.')
@@ -92,12 +97,17 @@
           <span class="lf-state">결제완료 · {kst(fee.paid_at)} · {fee.confirmed_by_admin ? '관리자 확인' : '고객 결제'}</span>
         {:else}
           <span class="lf-state lf-state--unpaid">미납</span>
-          {#if canConfirm}
-            <button type="button" class="lf-btn" disabled={confirmingId !== null} onclick={() => confirmPaid(fee)}>결제 확인</button>
-          {/if}
         {/if}
       </div>
     {/each}
+    {#if canConfirm && unpaid.length > 0}
+      <div class="lf-row">
+        <div class="lf-main">
+          <span class="lf-amount">{unpaid.length > 1 ? `미납 합계 ${won(unpaidSum)}` : ''}</span>
+        </div>
+        <button type="button" class="lf-btn" disabled={confirmingId !== null} onclick={confirmPaid}>결제 확인</button>
+      </div>
+    {/if}
   </div>
 {/if}
 

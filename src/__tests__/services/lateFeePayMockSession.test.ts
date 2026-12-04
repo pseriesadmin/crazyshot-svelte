@@ -186,3 +186,20 @@ describe('POST /api/checkout/late-fee/[id]/pay-mock — 인증/검증 가드(기
     expect(admin.rpc).not.toHaveBeenCalled();
   });
 });
+
+describe('POST /api/checkout/late-fee/[id]/pay-mock — 예약 합계 한 번에 결제', () => {
+  it('화면에 보여준 합계를 결제 함수에 넘긴다', async () => {
+    createClientMock.mockReturnValue(makeAdminStub({ data: 'session-uuid', error: null }));
+    const locals = makeLocals(true);
+    await POST({
+      params: { id: TEST_LATE_FEE.id },
+      locals,
+      request: { json: async () => ({ expected_total: 36000 }) },
+    } as unknown as Parameters<typeof POST>[0]);
+
+    expect((locals as unknown as { supabase: { rpc: ReturnType<typeof vi.fn> } }).supabase.rpc).toHaveBeenCalledWith(
+      'pay_late_fee_mock',
+      { p_late_fee_id: TEST_LATE_FEE.id, p_expected_total: 36000 },
+    );
+  });
+});

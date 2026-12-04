@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { sendPushToAdmins, sendPushToManagers } from '$lib/server/push'
+import { findUnsubmittedReservationIds, sendOrderHoldNotice } from '$lib/server/reservationHoldNotify'
 import type { RequestHandler } from './$types'
 
 const CHECKOUT_REJECTIONS: Record<string, string> = {
@@ -18,9 +19,8 @@ const CHECKOUT_REJECTIONS: Record<string, string> = {
 }
 
 // 예약 신청(hold) 시점 주문(orders/order_items) 연결 — create_checkout_reservation_order(Migration 868).
-// 표시 편의 기능(CMS "대여정보" 탭 통합 표시 기반)이지 예약 성립의 필수 조건이 아니므로,
-// 실패해도 500만 반환한다 — 호출부(cart/+page.svelte)는 이 실패로 예약/체크아웃 흐름을
-// 막지 않는다(TASK.md 2026-08-17 "예약 신청 시점 주문 연결" 핵심제약).
+// 한 번에 신청한 장비는 하나의 예약(주문 1건·예약번호 1개)이다. 이 연결이 번호를 합치는 지점이므로
+// 실패하면 신청완료가 아니며(장바구니가 다시 신청하게 한다), 접수안내는 연결에 성공한 뒤 1회만 보낸다.
 export const POST: RequestHandler = async ({ locals, request }) => {
   const { session } = await locals.safeGetSession()
   if (!session) return json({ error: '인증 필요' }, { status: 401 })
@@ -64,6 +64,8 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       p_selected_points: selectedPoints,
       p_selected_coupon_ids: couponIds.length > 0 ? couponIds : null,
     })
+  // 이번에 새로 접수되는 예약 — 연결 전에 확인해 둔다(같은 신청을 다시 부르면 안내하지 않는다)
+  const newReservationIds = await findUnsubmittedReservationIds(admin, reservationIds)
   let { data, error } = await callCreateOrder(selectedCouponIds)
 
   if (error) {
@@ -121,17 +123,18 @@ export const POST: RequestHandler = async ({ locals, request }) => {
           for (const b of bad) droppedCoupons.push({ userCouponId: b.user_coupon_id, reason: b.error ?? 'UNKNOWN' })
           const keep = selectedCouponIds.filter((id) => !bad.some((b) => b.user_coupon_id === id))
           const retry = await callCreateOrder(keep)
-          if (retry.error) {
-            console.error('[reservations/create-order] 부적격 쿠폰 제외 후 재계산 실패:', retry.error)
-            return json({ error: '주문 연결 생성 실패' }, { status: 500 })
-          }
-          order = retry.data?.[0] ?? order
+          // 주문 연결과 번호 통합은 첫 호출에서 끝났으므로 재계산이 실패해도 '신청 실패'가 아니다.
+          // 제외 내역을 그대로 알리면 장바구니가 다시 누르게 하고, 그때 쿠폰을 뺀 금액으로 다시 계산된다.
+          if (retry.error) console.error('[reservations/create-order] 부적격 쿠폰 제외 후 재계산 실패:', retry.error)
+          else order = retry.data?.[0] ?? order
         }
       }
     } catch (err) {
       console.error('[reservations/create-order] 쿠폰 사전검증 예외:', err)
     }
   }
+
+  await sendOrderHoldNotice(admin, session.user.id, newReservationIds)
 
   // 3-2: 신규 예약 관리자 푸시 복구 (fail-soft — 실패해도 예약 신청 결과에 영향 없음)
   try {
@@ -144,14 +147,14 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     const customerName = profileRow?.full_name ?? '고객'
     await sendPushToAdmins('new_reservation', {
       title: '새 예약 신청이 들어왔어요',
-      body: `${customerName}님이 ${reservationIds.length}건 예약 신청을 했어요.`,
+      body: `${customerName}님이 장비 ${reservationIds.length}대 예약 신청을 했어요.`,
       link: '/cms/reservation',
     })
     // 관리대상(관리고객) 계정이면 매니저 이상에게만 경고 푸시를 추가 발송 — 관리대상 정보는 파트너에게 비공개(고객 요약 API와 같은 기준)
     if (profileRow?.blacklisted === true) {
       await sendPushToManagers('new_reservation_managed', {
         title: '관리고객이 예약을 신청했어요',
-        body: `관리대상 고객 ${customerName}님이 ${reservationIds.length}건 예약 신청을 했어요. 확인 후 진행해 주세요.`,
+        body: `관리대상 고객 ${customerName}님이 장비 ${reservationIds.length}대 예약 신청을 했어요. 확인 후 진행해 주세요.`,
         link: '/cms/reservation',
       })
     }

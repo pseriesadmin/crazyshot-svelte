@@ -25,6 +25,7 @@ vi.mock('@supabase/supabase-js', () => ({
       const c: Record<string, unknown> = {}
       c.select = () => c
       c.eq = () => c
+      c.in = () => c
       c.maybeSingle = () => Promise.resolve({ data: ownRow })
       return c
     },
@@ -97,5 +98,24 @@ describe('POST /api/cms/reservations/[id]/late-fees', () => {
     expect(res.status).toBe(409)
     expect(notifyMock).not.toHaveBeenCalled()
     expect(auditMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/cms/reservations/[id]/late-fees — 예약 합계 확인', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    menuDenied.mockResolvedValue(null)
+    roleMock.mockResolvedValue('manager')
+    ownRow = { id: FEE_ID }
+    rpcMock.mockResolvedValue({ data: { ok: true, reservation_id: 55, fee_amount: 36000, count: 1 }, error: null })
+    notifyMock.mockResolvedValue(undefined)
+  })
+
+  it('화면의 미납 합계를 넘기고, 알림은 합계 금액으로 1번', async () => {
+    const res = (await POST(ev({ late_fee_id: FEE_ID, expected_total: 36000 }))) as unknown as Res
+    expect(res.status).toBe(200)
+    expect(rpcMock).toHaveBeenCalledWith('admin_confirm_late_fee_paid', { p_late_fee_id: FEE_ID, p_admin_id: 'admin-1', p_expected_total: 36000 })
+    expect(notifyMock).toHaveBeenCalledTimes(1)
+    expect(notifyMock).toHaveBeenCalledWith(expect.anything(), { lateFeeId: FEE_ID, reservationId: 55, feeAmount: 36000 })
   })
 })

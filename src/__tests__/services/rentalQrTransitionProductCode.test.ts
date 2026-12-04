@@ -94,7 +94,8 @@ describe('QR 스캔 상품이력 기록 — product_code→UUID 변환 검증 (B
 
     expect(result.ok).toBe(true)
     // UUID이면 DB 조회 분기를 건너뜀
-    expect(admin.from).not.toHaveBeenCalled()
+    // 같은 예약 확인(order_items) 조회는 있어도 상품 조회는 없어야 한다
+    expect(admin.from).not.toHaveBeenCalledWith('products')
     // RPC 중 upsert_product_history_record 호출 확인
     const histCall = (admin.rpc as ReturnType<typeof vi.fn>).mock.calls.find(
       ([name]) => name === 'upsert_product_history_record',

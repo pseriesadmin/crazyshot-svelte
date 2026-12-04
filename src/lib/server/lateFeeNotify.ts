@@ -12,6 +12,8 @@ export interface LateFeeNoticeInput {
   lateFeeId: string
   reservationId: number
   feeAmount: number
+  /** 한 예약의 연체료를 묶어 안내할 때의 상품 표기('대표 상품명 외 N개 상품') */
+  productLabel?: string
   /** 이미 알고 있는 고객 id(고객 본인 결제 경로). 없으면 예약에서 조회한다. */
   userId?: string
 }
@@ -35,7 +37,7 @@ export async function notifyLateFeePaid(admin: SupabaseClient, input: LateFeeNot
   if (!userId) return
   const amountText = formatWon(input.feeAmount)
   // 안내문장 변수(고객이름·상품명·예약코드·연체료) — 카드·푸시가 같은 값을 쓴다(2026-11-16)
-  const noticeVars = { ...(await loadReservationCardVars(admin, input.reservationId)), 연체료: amountText }
+  const noticeVars = { ...(await loadReservationCardVars(admin, input.reservationId)), ...(input.productLabel ? { 상품명: input.productLabel } : {}), 연체료: amountText }
 
   // ① 채팅 대화카드 — 세션 조회는 공유 RPC 경유(service-operations.md §11)
   try {
@@ -81,7 +83,7 @@ export async function notifyLateFeePaid(admin: SupabaseClient, input: LateFeeNot
 
   // ③ 문자
   try {
-    await sendCardSms(admin, { userId, reservationId: input.reservationId, notifyType: 'late_fee_paid', vars: { 연체료: amountText } })
+    await sendCardSms(admin, { userId, reservationId: input.reservationId, notifyType: 'late_fee_paid', vars: { ...(input.productLabel ? { 상품명: input.productLabel } : {}), 연체료: amountText } })
   } catch (err) {
     console.error('[late-fee/notify] 결제 완료 문자 실패(fail-soft):', err instanceof Error ? err.message : err)
   }
@@ -97,7 +99,7 @@ export async function notifyLateFeeRequested(admin: SupabaseClient, input: LateF
   if (!userId) return false
   const amountText = formatWon(input.feeAmount)
   // 안내문장 변수(고객이름·상품명·예약코드·연체료) — 카드·푸시가 같은 값을 쓴다(2026-11-16)
-  const noticeVars = { ...(await loadReservationCardVars(admin, input.reservationId)), 연체료: amountText }
+  const noticeVars = { ...(await loadReservationCardVars(admin, input.reservationId)), ...(input.productLabel ? { 상품명: input.productLabel } : {}), 연체료: amountText }
   const payLink = `/pay/late-fee/${input.lateFeeId}`
 
   let pushDelivered = false
@@ -115,7 +117,7 @@ export async function notifyLateFeeRequested(admin: SupabaseClient, input: LateF
 
   let smsSent = false
   try {
-    smsSent = await sendCardSms(admin, { userId, reservationId: input.reservationId, notifyType: 'late_fee_request', link: payLink, vars: { 연체료: amountText } })
+    smsSent = await sendCardSms(admin, { userId, reservationId: input.reservationId, notifyType: 'late_fee_request', link: payLink, vars: { ...(input.productLabel ? { 상품명: input.productLabel } : {}), 연체료: amountText } })
   } catch (err) {
     console.error('[late-fee/notify] 결제 요청 문자 실패(fail-soft):', err instanceof Error ? err.message : err)
   }

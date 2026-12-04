@@ -3,7 +3,7 @@
 // /api/cms/rental-qr-transition(대여목록카드/RentalDetailPanel 자동 QR 기록)이 동일 로직을 공유한다.
 // H-01: 직접 DML 금지 — RPC 경유만 허용.
 
-import { sendReservationLifecyclePush } from '$lib/server/push'
+import { sendOrderStageNotice } from '$lib/server/orderUnitNotice'
 import { awardOnTimeReturnPoints } from '$lib/server/awardOnTimeReturnPoints'
 import { escapeLikePattern } from '$lib/server/escapeLikePattern'
 
@@ -47,18 +47,9 @@ export async function processRentalQrTransition(
   const res = result as { ok: boolean; error?: string } | null
   if (!res?.ok) return { ok: false, message: res?.error ?? '처리 실패' }
 
-  // 자동 채팅 알림 발송 — 실패해도 메인 처리에 영향 없음
+  // 자동 알림(대화카드 + 푸시·문자) — 장비를 하나씩 스캔해도 예약당 1회. 실패해도 메인 처리에 영향 없음
   const notifyType = AUTO_NOTIFY[newStatus]
-  if (notifyType) {
-    try {
-      await admin.rpc('send_rental_chat_notification', {
-        p_reservation_id: reservationId,
-        p_notify_type: notifyType,
-      })
-    } catch { /* 알림 실패는 무시 */ }
-    // 고객 FCM 푸시 병행 발송 (채팅과 독립 — 실패해도 메인 처리에 영향 없음, 갭#3 수정 2026-08-09)
-    await sendReservationLifecyclePush(admin, reservationId, notifyType)
-  }
+  if (notifyType) await sendOrderStageNotice(admin, reservationId, newStatus, notifyType)
 
   // QR-3: 대여 액션 로그 기록 — 실패해도 메인 처리에 영향 없음 (fail-soft)
   // log_rental_action은 action_type이 visit_pickup 등 특정 값이 아니면 status 변경 없이
