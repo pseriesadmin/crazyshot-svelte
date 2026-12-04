@@ -16,7 +16,7 @@
   import CalendarGrid from '$lib/components/common/CalendarGrid.svelte'
   import NotificationTabContent from './NotificationTabContent.svelte'
   import type { UserProfile } from '../../../../routes/account/profile/+page.server'
-  import { validateUploadFile } from '$lib/utils/fileValidation'
+  import { validateUploadFile, isDocUploadTooLarge, DOC_UPLOAD_TOO_LARGE_MESSAGE } from '$lib/utils/fileValidation'
 
   interface ShippingAddress {
     id: string
@@ -484,8 +484,6 @@
     { value: 'other',         label: '기타' },
   ] as const
 
-  const IDENTITY_MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB — CMS 표준 기술 지침(개별 파일 업로드 용량)과 동일
-
   // front-uiux.md §22-5 "슬롯형" 표준 — 외국인증명과 동일 원칙. 다만 본인증명은 5종 전부가
   // 필수는 아니라("어떤 신분증을 갖고 있는지"는 사람마다 다름) 최소 1개 슬롯만 채우면 등록
   // 가능 — 슬롯을 채우는 것 자체가 곧 그 유형의 선택이므로 별도 체크박스 선택 단계가 없다.
@@ -586,7 +584,7 @@
     if (identityDocsBusy) return
     const result = validateUploadFile(file)
     if (!result.ok) { csToast.error(result.error ?? '파일 형식 오류'); return }
-    if (file.size > IDENTITY_MAX_FILE_SIZE) { csToast.error('파일 크기는 10MB 이하여야 합니다.'); return }
+    if (isDocUploadTooLarge(file.size)) { csToast.error(DOC_UPLOAD_TOO_LARGE_MESSAGE); return }
     isMergingIdentity           = true
     identityMergeUploadingType  = typeValue
     // 업로드 중 사용자가 다른 유형 "수정"으로 전환해도(양쪽 다 잠겨있어 실제로는 불가능하지만
@@ -601,6 +599,8 @@
     fd.append('identity_type', typeValue)
     try {
       const res  = await fetch('/api/profile/upload-doc', { method: 'POST', body: fd })
+      // 호스팅이 막은 응답은 JSON 이 아니라서, 해석하기 전에 판정하지 않으면 '네트워크 오류'로 보인다
+      if (res.status === 413) { csToast.error(DOC_UPLOAD_TOO_LARGE_MESSAGE); return }
       const data = await res.json() as { ok: boolean; error?: string; missing?: string[] }
       if (!data.ok) { csToast.error(data.error ?? '업로드 실패'); return }
       touchedDocs = true
@@ -739,7 +739,6 @@
     { value: 'long',  label: '장기체류(90일 이상)' },
   ] as const
 
-  const FOREIGN_MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB — 본인증명과 동일 기준
 
   // front-uiux.md §22-5 "슬롯형" 표준 — 문서 종류별 드롭존을 각각 독립 배치하고,
   // 파일↔유형을 드롭존 자체로 1:1 고정한다(선택배열+파일배열을 별도 관리하지 않음).
@@ -902,7 +901,7 @@
     }
     const result = validateUploadFile(file)
     if (!result.ok) { csToast.error(result.error ?? '파일 형식 오류'); return }
-    if (file.size > FOREIGN_MAX_FILE_SIZE) { csToast.error('파일 크기는 10MB 이하여야 합니다.'); return }
+    if (isDocUploadTooLarge(file.size)) { csToast.error(DOC_UPLOAD_TOO_LARGE_MESSAGE); return }
     isMergingForeign           = true
     foreignMergeUploadingType  = typeValue
     // 업로드 중 다른 유형 "수정"으로 전환돼도(양쪽 다 잠겨있어 실제로는 불가능하지만 방어적으로)
@@ -922,6 +921,8 @@
     fd.set('foreign_stay_type', foreignStayType)
     try {
       const res  = await fetch('/api/profile/upload-doc', { method: 'POST', body: fd })
+      // 호스팅이 막은 응답은 JSON 이 아니라서, 해석하기 전에 판정하지 않으면 '네트워크 오류'로 보인다
+      if (res.status === 413) { csToast.error(DOC_UPLOAD_TOO_LARGE_MESSAGE); return }
       const data = await res.json() as { ok: boolean; error?: string; missing?: string[] }
       if (!data.ok) { csToast.error(data.error ?? '업로드 실패'); return }
       touchedDocs = true
@@ -1372,7 +1373,7 @@
                 </p>
               {/if}
             </div>
-            <p class="doc-file-hint">PNG · JPEG · WebP · HEIF · PDF · 개별 10MB 이하</p>
+            <p class="doc-file-hint">PNG · JPEG · WebP · HEIF · PDF · 개별 4MB 이하</p>
           </div>
         </div>
 
@@ -1529,7 +1530,7 @@
                 </p>
               {/if}
             </div>
-            <p class="doc-file-hint">PNG · JPEG · WebP · HEIF · PDF · 개별 10MB 이하</p>
+            <p class="doc-file-hint">PNG · JPEG · WebP · HEIF · PDF · 개별 4MB 이하</p>
           </div>
         </div>
 
