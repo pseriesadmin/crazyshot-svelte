@@ -1,12 +1,13 @@
 <script lang="ts">
   // "홈 화면에 추가" 배너 — iOS 16.4+ Safari는 standalone(홈 화면 설치) 웹앱에서만 Web Push를
-  // 허용한다(service-operations.md §15). 문구는 iOS·안드로이드 공통이며,
-  // 안드로이드만 배너를 누르면 브라우저 설치창을 띄운다(iOS는 설치창 호출 수단이 없다).
+  // 허용한다(service-operations.md §15). 처음 문구는 iOS·안드로이드 공통이다. 배너를 누르면
+  // 안드로이드는 브라우저 설치창을 띄우고, iOS는 설치창 호출 수단이 없어 공유 메뉴 안내를 보여준다.
   import { browser } from '$app/environment'
   import { shouldShowIosAddToHomeScreenBanner, dismissIosAddToHomeScreenBanner } from '$lib/utils/iosPwa'
   import { canOfferAndroidInstall, onAndroidInstallChange, promptAndroidInstall } from '$lib/utils/androidInstall'
 
   let mode = $state<'ios' | 'android' | null>(null)
+  let showIosGuide = $state(false)
 
   function refresh() {
     mode = shouldShowIosAddToHomeScreenBanner() ? 'ios' : canOfferAndroidInstall() ? 'android' : null
@@ -36,6 +37,7 @@
   }
 
   function handleInstall() {
+    if (mode === 'ios') { showIosGuide = true; return }
     // 설치창 호출이 실패해도 배너는 내려가고, 브라우저 메뉴로는 계속 설치할 수 있다
     void promptAndroidInstall().catch(() => {})
   }
@@ -46,29 +48,23 @@
 {/snippet}
 
 {#snippet subCopy()}
-  크레이지샷 웹앱 설치로 편리하게<br />대여알림을 확인하세요.
+  {#if mode === 'ios' && showIosGuide}
+    공유 버튼을 누른 뒤<br />'홈 화면에 추가'를 선택하세요.
+  {:else}
+    크레이지샷 웹앱 설치로 편리하게<br />대여알림을 확인하세요.
+  {/if}
 {/snippet}
 
 {#if mode}
   <div class="a2hs-banner" role="dialog" aria-label="홈 화면에 추가 안내">
     <button type="button" class="a2hs-close" onclick={handleDismiss} aria-label="닫기">✕</button>
-    {#if mode === 'android'}
-      <button type="button" class="a2hs-body a2hs-install" onclick={handleInstall}>
-        {@render appIcon()}
-        <span class="a2hs-text">
-          <span class="a2hs-step">{@render subCopy()}</span>
-          <span class="a2hs-title">홈화면 추가하기</span>
-        </span>
-      </button>
-    {:else}
-      <div class="a2hs-body">
-        {@render appIcon()}
-        <div class="a2hs-text">
-          <p class="a2hs-step">{@render subCopy()}</p>
-          <p class="a2hs-title">홈화면 추가하기</p>
-        </div>
-      </div>
-    {/if}
+    <button type="button" class="a2hs-body a2hs-install" onclick={handleInstall}>
+      {@render appIcon()}
+      <span class="a2hs-text">
+        <span class="a2hs-step" aria-live="polite">{@render subCopy()}</span>
+        <span class="a2hs-title">홈화면 추가하기</span>
+      </span>
+    </button>
   </div>
 {/if}
 
@@ -112,11 +108,13 @@
     border: none;
     border-radius: var(--radius-full);
     color: var(--cs-white);
+    /* 2026-12-04(검수): 원형 BG 없이도 밝은 배경에서 흰 ✕ 가 보이게 글자 그림자 */
+    text-shadow: 0 0 3px var(--cs-dark), 0 0 6px var(--cs-dark);
     font-size: 16px;
     cursor: pointer;
   }
   .a2hs-close:hover,
-  .a2hs-close:active { background: var(--cs-lilac); color: var(--cs-text); }
+  .a2hs-close:active { background: var(--cs-lilac); color: var(--cs-text); text-shadow: none; }
 
   .a2hs-icon {
     width: 95px;
