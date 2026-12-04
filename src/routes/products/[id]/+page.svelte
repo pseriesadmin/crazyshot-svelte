@@ -31,6 +31,8 @@
   import { isRealMemberSession } from '$lib/utils/authGuard';
   import SignUpModal from '$lib/components/auth/SignUpModal.svelte';
   import { csToast } from '$lib/utils/toast';
+  import { parsePriceDisplayMode, priceDisplayLabel, isBookingBlockedByMode } from '$lib/utils/priceDisplayMode';
+  import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte';
   import { toggleWish } from '$lib/utils/wishlist';
   import { openWishMdSheet } from '$lib/stores/wishMdSheet.svelte';
   import { normalizeKeyValueList } from '$lib/utils/keyValueList';
@@ -80,6 +82,7 @@
     category: string | null;
     isSaleOnly: boolean;
     salePrice: number | null;
+    priceMode?: string | null;
   }
 
   interface DisplayCategory {
@@ -153,6 +156,8 @@
       delivery_rental_disabled: link.delivery_rental_disabled,
       is_free: link.is_free,
       qty_follows_main: link.qty_follows_main,
+      limit_to_main_qty: link.limit_to_main_qty ?? false,
+      single_select: link.single_select ?? false,
       image_url: link.image_url,
     }));
   }
@@ -179,6 +184,11 @@
     const mainQty = qty;
     let changed = false;
     const next = optionItems.map((o) => {
+      // 본 상품 수량으로 제한: 본상품 수량보다 많이 담겨 있으면 줄인다
+      if (o.limit_to_main_qty && o.qty > mainQty) {
+        changed = true;
+        return { ...o, qty: mainQty };
+      }
       if (!o.qty_follows_main) return o;
       // 선택(필수 아님) 연동 옵션은 기본 0으로 시작하고, 고객이 담은 경우(qty>0)에만 본상품 수량을 따라간다(2026-10-11)
       // 필수 연동 옵션은 기존대로 항상 본상품 수량과 같다
@@ -229,10 +239,28 @@
     void handleOptionEdited();
   }
 
+  /** 옵션 수량 상한 — '본 상품 수량으로 제한' 옵션은 본상품 수량을 넘지 못한다 */
+  function optionCapFor(opt: (typeof optionItems)[number]): number {
+    return opt.limit_to_main_qty ? Math.min(qty, stockCapFor(opt.id)) : stockCapFor(opt.id);
+  }
+
+  function optionCapMessage(opt: (typeof optionItems)[number]): string {
+    return opt.limit_to_main_qty && qty <= stockCapFor(opt.id)
+      ? '옵션 수량은 상품 수량을 넘을 수 없습니다.'
+      : '예약 가능한 재고가 없습니다.';
+  }
+
+  /** 단일 선택 옵션을 담으면 다른 단일 선택 옵션은 비운다 */
+  function keepSingleSelection(picked: (typeof optionItems)[number]) {
+    if (!picked.single_select || picked.qty <= 0) return;
+    for (const other of optionItems) {
+      if (other.single_select && other.id !== picked.id) other.qty = 0;
+    }
+  }
+
   function incrementOptionQty(opt: (typeof optionItems)[number]) {
-    const cap = stockCapFor(opt.id);
-    if (opt.qty >= cap) {
-      csToast.warning('예약 가능한 재고가 없습니다.');
+    if (opt.qty >= optionCapFor(opt)) {
+      csToast.warning(optionCapMessage(opt));
       return;
     }
     opt.qty += 1;
@@ -475,6 +503,7 @@
 
   async function handleReserve(e: { startDate: string; endDate: string; startHour: number; startMin: number; endHour: number; endMin: number; methodId?: string; periodId?: string; addOnly?: boolean }) {
     if (!product || isReserving) return;
+    if (bookingBlocked) return;
 
     // 대여 방식 미선택 (선택 가능한 방식이 있는 상품에 한해 필수) — 날짜가 있는 경우에만
     // (draft 경로는 대여방식 선택 UI 자체가 off라 e.methodId가 항상 비어있음 — 체크아웃에서 선택)
@@ -498,6 +527,12 @@
     const minSelectGroup = optionItems.filter((o) => o.min_select_required);
     if (minSelectGroup.length > 0 && !minSelectGroup.some((o) => o.qty > 0)) {
       csToast.warning('옵션상품의 조건을 확인하세요.');
+      return;
+    }
+
+    // 요금 대체 표기 '옵션상품담기' — 본상품 요금이 없으므로 유료 옵션이 1개 이상 있어야 한다
+    if (isOptionsOnly && !optionItems.some((o) => o.qty > 0 && !o.is_free && o.price > 0)) {
+      csToast.warning('옵션상품을 1개 이상 담아주세요.');
       return;
     }
 
@@ -801,6 +836,10 @@
   });
 
   const isSaleOnly = $derived(!!(product as ProductRow).sale_only);
+  // 요금 대체 표기(CMS 가격정책) — 입고예정·가격문의는 예약신청 차단, 옵션상품담기는 본상품 요금 자리를 비운다
+  const priceMode = $derived(parsePriceDisplayMode((product as { price_display_mode?: unknown } | null)?.price_display_mode));
+  const bookingBlocked = $derived(isBookingBlockedByMode(priceMode));
+  const isOptionsOnly = $derived(priceMode === 'options_only');
   // 12h는 CMS price_rules 실값만 사용 — 규칙이 없으면 null(12H 표시 생략). 24h×0.7 추정 계산 금지
   let price12h = $derived((product as ProductRow).base_price_12h ?? null);
   // 요금 계산기에는 12h 실값만 전달(없으면 null → 계산기가 24시간 단위 올림으로 계산). 추정값·대체값 주입 금지
@@ -834,7 +873,7 @@
       brand: product?.brand,
       categoryLabel: data.categoryLabel,
       caption: product?.product_caption,
-      priceDay: product?.base_price_daily,
+      priceDay: priceMode ? undefined : product?.base_price_daily,
       saleOnly: product?.sale_only,
       salePrice: product?.sale_price,
     }),
@@ -850,7 +889,7 @@
       brand: product.brand,
       description: pageDescription,
       images: imageUrls,
-      priceDay: product.base_price_daily,
+      priceDay: priceMode ? undefined : product.base_price_daily,
       saleOnly: product.sale_only,
       salePrice: product.sale_price,
       categoryLabel: data.categoryLabel,
@@ -991,27 +1030,28 @@
                       disabled={opt.qty_follows_main}
                       onfocus={() => { optQtyAtFocus.set(opt.id, opt.qty); }}
                       onchange={() => {
-                        const cap = stockCapFor(opt.id);
+                        const cap = optionCapFor(opt);
                         // 입력창을 비우면 값이 null이 되므로 먼저 0으로 정리한다(sp3-qa MINOR-B)
                         if (typeof opt.qty !== 'number' || Number.isNaN(opt.qty)) opt.qty = 0;
                         if (opt.qty > cap) {
-                          csToast.warning('예약 가능한 재고가 없습니다.');
+                          csToast.warning(optionCapMessage(opt));
                           opt.qty = cap;
                         } else if (opt.qty < 0) {
                           opt.qty = 0;
                         }
+                        keepSingleSelection(opt);
                         if (opt.qty !== (optQtyAtFocus.get(opt.id) ?? opt.qty)) void handleOptionEdited();
                         optQtyAtFocus.set(opt.id, opt.qty);
                       }}
                       min="0"
-                      max={stockCapFor(opt.id)}
+                      max={optionCapFor(opt)}
                       class="qty-input"
                       aria-label={opt.qty_follows_main ? (opt.is_required ? '옵션 수량 (본상품 수량과 동일, 조절 불가)' : '옵션 수량 (담으면 본상품 수량과 동일)') : '옵션 수량'}
                     />
                   </div>
                   <button
-                    onclick={() => { const before = opt.qty; if (opt.qty_follows_main) opt.qty = Math.min(qty, stockCapFor(opt.id)); else incrementOptionQty(opt); if (opt.qty !== before) void handleOptionEdited(); }}
-                    disabled={isReserving || (opt.qty_follows_main ? (opt.is_required || opt.qty > 0 || stockCapFor(opt.id) <= 0) : opt.qty >= stockCapFor(opt.id))}
+                    onclick={() => { const before = opt.qty; if (opt.qty_follows_main) opt.qty = Math.min(qty, stockCapFor(opt.id)); else incrementOptionQty(opt); keepSingleSelection(opt); if (opt.qty !== before) void handleOptionEdited(); }}
+                    disabled={isReserving || (opt.qty_follows_main ? (opt.is_required || opt.qty > 0 || stockCapFor(opt.id) <= 0) : opt.qty >= optionCapFor(opt))}
                     class="qty-btn" aria-label="옵션 수량 증가"
                   >
                     <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
@@ -1067,7 +1107,11 @@
               <span class="price-amount">{fmt((product as ProductRow).sale_price ?? 0)}</span>
               <span class="price-currency">원</span>
             </div>
-          {:else}
+          {:else if priceDisplayLabel(priceMode)}
+            <div class="price-unit">
+              <PriceModeBadge label={priceDisplayLabel(priceMode)} large />
+            </div>
+          {:else if !isOptionsOnly}
             <div class="price-unit">
               <span class="price-period-label">Day</span>
               <span class="price-amount">{fmt(product.base_price_daily)}</span>
@@ -1169,6 +1213,7 @@
           rentalMethods={data.rentalMethods}
           shippingPolicy={data.shippingPolicy}
         saleOnly={isSaleOnly}
+          {bookingBlocked}
           mode="product"
           onreserve={handleReserve}
           {cartAdded}
@@ -1199,6 +1244,7 @@
         rentalMethods={data.rentalMethods}
         shippingPolicy={data.shippingPolicy}
           saleOnly={isSaleOnly}
+        {bookingBlocked}
         mode="product"
         onreserve={handleReserve}
         {cartAdded}
@@ -1488,6 +1534,7 @@
             price24h={item.price24h}
             isSaleOnly={item.isSaleOnly}
             salePrice={item.salePrice}
+            priceMode={item.priceMode}
             href="/products/{item.slug ?? item.id}"
             wished={resolveWished(item.id, wishedSet.has(item.id))}
             onWishToggle={data.isLoggedIn ? handleWishToggle : undefined}

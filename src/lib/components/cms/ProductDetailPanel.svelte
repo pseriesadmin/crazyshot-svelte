@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PRICE_DISPLAY_MODE_OPTIONS, priceDisplayModeError, type PriceDisplayMode } from '$lib/utils/priceDisplayMode'
   import { onDestroy, untrack } from 'svelte'
   import { enhance, applyAction, deserialize } from '$app/forms'
   import { invalidateAll } from '$app/navigation'
@@ -71,6 +72,7 @@
     qr_payload: string | null
     sale_price: number | null
     sale_only: boolean
+    price_display_mode?: PriceDisplayMode | null
     option_only: boolean
     option_only_unlinked?: boolean
     // 2026-09-29 정책: "결합상품" 분류는 등록 시점에만 결정·영구 고정 — '결합상품' 탭은
@@ -290,6 +292,17 @@
     sale_price:           fmtPriceStr(product.sale_price),
   })
   let localSaleOnly = $state(product.sale_only ?? false)
+  let localPriceMode = $state<PriceDisplayMode | null>(product.price_display_mode ?? null)
+
+  function togglePriceMode(mode: PriceDisplayMode) {
+    if (localPriceMode === mode) { localPriceMode = null; return }
+    const toNumber = (v: string) => Number(v.replace(/,/g, '')) || null
+    const message = priceDisplayModeError(mode, {
+      price12h: toNumber(localPricing.price_12h), price24h: toNumber(localPricing.price_24h), saleOnly: localSaleOnly,
+    })
+    if (message) { csToast.warning(message); return }
+    localPriceMode = mode
+  }
 
   // $derived: priceRules/product prop 변경 시(저장 후 invalidateAll) 자동 재계산 → isDirtyPricing 초기화
   const origPricing = $derived({
@@ -302,6 +315,7 @@
     sale_price:           fmtPriceStr(product.sale_price),
   })
   const origSaleOnly = $derived(product.sale_only ?? false)
+  const origPriceMode = $derived(product.price_display_mode ?? null)
   const isDirtyPricing = $derived(
     localPricing.price_12h             !== origPricing.price_12h ||
     localPricing.price_24h             !== origPricing.price_24h ||
@@ -313,7 +327,8 @@
     // String()이라 저장 후에도 !==가 영구 true가 될 수 있었다 — 양쪽 Number()로 정규화.
     Number(localPricing.damage_fee_percentage) !== Number(origPricing.damage_fee_percentage) ||
     localPricing.sale_price            !== origPricing.sale_price ||
-    localSaleOnly                      !== origSaleOnly
+    localSaleOnly                      !== origSaleOnly ||
+    localPriceMode                     !== origPriceMode
   )
 
   // ── 배송 옵션 로컬 상태 ──────────────────────────────────────
@@ -454,6 +469,7 @@
       sale_price:            fmtPriceStr(product.sale_price),
     }
     localSaleOnly = product.sale_only ?? false
+    localPriceMode = product.price_display_mode ?? null
     localPeriodIds = [...(product.allowed_period_ids ?? [])]
     localMethodIds = [...(product.allowed_method_ids ?? [])]
     localPickupIds = [...(product.allowed_pickup_ids ?? [])]
@@ -1411,6 +1427,8 @@
     delivery_rental_disabled: boolean
     is_free: boolean
     qty_follows_main: boolean
+    limit_to_main_qty: boolean
+    single_select: boolean
   }
   interface OptionSearchResult {
     id: string
@@ -1443,6 +1461,8 @@
         delivery_rental_disabled: (l.delivery_rental_disabled as boolean) ?? false,
         is_free: (l.is_free as boolean) ?? false,
         qty_follows_main: (l.qty_follows_main as boolean) ?? false,
+        limit_to_main_qty: (l.limit_to_main_qty as boolean) ?? false,
+        single_select: (l.single_select as boolean) ?? false,
       }))
     } catch { return [] }
   }
@@ -1458,6 +1478,8 @@
   let bulkDeliveryDisabled = $state(false)
   let bulkFree = $state(false)
   let bulkQtyFollowsMain = $state(false)
+  let bulkLimitToMainQty = $state(false)
+  let bulkSingleSelect = $state(false)
   let isSavingOptions = $state(false)
   const isDirtyOptions = $derived.by(() => {
     const toSaveKey = (opts: OptionLink[]) =>
@@ -1468,6 +1490,8 @@
         delivery_rental_disabled: o.delivery_rental_disabled,
         is_free: o.is_free,
         qty_follows_main: o.qty_follows_main,
+        limit_to_main_qty: o.limit_to_main_qty,
+        single_select: o.single_select,
         display_order: i,
       })))
     return toSaveKey(localOptions) !== toSaveKey(parseOptionLinks(product))
@@ -1582,6 +1606,8 @@
         delivery_rental_disabled: false,
         is_free: false,
         qty_follows_main: false,
+        limit_to_main_qty: false,
+        single_select: false,
       },
     ]
     showOptionModal = false
@@ -1604,6 +1630,8 @@
       delivery_rental_disabled: bulkDeliveryDisabled,
       is_free: bulkFree,
       qty_follows_main: bulkQtyFollowsMain,
+      limit_to_main_qty: bulkLimitToMainQty,
+      single_select: bulkSingleSelect,
     }))
   }
 
@@ -1630,6 +1658,8 @@
           delivery_rental_disabled: o.delivery_rental_disabled,
           is_free: o.is_free,
           qty_follows_main: o.qty_follows_main,
+          limit_to_main_qty: o.limit_to_main_qty,
+          single_select: o.single_select,
           display_order: i,
         }))
       ))
@@ -2384,7 +2414,7 @@
             <span class="bulk-label">일괄 적용</span>
             <div class="opt-combo-group">
               <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkRequired}
-                onclick={() => { bulkRequired = !bulkRequired }}>필수 선택</button>
+                onclick={() => { bulkRequired = !bulkRequired; if (bulkRequired) bulkSingleSelect = false }}>필수 선택</button>
               <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkMinSelectRequired}
                 onclick={() => { bulkMinSelectRequired = !bulkMinSelectRequired }}>최소 1개 선택 필수</button>
               <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkDeliveryDisabled}
@@ -2392,7 +2422,11 @@
               <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkFree}
                 onclick={() => { bulkFree = !bulkFree }}>무료 제공</button>
               <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkQtyFollowsMain}
-                onclick={() => { bulkQtyFollowsMain = !bulkQtyFollowsMain }}>수량 본상품 연동</button>
+                onclick={() => { bulkQtyFollowsMain = !bulkQtyFollowsMain; if (bulkQtyFollowsMain) bulkLimitToMainQty = false }}>수량 본상품 연동</button>
+              <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkLimitToMainQty}
+                onclick={() => { bulkLimitToMainQty = !bulkLimitToMainQty; if (bulkLimitToMainQty) bulkQtyFollowsMain = false }}>본 상품 수량으로 제한</button>
+              <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkSingleSelect}
+                onclick={() => { bulkSingleSelect = !bulkSingleSelect; if (bulkSingleSelect) bulkRequired = false }}>단일 선택(다중선택 제한)</button>
             </div>
             <button type="button" class="btn-bulk-apply" onclick={applyBulk}>적용</button>
           </div>
@@ -2408,7 +2442,7 @@
                   <p class="selected-option-name">{opt.name}</p>
                   <div class="selected-option-cbs">
                     <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.is_required}
-                      onclick={() => { opt.is_required = !opt.is_required }}>필수 선택</button>
+                      onclick={() => { opt.is_required = !opt.is_required; if (opt.is_required) opt.single_select = false }}>필수 선택</button>
                     <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.min_select_required}
                       onclick={() => { opt.min_select_required = !opt.min_select_required }}>최소 1개 선택 필수</button>
                     <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.delivery_rental_disabled}
@@ -2416,7 +2450,11 @@
                     <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.is_free}
                       onclick={() => { opt.is_free = !opt.is_free }}>무료 제공</button>
                     <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.qty_follows_main}
-                      onclick={() => { opt.qty_follows_main = !opt.qty_follows_main }}>수량 본상품 연동</button>
+                      onclick={() => { opt.qty_follows_main = !opt.qty_follows_main; if (opt.qty_follows_main) opt.limit_to_main_qty = false }}>수량 본상품 연동</button>
+                    <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.limit_to_main_qty}
+                      onclick={() => { opt.limit_to_main_qty = !opt.limit_to_main_qty; if (opt.limit_to_main_qty) opt.qty_follows_main = false }}>본 상품 수량으로 제한</button>
+                    <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={opt.single_select}
+                      onclick={() => { opt.single_select = !opt.single_select; if (opt.single_select) opt.is_required = false }}>단일 선택(다중선택 제한)</button>
                   </div>
                   <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} emptyNotice={emptyBundleIds.includes(opt.option_product_id)} />
                 </div>
@@ -2587,6 +2625,17 @@
           <input type="hidden" name="damage_fee_percentage" value={localPricing.damage_fee_percentage} />
           <input type="hidden" name="sale_price"           value={localPricing.sale_price.replace(/,/g, '')} />
           <input type="hidden" name="sale_only"            value={String(localSaleOnly)} />
+          <input type="hidden" name="price_display_mode"   value={localPriceMode ?? ''} />
+          <div class="inline-row" class:row-disabled={localSaleOnly}>
+            <span class="vr-label">요금 대체 표기</span>
+            <div class="opt-combo-group" role="group" aria-label="요금 대체 표기">
+              {#each PRICE_DISPLAY_MODE_OPTIONS as mode (mode.value)}
+                <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={localPriceMode === mode.value}
+                  aria-pressed={localPriceMode === mode.value} disabled={localSaleOnly}
+                  onclick={() => togglePriceMode(mode.value)}>{mode.label}</button>
+              {/each}
+            </div>
+          </div>
           <!-- 대여 요금 항목 (sale_only 체크 시 비활성) -->
           <div class="inline-row" class:row-disabled={localSaleOnly}>
             <label class="vr-label" for="ip-12h">12시간 요금</label>
@@ -2627,6 +2676,7 @@
                 checked={localSaleOnly}
                 onchange={(e) => {
                   localSaleOnly = e.currentTarget.checked
+                  if (localSaleOnly) localPriceMode = null
                   if (e.currentTarget.checked) csToast.warning('판매금액만 표시되고 대여 불가능합니다.')
                 }}
               />

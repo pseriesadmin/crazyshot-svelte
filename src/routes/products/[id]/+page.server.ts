@@ -337,12 +337,12 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 	}));
 
 	// 많이 본 상품: 같은 카테고리 최신 5개 (현재 상품 제외)
-	type PopularItem = { id: string; name: string; slug: string | null; imageUrl: string | null; price24h: number; category: string | null; isSaleOnly: boolean; salePrice: number | null };
+	type PopularItem = { id: string; name: string; slug: string | null; imageUrl: string | null; price24h: number; category: string | null; isSaleOnly: boolean; salePrice: number | null; priceMode: string | null };
 	let popularProducts: PopularItem[] = [];
 	if (row.category) {
 		const { data: popRaw } = await locals.supabase
 			.from('products')
-			.select('id, name, slug, image_urls, base_price_daily, sale_only, sale_price')
+			.select('id, name, slug, image_urls, base_price_daily, sale_only, sale_price, price_display_mode')
 			.eq('category', row.category as string)
 			.eq('is_active', true)
 			.is('deleted_at', null)
@@ -351,7 +351,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 			.order('created_at', { ascending: false })
 			.limit(5);
 
-		const popRows = (popRaw ?? []) as Array<{ id: string; name: string; slug: string | null; image_urls: string[]; base_price_daily: number; sale_only: boolean | null; sale_price: number | null }>;
+		const popRows = (popRaw ?? []) as Array<{ id: string; name: string; slug: string | null; image_urls: string[]; base_price_daily: number; sale_only: boolean | null; sale_price: number | null; price_display_mode?: string | null }>;
 
 		// 2026-09-09: price_rules 24h가 있으면 항상 우선(CMS 값), 없는 상품만 legacy 폴백
 		// (attachPrices()와 동일한 우선순위 수정 — 동일 버그 패턴)
@@ -382,6 +382,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 				category: row.category as string,
 				isSaleOnly: Boolean(p.sale_only),
 				salePrice: p.sale_price != null ? Number(p.sale_price) : null,
+				priceMode: p.price_display_mode ?? null,
 			};
 		});
 	}

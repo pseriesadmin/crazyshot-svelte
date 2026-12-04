@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { priceDisplayLabel } from '$lib/utils/priceDisplayMode'
+  import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte'
   import { resolveWished } from '$lib/stores/wishState.svelte'
   import { untrack } from 'svelte'
   import { goto, preloadData } from '$app/navigation'
@@ -539,7 +541,11 @@
                     <span class="m-feat-pnum">{formatPrice(prod.sale_price ?? 0)}</span>
                     <span class="m-feat-pcur">원</span>
                   </div>
-                {:else}
+                {:else if priceDisplayLabel(prod.price_display_mode)}
+                  <div class="m-feat-price-unit">
+                    <PriceModeBadge label={priceDisplayLabel(prod.price_display_mode)} />
+                  </div>
+                {:else if prod.price_display_mode !== 'options_only'}
                   {#if (prod.price_24h ?? prod.base_price_daily) > 0}
                     <div class="m-feat-price-unit">
                       <span class="m-feat-plabel">Day</span>
@@ -609,7 +615,11 @@
                       <span class="d-feat-pnum">{formatPrice(prod.sale_price ?? 0)}</span>
                       <span class="d-feat-pcur">원</span>
                     </div>
-                  {:else}
+                  {:else if priceDisplayLabel(prod.price_display_mode)}
+                    <div class="d-feat-price-unit">
+                      <PriceModeBadge label={priceDisplayLabel(prod.price_display_mode)} />
+                    </div>
+                  {:else if prod.price_display_mode !== 'options_only'}
                     {#if (prod.price_24h ?? prod.base_price_daily) > 0}
                       <div class="d-feat-price-unit">
                         <span class="d-feat-plabel">Day</span>
@@ -684,6 +694,7 @@
               price12h={prod.price_12h ?? null}
               isSaleOnly={prod.sale_only}
               salePrice={prod.sale_price}
+              priceMode={prod.price_display_mode}
               href={productLink(prod)}
               category={prod.category ? (categoryNameMap[prod.category] ?? prod.category) : ''}
               wished={resolveWished(prod.id, wishedSet.has(prod.id))}
@@ -743,6 +754,7 @@
               price12h={prod.price_12h ?? null}
               isSaleOnly={prod.sale_only}
               salePrice={prod.sale_price}
+              priceMode={prod.price_display_mode}
               href={productLink(prod)}
               category={prod.category ? (categoryNameMap[prod.category] ?? prod.category) : ''}
               wished={resolveWished(prod.id, wishedSet.has(prod.id))}
@@ -823,6 +835,7 @@
               price12h={prod.price_12h ?? null}
               isSaleOnly={prod.sale_only}
               salePrice={prod.sale_price}
+              priceMode={prod.price_display_mode}
               href={productLink(prod)}
               category={prod.category}
               wished={resolveWished(prod.id, wishedSet.has(prod.id))}
@@ -922,6 +935,7 @@
             price12h={prod.price_12h || null}
             isSaleOnly={prod.sale_only}
             salePrice={prod.sale_price}
+            priceMode={prod.price_display_mode}
             href={productLink(prod)}
             category={prod.category ? (categoryNameMap[prod.category] ?? prod.category) : ''}
             wished={resolveWished(prod.id, wishedSet.has(prod.id))}

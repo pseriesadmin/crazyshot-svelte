@@ -46,9 +46,11 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     // 가격·판매전용 정보 배치 조회(드롭다운 메타 표기용) — 실패해도 이름만으로 동작
     const priceMap = await getPriceMinForProducts(locals.supabase, ids).catch(() => ({}) as Record<string, number>)
     const saleMap: Record<string, { sale_only: boolean; sale_price: number | null }> = {}
+    const priceModeMap: Record<string, string> = {}
     if (ids.length > 0) {
-      const { data } = await locals.supabase.from('products').select('id, sale_only, sale_price').in('id', ids)
-      for (const r of (data ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null }[]) {
+      const { data } = await locals.supabase.from('products').select('id, sale_only, sale_price, price_display_mode').in('id', ids)
+      for (const r of (data ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null; price_display_mode?: string | null }[]) {
+        if (r.price_display_mode) priceModeMap[r.id] = r.price_display_mode
         if (r.sale_only) saleMap[r.id] = { sale_only: true, sale_price: r.sale_price != null ? Number(r.sale_price) : null }
       }
     }
@@ -64,6 +66,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         price_min: priceMap[id] ?? null,
         sale_only: saleMap[id]?.sale_only ?? false,
         sale_price: saleMap[id]?.sale_price ?? null,
+        price_display_mode: priceModeMap[id] ?? null,
       }
     })
 

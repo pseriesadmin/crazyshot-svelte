@@ -3,7 +3,8 @@
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import ProductDPCard from '$lib/components/products/ProductDPCard.svelte'
   import { toggleWish } from '$lib/utils/wishlist'
-  import { buildPageTitle } from '$lib/utils/pageMeta'
+  import { buildPageTitle, buildThemeMetaDescription } from '$lib/utils/pageMeta'
+  import SeoHead from '$lib/components/common/SeoHead.svelte'
   import type { PageData } from './$types'
 
   interface Props { data: PageData }
@@ -29,8 +30,16 @@
   }
 </script>
 
+<SeoHead
+  title={buildPageTitle(data.group.title, '하입팩')}
+  description={buildThemeMetaDescription(data.group.title, data.group.sub_copy)}
+  path={`/hype-pack/theme/${data.group.id}`}
+  image={data.group.image_url}
+/>
+
 <svelte:head>
   <title>{buildPageTitle(data.group.title, '하입팩')}</title>
+  <meta name="description" content={buildThemeMetaDescription(data.group.title, data.group.sub_copy)} />
 </svelte:head>
 
 <div class="theme-page">
@@ -53,6 +62,7 @@
               category={prod.category ?? undefined}
               imageUrl={productImg(prod)}
               price24h={prod.price24h}
+              priceMode={prod.price_display_mode}
               price12h={prod.price12h}
               href={productLink(prod)}
               wished={resolveWished(prod.id, wishedSet.has(prod.id))}

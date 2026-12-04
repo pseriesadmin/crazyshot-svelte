@@ -16,6 +16,7 @@
     slug: string | null
     image_urls: string[] | null
     base_price_daily: number
+    price_display_mode?: string | null
     price_12h: number | null
     price_24h: number | null
     sale_only: boolean
@@ -214,6 +215,7 @@
               price12h={prod.price_12h || null}
               isSaleOnly={prod.sale_only}
               salePrice={prod.sale_price}
+              priceMode={prod.price_display_mode}
               href={`/products/${prod.slug ?? prod.id}`}
               wished={resolveWished(prod.id, wishedSet.has(prod.id))}
               badges={payload.productBadges[prod.id] ?? []}

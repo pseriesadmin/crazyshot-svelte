@@ -358,7 +358,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       productIds.length > 0
         ? supabase
             .from('products')
-            .select('id, name, category, brand, slug, image_urls, is_active, created_at, updated_at, deleted_at, allowed_method_ids, allowed_pickup_ids, parent_product_id, shipping_round_trip, shipping_delivery, shipping_return, sale_only, sale_price')
+            .select('id, name, category, brand, slug, image_urls, is_active, created_at, updated_at, deleted_at, allowed_method_ids, allowed_pickup_ids, parent_product_id, shipping_round_trip, shipping_delivery, shipping_return, sale_only, sale_price, price_display_mode')
             .in('id', productIds)
         : Promise.resolve({ data: [] as ProductRow[] }),
       productIds.length > 0
@@ -396,7 +396,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     if (parentIdsNeeded.length > 0) {
       const { data: parentRows } = await parentReadClient
         .from('products')
-        .select('id, allowed_method_ids, allowed_pickup_ids, shipping_round_trip, shipping_delivery, shipping_return, sale_only, sale_price')
+        .select('id, allowed_method_ids, allowed_pickup_ids, shipping_round_trip, shipping_delivery, shipping_return, sale_only, sale_price, price_display_mode')
         .in('id', parentIdsNeeded)
       const parentRowsTyped = (parentRows ?? []) as Array<{
         id: string
@@ -407,6 +407,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
         shipping_return: boolean | null
         sale_only: boolean | null
         sale_price: number | null
+        price_display_mode: string | null
       }>
       const parentMethodMap = new Map(parentRowsTyped.map(p => [p.id, p.allowed_method_ids ?? []]))
       const parentPickupMap = new Map(parentRowsTyped.map(p => [p.id, p.allowed_pickup_ids ?? []]))
@@ -427,6 +428,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
           next.shipping_return     = parentShipping.shipping_return
           next.sale_only           = parentShipping.sale_only
           next.sale_price          = parentShipping.sale_price
+          next.price_display_mode  = parentShipping.price_display_mode
         }
         return next
       })
@@ -503,7 +505,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     if (optionProductIds.length > 0) {
       const { data: optionLinkRows } = await supabase
         .from('product_option_links')
-        .select('product_id, option_product_id, delivery_rental_disabled, is_required, min_select_required, qty_follows_main, is_free, deleted_at')
+        .select('product_id, option_product_id, delivery_rental_disabled, is_required, min_select_required, qty_follows_main, is_free, limit_to_main_qty, single_select, deleted_at')
         .in('option_product_id', optionProductIds)
       optionLinkIndex = buildOptionLinkFlagIndex((optionLinkRows ?? []) as OptionLinkRow[])
     }
@@ -530,6 +532,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
         minSelectRequired: linkFlags.minSelectRequired,
         qtyFollowsMain:  linkFlags.qtyFollowsMain,
         isFree:          isFreeForThisMain,
+        ...(linkFlags.limitToMainQty ? { limitToMainQty: true } : {}),
+        ...(linkFlags.singleSelect ? { singleSelect: true } : {}),
       })
       optionsByReservation[key] = list
     }
@@ -809,6 +813,7 @@ interface ProductRow {
   shipping_return?:     boolean | null
   sale_only?:           boolean | null
   sale_price?:          number | null
+  price_display_mode?:  string | null
 }
 
 interface PickupPointRow {
@@ -829,6 +834,8 @@ interface CartLineItemOption {
   isRequired: boolean
   minSelectRequired: boolean
   qtyFollowsMain: boolean
+  limitToMainQty?: boolean
+  singleSelect?: boolean
   isFree?: boolean
 }
 

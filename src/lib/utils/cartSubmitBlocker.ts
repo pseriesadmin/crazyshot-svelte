@@ -22,6 +22,8 @@ export interface CartSubmitBlockerInput {
   returnFormMissing: string[]
   deadlineOk: boolean
   priceUnset: boolean
+  /** 요금 대체 표기·옵션 설정 차단 문구(cartPolicyBlocker) */
+  policyMessage?: string | null
   agreed: boolean
   /** 방법 미선택(methodInvalid)일 때 어느 쪽 아코디언을 가리킬지 — 수령 방법이 비었으면 'rental', 아니면 'return_'. 생략하면 'rental'. */
   methodLeg?: CartBlockerLeg
@@ -103,6 +105,7 @@ function orderedSteps(i: CartSubmitBlockerInput): BlockerStep[] {
   if (i.returnTimeNotAfterPickup) steps.push({ message: '반납 시간은 수령 시간보다 늦어야 해요.', target: { leg: 'return_', part: 'time' } })
   if (!i.deadlineOk) steps.push({ message: '선택한 수령일의 신청 마감 시각이 지났어요. 수령일을 다시 선택해주세요.', target: { leg: 'rental', part: 'date' } })
   if (i.priceUnset) steps.push({ message: '요금이 정해지지 않은 상품은 예약할 수 없어요. 해당 상품의 체크를 해제해주세요.', target: null })
+  if (i.policyMessage) steps.push({ message: i.policyMessage, target: null })
   if (!i.agreed) steps.push({ message: '이용 약관에 동의해주세요.', target: null })
   return steps
 }

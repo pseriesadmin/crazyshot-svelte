@@ -1,3 +1,4 @@
+import { loadPriceModeMap } from '$lib/utils/priceDisplayMode'
 import { redirect, fail } from '@sveltejs/kit'
 import { loadProductBadgeMap } from '$lib/server/productBadges'
 import { loadCardKeywordMap } from '$lib/server/productCardKeywords'
@@ -299,6 +300,7 @@ export const load: PageServerLoad = async ({ locals, depends, url }) => {
       id: string; title: string; content: string; category: string; status: string; created_at: string
       cs_inquiries: Array<{ id: string; response: string; is_resolution: boolean; created_at: string }>
     }>,
+    wishPriceModes: await loadPriceModeMap(locals.supabase, ((wishlistRes.data ?? []) as Array<{ product_id: string }>).map((w) => w.product_id)),
     wishlists: (wishlistRes.data ?? []) as Array<{
       wishlist_id: string; product_id: string; product_name: string; category: string
       image_url: string; slug: string; price24h: number | null; price12h: number | null; wished_at: string

@@ -8,6 +8,8 @@ export interface FollowSyncOption {
   unitPrice: number
   qtyFollowsMain: boolean
   isRequired: boolean
+  /** 본 상품 수량으로 제한 — 본상품 수량이 줄면 넘는 만큼 줄인다 */
+  limitToMainQty?: boolean
 }
 
 export interface FollowSyncPayloadItem {
@@ -32,6 +34,7 @@ function followTargetQty(
   stockCapFor: (optionProductId: string | null) => number,
   opts?: FollowQtyOpts,
 ): number | null {
+  if (o.limitToMainQty && o.optionProductId && mainQty >= 1 && o.qty > mainQty) return mainQty
   if (!o.qtyFollowsMain || !o.optionProductId) return null
   if (!(o.isRequired || o.qty > 0)) return null
   const stock = stockCapFor(o.optionProductId) + (opts?.includeOwnQty ? o.qty : 0)

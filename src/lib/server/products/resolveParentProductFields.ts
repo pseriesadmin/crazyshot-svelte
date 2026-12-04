@@ -16,7 +16,7 @@ export const PARENT_DISPLAY_FIELDS = ['name', 'brand', 'category', 'slug', 'prod
 /** 금액·대여 정책 값(판매전용·대여방식·방문지점·배송옵션) */
 export const PARENT_POLICY_FIELDS = [
   'sale_only', 'sale_price', 'allowed_method_ids', 'allowed_pickup_ids', 'allowed_period_ids',
-  'shipping_round_trip', 'shipping_delivery', 'shipping_return',
+  'shipping_round_trip', 'shipping_delivery', 'shipping_return', 'price_display_mode',
 ] as const
 
 /** 상세 콘텐츠(설명·사양·구성품·콘텐츠블록·키워드) */

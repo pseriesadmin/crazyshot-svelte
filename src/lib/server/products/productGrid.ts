@@ -17,6 +17,7 @@ export interface ProductCard {
   price_24h: number | null
   sale_only: boolean
   sale_price: number | null
+  price_display_mode?: string | null
 }
 
 export const GRID_SORTS = ['latest', 'random', 'views', 'rentals'] as const
@@ -218,6 +219,7 @@ export async function attachCardPrices(supabase: SupabaseClient, cards: ProductC
   const price24hMap: Record<string, number> = {}
   const salePriceMap: Record<string, number> = {}
   const saleOnlyMap: Record<string, boolean> = {}
+  const modeMap: Record<string, string | null> = {}
 
   if (ids.length > 0) {
     const [{ data: priceRules }, { data: saleRows }] = await Promise.all([
@@ -228,13 +230,14 @@ export async function attachCardPrices(supabase: SupabaseClient, cards: ProductC
         .in('duration_type', ['12h', '24h'])
         .eq('is_active', true)
         .is('deleted_at', null),
-      supabase.from('products').select('id, sale_only, sale_price').in('id', ids),
+      supabase.from('products').select('id, sale_only, sale_price, price_display_mode').in('id', ids),
     ])
     for (const r of (priceRules ?? []) as { product_id: string; duration_type: string; price: number }[]) {
       if (r.duration_type === '12h') price12hMap[r.product_id] = Number(r.price)
       if (r.duration_type === '24h') price24hMap[r.product_id] = Number(r.price)
     }
-    for (const r of (saleRows ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null }[]) {
+    for (const r of (saleRows ?? []) as { id: string; sale_only: boolean | null; sale_price: number | null; price_display_mode?: string | null }[]) {
+      modeMap[r.id] = r.price_display_mode ?? null
       saleOnlyMap[r.id] = !!r.sale_only
       if (r.sale_price != null) salePriceMap[r.id] = Number(r.sale_price)
     }
@@ -249,6 +252,7 @@ export async function attachCardPrices(supabase: SupabaseClient, cards: ProductC
       price_24h,
       sale_only: saleOnlyMap[c.id] ?? false,
       sale_price: salePriceMap[c.id] ?? null,
+      price_display_mode: modeMap[c.id] ?? null,
     }
   })
 }

@@ -9,6 +9,7 @@
   import { fetchBundleComponents, fetchEmptyBundleIds } from '$lib/utils/bundleComponentsClient'
   import type { BundleComponentView } from '$lib/types/bundleComponent'
   import { applyOptionFlag } from '$lib/utils/optionLinkFlags'
+  import { PRICE_DISPLAY_MODE_OPTIONS, priceDisplayModeError, type PriceDisplayMode } from '$lib/utils/priceDisplayMode'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
   import RichContentEditor from '$lib/components/editor/RichContentEditor.svelte'
   import type { ContentBlock } from '$lib/types/content-editor'
@@ -67,6 +68,8 @@
     delivery_rental_disabled: boolean
     is_free: boolean
     qty_follows_main: boolean
+    limit_to_main_qty: boolean
+    single_select: boolean
   }
 
   let optionKeyword = $state('')
@@ -92,6 +95,8 @@
   let bulkDeliveryDisabled = $state(false)
   let bulkFree = $state(false)
   let bulkQtyFollowsMain = $state(false)
+  let bulkLimitToMainQty = $state(false)
+  let bulkSingleSelect = $state(false)
 
   interface ProductSearchRow {
     id: string
@@ -147,6 +152,8 @@
         delivery_rental_disabled: false,
         is_free: false,
         qty_follows_main: false,
+        limit_to_main_qty: false,
+        single_select: false,
       },
     ]
     showOptionModal = false
@@ -169,6 +176,8 @@
       delivery_rental_disabled: bulkDeliveryDisabled,
       is_free: bulkFree,
       qty_follows_main: bulkQtyFollowsMain,
+      limit_to_main_qty: bulkLimitToMainQty,
+      single_select: bulkSingleSelect,
     }))
   }
 
@@ -181,6 +190,8 @@
         delivery_rental_disabled: o.delivery_rental_disabled,
         is_free: o.is_free,
         qty_follows_main: o.qty_follows_main,
+        limit_to_main_qty: o.limit_to_main_qty,
+        single_select: o.single_select,
         display_order: i,
       }))
     )
@@ -520,6 +531,16 @@
   // OFF(기본값)는 기존과 동일하게 전 화면에 정상 노출.
   let optionOnly = $state(false)
   let saleOnly = $state(false)
+  let priceDisplayMode = $state<PriceDisplayMode | null>(null)
+
+  function togglePriceMode(mode: PriceDisplayMode): void {
+    if (priceDisplayMode === mode) { priceDisplayMode = null; return }
+    const message = priceDisplayModeError(mode, {
+      price12h: Number(priceSubmitValue('price_12h')) || null, price24h: Number(priceSubmitValue('price_24h')) || null, saleOnly,
+    })
+    if (message) { csToast.warning(message); return }
+    priceDisplayMode = mode
+  }
   let category = $state('')
 
   // ─── 대여 정책 ───────────────────────────────────────────────
@@ -1306,7 +1327,7 @@
           <span class="bulk-label">일괄 적용</span>
           <div class="opt-combo-group">
             <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkRequired}
-              onclick={() => { bulkRequired = !bulkRequired; selectedOptions = applyOptionFlag(selectedOptions, 'is_required', bulkRequired) }}>필수 선택</button>
+              onclick={() => { bulkRequired = !bulkRequired; selectedOptions = applyOptionFlag(selectedOptions, 'is_required', bulkRequired); if (bulkRequired) { bulkSingleSelect = false; selectedOptions = applyOptionFlag(selectedOptions, 'single_select', false) } }}>필수 선택</button>
             <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkMinSelectRequired}
               onclick={() => { bulkMinSelectRequired = !bulkMinSelectRequired; selectedOptions = applyOptionFlag(selectedOptions, 'min_select_required', bulkMinSelectRequired) }}>최소 1개 선택 필수</button>
             <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkDeliveryDisabled}
@@ -1314,7 +1335,11 @@
             <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkFree}
               onclick={() => { bulkFree = !bulkFree; selectedOptions = applyOptionFlag(selectedOptions, 'is_free', bulkFree) }}>무료 제공</button>
             <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkQtyFollowsMain}
-              onclick={() => { bulkQtyFollowsMain = !bulkQtyFollowsMain; selectedOptions = applyOptionFlag(selectedOptions, 'qty_follows_main', bulkQtyFollowsMain) }}>수량 본상품 연동</button>
+              onclick={() => { bulkQtyFollowsMain = !bulkQtyFollowsMain; selectedOptions = applyOptionFlag(selectedOptions, 'qty_follows_main', bulkQtyFollowsMain); if (bulkQtyFollowsMain) { bulkLimitToMainQty = false; selectedOptions = applyOptionFlag(selectedOptions, 'limit_to_main_qty', false) } }}>수량 본상품 연동</button>
+            <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkLimitToMainQty}
+              onclick={() => { bulkLimitToMainQty = !bulkLimitToMainQty; selectedOptions = applyOptionFlag(selectedOptions, 'limit_to_main_qty', bulkLimitToMainQty); if (bulkLimitToMainQty) { bulkQtyFollowsMain = false; selectedOptions = applyOptionFlag(selectedOptions, 'qty_follows_main', false) } }}>본 상품 수량으로 제한</button>
+            <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={bulkSingleSelect}
+              onclick={() => { bulkSingleSelect = !bulkSingleSelect; selectedOptions = applyOptionFlag(selectedOptions, 'single_select', bulkSingleSelect); if (bulkSingleSelect) { bulkRequired = false; selectedOptions = applyOptionFlag(selectedOptions, 'is_required', false) } }}>단일 선택(다중선택 제한)</button>
           </div>
           <button type="button" class="btn-bulk-apply" onclick={applyBulk}>적용</button>
         </div>
@@ -1341,7 +1366,7 @@
                 </p>
                 <div class="selected-option-cbs">
                   <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].is_required}
-                    onclick={() => { selectedOptions[i].is_required = !selectedOptions[i].is_required }}>필수 선택</button>
+                    onclick={() => { selectedOptions[i].is_required = !selectedOptions[i].is_required; if (selectedOptions[i].is_required) selectedOptions[i].single_select = false }}>필수 선택</button>
                   <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].min_select_required}
                     onclick={() => { selectedOptions[i].min_select_required = !selectedOptions[i].min_select_required }}>최소 1개 선택 필수</button>
                   <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].delivery_rental_disabled}
@@ -1349,7 +1374,11 @@
                   <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].is_free}
                     onclick={() => { selectedOptions[i].is_free = !selectedOptions[i].is_free }}>무료 제공</button>
                   <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].qty_follows_main}
-                    onclick={() => { selectedOptions[i].qty_follows_main = !selectedOptions[i].qty_follows_main }}>수량 본상품 연동</button>
+                    onclick={() => { selectedOptions[i].qty_follows_main = !selectedOptions[i].qty_follows_main; if (selectedOptions[i].qty_follows_main) selectedOptions[i].limit_to_main_qty = false }}>수량 본상품 연동</button>
+                  <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].limit_to_main_qty}
+                    onclick={() => { selectedOptions[i].limit_to_main_qty = !selectedOptions[i].limit_to_main_qty; if (selectedOptions[i].limit_to_main_qty) selectedOptions[i].qty_follows_main = false }}>본 상품 수량으로 제한</button>
+                  <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={selectedOptions[i].single_select}
+                    onclick={() => { selectedOptions[i].single_select = !selectedOptions[i].single_select; if (selectedOptions[i].single_select) selectedOptions[i].is_required = false }}>단일 선택(다중선택 제한)</button>
                 </div>
                 <BundleComponentToggle iconOnly components={optionComponents[opt.option_product_id] ?? []} emptyNotice={emptyBundleIds.includes(opt.option_product_id)} />
               </div>
@@ -1579,6 +1608,7 @@
                 checked={saleOnly}
                 onchange={(e) => {
                   saleOnly = e.currentTarget.checked
+                  if (saleOnly) priceDisplayMode = null
                   if (saleOnly) csToast.warning('판매금액만 표시되고 대여 불가능합니다.')
                 }}
               />
@@ -1592,6 +1622,18 @@
       <input type="hidden" name="price_monthly" value={priceSubmitValue('price_monthly')} />
       <input type="hidden" name="sale_price" value={priceSubmitValue('sale_price')} />
       <input type="hidden" name="sale_only" value={saleOnly.toString()} />
+      <input type="hidden" name="price_display_mode" value={priceDisplayMode ?? ''} />
+
+      <div class="bulk-row" class:row-disabled={saleOnly}>
+        <span class="bulk-label">요금 대체 표기</span>
+        <div class="opt-combo-group" role="group" aria-label="요금 대체 표기">
+          {#each PRICE_DISPLAY_MODE_OPTIONS as mode (mode.value)}
+            <button type="button" class="opt-combo-btn" class:opt-combo-btn--on={priceDisplayMode === mode.value}
+              aria-pressed={priceDisplayMode === mode.value} disabled={saleOnly}
+              onclick={() => togglePriceMode(mode.value)}>{mode.label}</button>
+          {/each}
+        </div>
+      </div>
 
       <div class="price-grid price-grid-3">
         <div class="field-row" class:row-disabled={saleOnly}>

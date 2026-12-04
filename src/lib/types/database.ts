@@ -191,6 +191,8 @@ export interface ProductOptionLinkRow {
   delivery_rental_disabled: boolean;
   is_free: boolean;
   qty_follows_main: boolean;
+  limit_to_main_qty?: boolean;
+  single_select?: boolean;
   display_order: number;
   image_url: string | null;
 }

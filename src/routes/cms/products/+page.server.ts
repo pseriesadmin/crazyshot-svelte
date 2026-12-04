@@ -1,6 +1,7 @@
 import { requireMenuAccessAction } from '$lib/server/requireMenuAccess'
 import { redirect, fail } from '@sveltejs/kit'
 import { sanitizeCardKeywords } from '$lib/utils/cardKeywords'
+import { parsePriceDisplayMode, priceDisplayModeError } from '$lib/utils/priceDisplayMode'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
@@ -1061,6 +1062,7 @@ export const actions: Actions = {
       const salePriceParsed = parseInt(salePriceRaw, 10)
       const salePrice = salePriceRaw === '' || isNaN(salePriceParsed) ? null : salePriceParsed
       const saleOnly = form.get('sale_only') === 'true'
+      const priceDisplayMode = parsePriceDisplayMode(form.get('price_display_mode'))
 
       const depositAmount = parseFloat((form.get('deposit_amount') as string | null) ?? '0') || 0
       const lateFeePerHour = parseFloat((form.get('late_fee_per_hour') as string | null) ?? '0') || 0
@@ -1092,12 +1094,17 @@ export const actions: Actions = {
       if (saleOnly && (salePrice === null || salePrice <= 0))
         return fail(400, { error: '판매전용 상품은 판매금액이 필수입니다.' })
 
-      // sale_price / sale_only → products 테이블
+      const modeError = priceDisplayModeError(priceDisplayMode, {
+        price12h: priceMap['12h'], price24h: priceMap['24h'], saleOnly,
+      })
+      if (modeError) return fail(400, { error: modeError })
+
+      // sale_price / sale_only / price_display_mode → products 테이블
       // M-3(2026-08-31 감사 발견): 아래 가격 관련 DB 호출 전체가 .error를 확인하지 않아
       // 부분 실패가 서버·클라 양쪽에서 조용히 무시됐다 — 전부 체크 후 실패 시 fail(500) 반환.
       const { error: saleUpdateError } = await admin
         .from('products')
-        .update({ sale_price: salePrice, sale_only: saleOnly })
+        .update({ sale_price: salePrice, sale_only: saleOnly, price_display_mode: priceDisplayMode })
         .eq('id', productId)
       if (saleUpdateError) return fail(500, { error: '판매금액 저장에 실패했습니다.' })
 
@@ -1562,7 +1569,7 @@ export const actions: Actions = {
 
     const { data: sourceRow, error: sourceError } = await admin
       .from('products')
-      .select('id, category, name, slug, brand, description, product_caption, image_urls, specifications, sale_price, sale_only, option_only, is_bundle_product, product_code, code_series, parent_product_id, content_blocks, keywords, card_keywords, components, allowed_period_ids, allowed_method_ids, allowed_pickup_ids, shipping_round_trip, shipping_delivery, shipping_return')
+      .select('id, category, name, slug, brand, description, product_caption, image_urls, specifications, sale_price, sale_only, option_only, is_bundle_product, product_code, code_series, parent_product_id, content_blocks, keywords, card_keywords, components, allowed_period_ids, allowed_method_ids, allowed_pickup_ids, shipping_round_trip, shipping_delivery, shipping_return, price_display_mode')
       .eq('id', sourceProductId)
       .is('deleted_at', null)
       .single()
@@ -1874,6 +1881,7 @@ export const actions: Actions = {
           is_active: false, // 신규 부모 복제 상품은 미노출 상태로 시작 (의도된 동작)
           sale_price: source.sale_price,
           sale_only: source.sale_only,
+          price_display_mode: (source as Record<string, unknown>).price_display_mode ?? null,
           option_only: (source as Record<string, unknown>).option_only ?? false,
           // 2026-09-29 정책: 결합상품 분류는 등록 시점에만 결정·고정 — 복제도 "등록"의
           // 일종이므로 원본의 분류를 그대로 물려받는다(아래에서 결합상품 링크도 함께

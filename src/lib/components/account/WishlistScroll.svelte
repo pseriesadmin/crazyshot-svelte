@@ -17,6 +17,7 @@
   }
 
   interface Props {
+    priceModes?: Record<string, string>
     items?: WishItem[]
     totalCount?: number
     hideTitle?: boolean
@@ -26,7 +27,7 @@
     keywordMap?: Record<string, string[]>
   }
 
-  let { items = [], totalCount = 0, hideTitle = false, badgeMap = {}, keywordMap = {} }: Props = $props()
+  let { priceModes = {}, items = [], totalCount = 0, hideTitle = false, badgeMap = {}, keywordMap = {} }: Props = $props()
 
   let localItems = $state([...items])
   let localCount = $state(totalCount)
@@ -91,6 +92,7 @@
               imageUrl={item.image_url || '/placeholder.png'}
               price24h={item.price24h}
               price12h={item.price12h}
+              priceMode={priceModes[item.product_id]}
               href={`/products/${item.slug}`}
               wished
               onWishToggle={handleWishToggle}
