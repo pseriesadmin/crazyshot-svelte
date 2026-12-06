@@ -20,6 +20,10 @@
   import { isValidLockerPassword, sanitizeLockerInput } from '$lib/utils/lockerFields'
   import { CONSULT_NOTICE_MAX, sanitizeConsultNotice, validateConsultHours } from '$lib/utils/consultHours'
   import { parseTimerValue, type LockerTimerLeg } from '$lib/utils/lockerGuideTimer'
+  import { parseReturnRemindTime } from '$lib/utils/returnRemindTimer'
+  import { beforeMinutesToTime } from '$lib/utils/returnBeforeMinutes'
+  import { parseReturnNoticeBeforeTime, type ReturnNoticeBeforeLeg } from '$lib/utils/returnNoticeBeforeTimer'
+  import { parseReturnCourierTime } from '$lib/utils/returnCourierTimer'
   import { RETURN_REGISTER_LEGS, RETURN_REGISTER_LEG_LABEL, parseReturnRegisterTime, type ReturnRegisterLeg } from '$lib/utils/returnRegisterTimer'
   import type { PageData } from './$types'
   import type { PushConfigRow, AdminNotifyRow, PushLogRow } from './+page.server'
@@ -37,6 +41,9 @@
     return_registration: '반납정보 등록요청',
     locker_return_guide: '무인보관함 반납정보 제공안내',
     return_notice_locker: '무인보관함 반납 안내',
+    // 2026-12-06 명칭 정리(Stephen): 둘 다 반납 전 사전 인지용 안내 — 일반(방문·무인·퀵·기타) / 배송
+    return_remind: '반납예정안내(일반)',
+    return_notice_courier: '반납예정안내(배송)',
   }
   function withDisplayLabels(rows: PushConfigRow[]): PushConfigRow[] {
     return rows.map((r) => (LABEL_OVERRIDE[r.notify_type] ? { ...r, label: LABEL_OVERRIDE[r.notify_type] } : r))
@@ -131,11 +138,19 @@
 
   // 서버 액션 응답을 확인해 실패(401/403/400/500)를 성공으로 오인하지 않도록 한다.
   // 성공 시 null, 실패 시 사용자에게 보일 문구를 반환.
+  // 실패 사유 — 이 화면의 액션은 message, CMS 중앙 차단(로그인 만료·권한 없음)은 error 칸으로 사유를 준다
+  function failureReason(data: unknown): string | null {
+    const d = (data ?? {}) as { message?: unknown; error?: unknown }
+    if (typeof d.message === 'string' && d.message) return d.message
+    if (typeof d.error === 'string' && d.error) return d.error
+    return null
+  }
+
   async function postAction(action: string, fd: FormData): Promise<string | null> {
     const res = await fetch(action, { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } })
     const result = deserialize(await res.text())
     if (result.type === 'success') return null
-    if (result.type === 'failure') return (result.data as { message?: string } | undefined)?.message ?? '저장에 실패했습니다.'
+    if (result.type === 'failure') return failureReason(result.data) ?? '저장에 실패했습니다.'
     return '저장에 실패했습니다.'
   }
 
@@ -170,8 +185,8 @@
     reservation_approval: { cond: '고객 서명·결제 완료 감지 시 (자동)', chat: 'card' },
     shipment_notify: { cond: '[택배 출고 처리]로 배송중 전환 시', chat: 'card', manual: '[배송알림 발송] · 계약완료 단계' },
     rental_confirm: { cond: '[방문 출고 처리]·[수령 확인]으로 대여중 전환 시', chat: 'card' },
-    return_registration: { cond: '[반납 접수]로 반납접수 전환 시 (고객 직접 제출은 제외) · 방문·퀵·무인보관함 반납은 아래에서 지정한 반납일 당일 시각 (반납정보 미등록 건)', chat: 'card', manual: '[반납 정보 요청] · 반납접수 단계' },
-    return_remind: { cond: '반납예정일 당일 09:00 (방문·미지정)', chat: 'card', manual: '[반납 요청] · 대여중·반납접수 단계' },
+    return_registration: { cond: '[반납 접수]로 반납접수 전환 시 (고객 직접 제출은 제외) · 방문·퀵·무인보관함·배송 반납은 아래에서 지정한 반납 일시 기준 시간만큼 전 (반납정보 미등록 건)', chat: 'card', manual: '[반납 정보 요청] · 반납접수 단계' },
+    return_remind: { cond: '반납 일시 기준 아래에서 지정한 시간만큼 전(기본 03:00 전) · 방문·방식 미지정', chat: 'card', manual: '[반납 요청] · 대여중·반납접수 단계' },
     rental_complete: { cond: '현재 발송 안 함 (검수 통과 알림으로 대체)', chat: 'card' },
     reservation_cancelled: { cond: '예약 취소 실행 시', chat: 'card' },
     damage_claimed: { cond: '고객 채팅에서 파손 신고가 감지될 때 (자동)', chat: 'card' },
@@ -179,11 +194,11 @@
     locker_guide: { cond: '수령 예정 시각 1시간 전 (자동)', chat: 'card' },
     locker_assign_notice: { cond: '무인함 정보 [배정 확정] 저장 즉시 (예약당 1회 · 등록한 문장이 있을 때)', chat: null },
     locker_return_guide: { cond: '반납 시각 1시간 전, 1회 (무인보관함 반납 예약 · 관리자가 반납용 무인함 번호·비밀번호를 저장한 건)', chat: 'card' },
-    return_notice_courier: { cond: '반납일 당일 09:00 (택배)', chat: 'card' },
-    return_notice_quick_5h: { cond: '반납 일시 3시간 전 (퀵)', chat: 'card' },
+    return_notice_courier: { cond: '반납일 당일 아래에서 지정한 시각(기본 09:00) · 택배 · 사전 안내(버튼 없음, 반납정보 등록은 반납정보 등록요청이 맡음)', chat: 'card' },
+    return_notice_quick_5h: { cond: '반납 일시 기준 아래에서 지정한 시간만큼 전(기본 03:00 전) · 퀵', chat: 'card' },
     return_notice_quick_2h: { cond: '현재 발송 안 함 (퀵은 3시간 전 1회)', chat: 'card' },
     return_notice_quick_1h: { cond: '현재 발송 안 함 (퀵은 3시간 전 1회)', chat: 'card' },
-    return_notice_locker: { cond: '반납 시각 1시간 전, 1회 (방문·퀵서비스 모든 예약 · 반납정보 미제출 건 · 무인함 반납은 선택)', chat: 'card' },
+    return_notice_locker: { cond: '반납 일시 기준 아래에서 지정한 시간만큼 전(기본 01:00 전), 1회 (방문·퀵서비스 모든 예약 · 반납정보 미제출 건 · 무인함 반납은 선택)', chat: 'card' },
     issue_report_request: { cond: '[CS 접수 등록] 실행 시 (계약완료~반납접수, 매니저 이상)', chat: 'card', manual: '[CS 접수 재요청] · 이미 접수된 건' },
     inspection_pass: { cond: '검수 탭 [반납 검수 승인] 시', chat: 'card' },
     inspection_issue: { cond: '검수 이슈 최초 등록 시', chat: 'card' },
@@ -424,12 +439,13 @@
     }
   }
 
-  // ─── 반납정보 등록요청 발송 시간(2026-11-13) — 방문·퀵·무인보관함 반납 고객에게 반납일 당일 지정 시각(KST 01:00~24:00, 10분 단위) 등록요청 발송. 없음이면 그 방식은 발송 안 함 ───
-  let regDraft = $state<Record<ReturnRegisterLeg, string | null>>({ visit: null, quick: null, locker: null })
+  // 시간 설정 UI 는 표준 시계형 선택기(CmsTimePicker) — 등록요청·반납예정안내(일반)는 선택값 'NN:NN' 을 '반납 일시보다 NN:NN 앞'으로 해석한다(returnBeforeMinutes.ts). 빈 값 = 없음(발송 안 함)
+  // ─── 반납정보 등록요청 발송 시간(Migration #887) — 방문·퀵·무인보관함·배송 반납 고객에게 반납 일시 기준 N시간 전 등록요청 발송. 없음이면 그 방식은 발송 안 함 ───
+  let regDraft = $state<Record<ReturnRegisterLeg, string | null>>({ visit: null, quick: null, locker: null, courier: null })
   let savingRegLeg = $state<ReturnRegisterLeg | null>(null)
   const regSaved = $derived(data.returnRegisterTimer)
   function regSavedValue(leg: ReturnRegisterLeg): string {
-    return regSaved?.[leg] ?? ''
+    return beforeMinutesToTime(regSaved?.[leg])
   }
   function regValue(leg: ReturnRegisterLeg): string {
     return regDraft[leg] ?? regSavedValue(leg)
@@ -461,6 +477,113 @@
       csToast.error('저장에 실패했습니다.')
     } finally {
       savingRegLeg = null
+    }
+  }
+
+  // ─── 반납예정안내(일반) 발송 시간(Migration #887) — 방문·방식 미지정 반납 고객에게 반납 일시 기준 N시간 전. 없음이면 발송 안 함(저장값이 아예 없으면 3시간 전) ───
+  let remindDraft = $state<string | null>(null)
+  let savingRemind = $state(false)
+  const remindSavedValue = $derived(beforeMinutesToTime(data.returnRemindTimer?.minutes))
+  const remindValue = $derived(remindDraft ?? remindSavedValue)
+  async function saveRemindTimer(): Promise<void> {
+    const value = remindValue
+    if (value === remindSavedValue) { remindDraft = null; return }
+    if (parseReturnRemindTime(value) === undefined) {
+      remindDraft = null
+      csToast.error('시각을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.')
+      return
+    }
+    savingRemind = true
+    const fd = new FormData()
+    fd.set('time', value)
+    try {
+      const err = await postAction('?/updateReturnRemindTimer', fd)
+      if (err) {
+        remindDraft = null
+        csToast.error(err)
+        return
+      }
+      csToast.success(value === '' ? '반납예정안내(일반) 발송을 해제했습니다.' : '반납예정안내(일반) 발송 시간을 저장했습니다.')
+      await invalidateAll()
+      remindDraft = null
+    } catch {
+      remindDraft = null
+      csToast.error('저장에 실패했습니다.')
+    } finally {
+      savingRemind = false
+    }
+  }
+
+  // ─── 퀵·무인보관함 반납 안내 발송 시간(2026-12-06, Migration #888) — 반납 일시 기준 NN:NN 전(01:00~24:00, 10분 단위). 없음이면 그 안내는 발송 안 함(저장값이 없으면 기존 퀵 3시간·무인보관함 1시간 전) ───
+  let nbDraft = $state<Record<ReturnNoticeBeforeLeg, string | null>>({ quick: null, locker: null })
+  let savingNbLeg = $state<ReturnNoticeBeforeLeg | null>(null)
+  function nbSavedValue(leg: ReturnNoticeBeforeLeg): string {
+    return beforeMinutesToTime(data.returnNoticeBeforeTimer?.[leg])
+  }
+  function nbValue(leg: ReturnNoticeBeforeLeg): string {
+    return nbDraft[leg] ?? nbSavedValue(leg)
+  }
+  async function saveNbTimer(leg: ReturnNoticeBeforeLeg): Promise<void> {
+    const value = nbValue(leg)
+    if (value === nbSavedValue(leg)) { nbDraft[leg] = null; return }
+    if (parseReturnNoticeBeforeTime(value) === undefined) {
+      nbDraft[leg] = null
+      csToast.error('시각을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.')
+      return
+    }
+    savingNbLeg = leg
+    const fd = new FormData()
+    fd.set('leg', leg)
+    fd.set('time', value)
+    try {
+      const err = await postAction('?/updateReturnNoticeBeforeTimer', fd)
+      if (err) {
+        nbDraft[leg] = null
+        csToast.error(err)
+        return
+      }
+      csToast.success(value === '' ? '반납 안내 발송을 해제했습니다.' : '반납 안내 발송 시간을 저장했습니다.')
+      await invalidateAll()
+      nbDraft[leg] = null
+    } catch {
+      nbDraft[leg] = null
+      csToast.error('저장에 실패했습니다.')
+    } finally {
+      savingNbLeg = null
+    }
+  }
+
+  // ─── 반납 안내(택배) 발송 시간(2026-12-06, Migration #884) — 택배류 반납 고객에게 반납일 당일 지정 시각(KST 01:00~24:00, 10분 단위). 없음이면 발송 안 함(저장값이 아예 없으면 기존 09:00) ───
+  let courierDraft = $state<string | null>(null)
+  let savingCourier = $state(false)
+  const courierSavedValue = $derived(data.returnCourierTimer?.time ?? '')
+  const courierValue = $derived(courierDraft ?? courierSavedValue)
+  async function saveCourierTimer(): Promise<void> {
+    const value = courierValue
+    if (value === courierSavedValue) { courierDraft = null; return }
+    if (parseReturnCourierTime(value) === undefined) {
+      courierDraft = null
+      csToast.error('시각을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.')
+      return
+    }
+    savingCourier = true
+    const fd = new FormData()
+    fd.set('time', value)
+    try {
+      const err = await postAction('?/updateReturnCourierTimer', fd)
+      if (err) {
+        courierDraft = null
+        csToast.error(err)
+        return
+      }
+      csToast.success(value === '' ? '반납예정안내(배송) 발송을 해제했습니다.' : '반납예정안내(배송) 발송 시간을 저장했습니다.')
+      await invalidateAll()
+      courierDraft = null
+    } catch {
+      courierDraft = null
+      csToast.error('저장에 실패했습니다.')
+    } finally {
+      savingCourier = false
     }
   }
 
@@ -577,7 +700,7 @@
         testResults = (result.data as { results?: typeof testResults } | undefined)?.results ?? []
         csToast.success(`테스트 발송 ${testResults.length}종을 처리했습니다.`)
       } else if (result.type === 'failure') {
-        csToast.error((result.data as { message?: string } | undefined)?.message ?? '테스트 발송에 실패했습니다.')
+        csToast.error(failureReason(result.data) ?? '테스트 발송에 실패했습니다.')
       } else {
         csToast.error('테스트 발송에 실패했습니다.')
       }
@@ -799,7 +922,7 @@
 
           {#if row.notify_type === 'return_registration'}
             <div class="entrance-box">
-              <span class="msg-field-title">반납정보 등록요청 발송 시간 (반납일 당일 · 한국 시간)</span>
+              <span class="msg-field-title">반납정보 등록요청 발송 시간 (반납 일시 기준 · 몇 시간 몇 분 전)</span>
               <div class="entrance-row entrance-row--timer">
               {#each RETURN_REGISTER_LEGS as rleg (rleg)}
                 <label class="consult-time">
@@ -817,6 +940,73 @@
                   </span>
                 </label>
               {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if row.notify_type === 'return_notice_quick_5h' || row.notify_type === 'return_notice_locker'}
+            {@const nbLeg: ReturnNoticeBeforeLeg = row.notify_type === 'return_notice_quick_5h' ? 'quick' : 'locker'}
+            <div class="entrance-box">
+              <span class="msg-field-title">{nbLeg === 'quick' ? '퀵 반납 안내' : '무인보관함 반납 안내'} 발송 시간 (반납 일시 기준 · 몇 시간 몇 분 전)</span>
+              <div class="entrance-row entrance-row--timer">
+                <label class="consult-time">
+                  <span class="consult-time-label">{nbLeg === 'quick' ? '퀵서비스 반납' : '방문·퀵 반납'}</span>
+                  <span class="consult-time-input">
+                    <CmsTimePicker
+                      instant
+                      value={nbValue(nbLeg)}
+                      placeholder="없음"
+                      title="{nbLeg === 'quick' ? '퀵 반납 안내' : '무인보관함 반납 안내'} 발송 시간 설정"
+                      ariaLabel="{nbLeg === 'quick' ? '퀵 반납 안내' : '무인보관함 반납 안내'} 발송 시간"
+                      disabled={savingNbLeg === nbLeg}
+                      onchange={(v) => { nbDraft[nbLeg] = v; void saveNbTimer(nbLeg) }}
+                    />
+                  </span>
+                </label>
+              </div>
+            </div>
+          {/if}
+
+          {#if row.notify_type === 'return_notice_courier'}
+            <div class="entrance-box">
+              <span class="msg-field-title">반납예정안내(배송) 발송 시간 (반납일 당일 · 한국 시간)</span>
+              <div class="entrance-row entrance-row--timer">
+                <label class="consult-time">
+                  <span class="consult-time-label">택배 반납</span>
+                  <span class="consult-time-input">
+                    <CmsTimePicker
+                      instant
+                      value={courierValue}
+                      placeholder="없음"
+                      title="반납예정안내(배송) 발송 시간 설정"
+                      ariaLabel="반납예정안내(배송) 발송 시간"
+                      disabled={savingCourier}
+                      onchange={(v) => { courierDraft = v; void saveCourierTimer() }}
+                    />
+                  </span>
+                </label>
+              </div>
+            </div>
+          {/if}
+
+          {#if row.notify_type === 'return_remind'}
+            <div class="entrance-box">
+              <span class="msg-field-title">반납예정안내(일반) 발송 시간 (반납 일시 기준 · 몇 시간 몇 분 전)</span>
+              <div class="entrance-row entrance-row--timer">
+                <label class="consult-time">
+                  <span class="consult-time-label">방문·방식 미지정 반납</span>
+                  <span class="consult-time-input">
+                    <CmsTimePicker
+                      instant
+                      value={remindValue}
+                      placeholder="없음"
+                      title="반납예정안내(일반) 발송 시간 설정"
+                      ariaLabel="반납예정안내(일반) 발송 시간"
+                      disabled={savingRemind}
+                      onchange={(v) => { remindDraft = v; void saveRemindTimer() }}
+                    />
+                  </span>
+                </label>
               </div>
             </div>
           {/if}

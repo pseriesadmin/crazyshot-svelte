@@ -18,7 +18,8 @@ describe('반납 방식별 단계 알림 정의 (Migration #722)', () => {
     for (const s of RETURN_NOTICE_STAGES) {
       // reg_* 단계(반납정보 등록요청 타이머, Migration #822)는 return_registration 유형을 쓴다
       expect(RETURN_NOTICE_NOTIFY_TYPE[s]).toMatch(s.startsWith('reg_') ? /^return_registration$/ : /^return_notice_/)
-      expect(RETURN_NOTICE_BUTTON_LABEL[s]).toBeTruthy()
+      // courier 는 버튼 없는 사전 안내(2026-12-06)라 라벨이 빈 문자열
+      if (s !== 'courier') expect(RETURN_NOTICE_BUTTON_LABEL[s]).toBeTruthy()
     }
   })
 

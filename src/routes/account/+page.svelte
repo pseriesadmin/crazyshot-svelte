@@ -140,7 +140,7 @@
                 <p class="text-[#444] tracking-[-0.3px] mb-[8px]" style="font: var(--text-m-script-14B);">최근 예약</p>
                 <!-- 누르면 대여 목록의 해당 대여카드로 이동(2026-10-30) -->
                 <a href={`/account/rental?focus=${data.recentRental.id}`} class="block no-underline" style="color: inherit;" aria-label="해당 대여카드로 이동">
-                  <RentalJourneyStepper slim fluid status={data.recentRental.status} productName={data.recentRental.product_name ?? undefined} returnDay={returnDayState(data.recentRental.status, data.recentRental.end_date, data.recentRental.return_method, data.recentRental.return_time)} />
+                  <RentalJourneyStepper slim fluid status={data.recentRental.status} productName={data.recentRental.product_name ?? undefined} returnDay={returnDayState(data.recentRental.status, data.recentRental.end_date, data.recentRental.return_method, data.recentRental.return_time, undefined, data.returnNoticeBefore)} />
                 </a>
               </div>
             {/if}
@@ -273,7 +273,7 @@
               {#if data.recentRental}
                 <div class="mt-[24px]">
                   <p class="text-[#444] tracking-[-0.3px] mb-[8px]" style="font: var(--text-pc-body-14);">최근 예약</p>
-                  <RentalJourneyStepper slim fluid status={data.recentRental.status} productName={data.recentRental.product_name ?? undefined} returnDay={returnDayState(data.recentRental.status, data.recentRental.end_date, data.recentRental.return_method, data.recentRental.return_time)} />
+                  <RentalJourneyStepper slim fluid status={data.recentRental.status} productName={data.recentRental.product_name ?? undefined} returnDay={returnDayState(data.recentRental.status, data.recentRental.end_date, data.recentRental.return_method, data.recentRental.return_time, undefined, data.returnNoticeBefore)} />
                 </div>
               {/if}
             </div>
@@ -301,7 +301,7 @@
           <!-- 서브섹션 패널 -->
           <div class="pc-panel-wrap" class:pc-panel-wrap-plain={['rental', 'cancel', 'inquiry'].includes(activePcSection)}>
             {#if activePcSection === 'rental'}
-              <PcRentalPanel rentals={data.rentals} onback={() => activePcSection = 'home'} />
+              <PcRentalPanel rentals={data.rentals} returnNoticeBefore={data.returnNoticeBefore} onback={() => activePcSection = 'home'} />
             {:else if activePcSection === 'cancel'}
               <PcCancelPanel cancels={data.cancels} onback={() => activePcSection = 'home'} />
             {:else if activePcSection === 'inquiry'}

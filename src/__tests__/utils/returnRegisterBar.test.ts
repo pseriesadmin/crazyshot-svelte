@@ -3,36 +3,41 @@ import { readFileSync } from 'node:fs'
 import { COURIER_BAR_START_MINUTE, parseReturnBarTimer, pickReturnRegisterBarItems, toReturnBarReservations, type ReturnBarReservation } from '$lib/utils/returnRegisterBar'
 
 const kst = (iso: string) => new Date(`${iso}+09:00`).getTime()
-const row = (over: Partial<ReturnBarReservation> = {}): ReturnBarReservation => ({ id: 1, end_date: '2026-12-03', return_method: 'visit', status: 'in_use', return_record_exempt: false, ...over })
-const TIMER = parseReturnBarTimer({ visit: '18:00', quick: '10:00', locker: '24:00' })
+const row = (over: Partial<ReturnBarReservation> = {}): ReturnBarReservation => ({ id: 1, end_date: '2026-12-03', return_method: 'visit', status: 'in_use', return_record_exempt: false, return_time: '18:00', ...over })
+// 반납 일시 기준 N시간 전(2026-12-06) — 방문 3시간 전, 퀵 2시간 전, 무인함 24시간 전, 배송은 설정 없음(기본 09:00)
+const TIMER = parseReturnBarTimer({ visit: 180, quick: 120, locker: 1440 })
 const none = new Set<number>()
 
 describe('returnRegisterBar — 반납정보 등록하기 안내바 대상 규칙', () => {
-  it('방문·퀵·무인함: 반납일 당일 지정 시각 전에는 숨기고, 시각부터 등록할 때까지 계속 띄운다', () => {
-    expect(pickReturnRegisterBarItems([row()], none, TIMER, kst('2026-12-03T17:59:00'))).toEqual([])
-    expect(pickReturnRegisterBarItems([row()], none, TIMER, kst('2026-12-03T18:00:00'))).toHaveLength(1)
+  it('방문·퀵·무인함: 반납 일시 N시간 전 시각 전에는 숨기고, 그 시각부터 등록할 때까지 계속 띄운다', () => {
+    expect(pickReturnRegisterBarItems([row()], none, TIMER, kst('2026-12-03T14:59:00'))).toEqual([])
+    expect(pickReturnRegisterBarItems([row()], none, TIMER, kst('2026-12-03T15:00:00'))).toHaveLength(1)
     expect(pickReturnRegisterBarItems([row()], none, TIMER, kst('2026-12-05T03:00:00'))).toHaveLength(1) // 발송용 1시간 상한은 적용하지 않는다
   })
 
-  it("'24:00' 은 당일 23:50, 방식별로 서로 다른 시각을 쓴다", () => {
-    const locker = row({ id: 2, return_method: 'locker' })
-    expect(pickReturnRegisterBarItems([locker], none, TIMER, kst('2026-12-03T23:49:00'))).toEqual([])
-    expect(pickReturnRegisterBarItems([locker], none, TIMER, kst('2026-12-03T23:50:00'))).toHaveLength(1)
-    const quick = row({ id: 3, return_method: 'quick' })
+  it('방식별로 서로 다른 시점을 쓰고, 24시간 전은 전날로 넘어간다(반납 시각 없으면 18:00 기준)', () => {
+    const locker = row({ id: 2, return_method: 'locker', return_time: null })
+    expect(pickReturnRegisterBarItems([locker], none, TIMER, kst('2026-12-02T17:59:00'))).toEqual([])
+    expect(pickReturnRegisterBarItems([locker], none, TIMER, kst('2026-12-02T18:00:00'))).toHaveLength(1)
+    const quick = row({ id: 3, return_method: 'quick', return_time: '12:00' })
+    expect(pickReturnRegisterBarItems([quick], none, TIMER, kst('2026-12-03T09:59:00'))).toEqual([])
     expect(pickReturnRegisterBarItems([quick], none, TIMER, kst('2026-12-03T10:00:00'))).toHaveLength(1)
   })
 
-  it('그 방식의 지정 시각이 없음(null·옛 숫자 형식)이면 안내하지 않는다 — 요청도 보내지 않는 방식', () => {
-    const t = parseReturnBarTimer({ visit: null, quick: 12, locker: 'abc' })
+  it('그 방식의 지정이 없음(null·옛 HH:MM 형식)이면 안내하지 않는다 — 요청도 보내지 않는 방식', () => {
+    const t = parseReturnBarTimer({ visit: null, quick: '12:00', locker: 'abc' })
     for (const m of ['visit', 'quick', 'locker']) expect(pickReturnRegisterBarItems([row({ return_method: m })], none, t, kst('2026-12-10T12:00:00'))).toEqual([])
   })
 
-  it('택배류는 반납일 당일 09:00 부터', () => {
+  it('택배류는 등록요청 배송 설정이 없으면 반납일 당일 09:00 부터, 있으면 반납 일시 N시간 전부터', () => {
     expect(COURIER_BAR_START_MINUTE).toBe(540)
     for (const m of ['epost', 'delivery', 'crazydelivery', 'airport']) {
       const r = row({ return_method: m })
       expect(pickReturnRegisterBarItems([r], none, TIMER, kst('2026-12-03T08:59:00'))).toEqual([])
       expect(pickReturnRegisterBarItems([r], none, TIMER, kst('2026-12-03T09:00:00'))).toHaveLength(1)
+      const withCourier = parseReturnBarTimer({ courier: 240 })
+      expect(pickReturnRegisterBarItems([r], none, withCourier, kst('2026-12-03T13:59:00'))).toEqual([])
+      expect(pickReturnRegisterBarItems([r], none, withCourier, kst('2026-12-03T14:00:00'))).toHaveLength(1)
     }
   })
 
@@ -56,10 +61,10 @@ describe('returnRegisterBar — 반납정보 등록하기 안내바 대상 규�
 
 describe('toReturnBarReservations — DB 결과 타입 좁히기', () => {
   it('형식이 맞는 행만 남기고 알 수 없는 값은 안전하게 비운다', () => {
-    const out = toReturnBarReservations([{ id: '7', end_date: '2026-12-03', return_method: 'quick', status: 'in_use', return_record_exempt: true }, { id: 'x' }, null, 'str', { id: 8, end_date: 5, return_method: null, status: 3 }])
+    const out = toReturnBarReservations([{ id: '7', end_date: '2026-12-03', return_method: 'quick', status: 'in_use', return_record_exempt: true, return_time: '10:00' }, { id: 'x' }, null, 'str', { id: 8, end_date: 5, return_method: null, status: 3 }])
     expect(out).toEqual([
-      { id: 7, end_date: '2026-12-03', return_method: 'quick', status: 'in_use', return_record_exempt: true },
-      { id: 8, end_date: null, return_method: null, status: null, return_record_exempt: false },
+      { id: 7, end_date: '2026-12-03', return_method: 'quick', status: 'in_use', return_record_exempt: true, return_time: '10:00' },
+      { id: 8, end_date: null, return_method: null, status: null, return_record_exempt: false, return_time: null },
     ])
     expect(toReturnBarReservations(null)).toEqual([])
   })

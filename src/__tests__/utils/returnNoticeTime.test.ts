@@ -26,3 +26,18 @@ describe('isReturnNoticeReached — 반납 안내 시각 도달(DB claim_return_
     expect(returnDayState('return_requested', '2026-10-22', 'epost', null)).toBeUndefined()
   })
 })
+
+describe('CMS 설정(퀵 반납 안내 발송 시간)을 따른다 — Migration #888', () => {
+  it('퀵 5시간 전으로 설정하면 5시간 전부터 도달', () => {
+    const t = { quick: 300, locker: 60 }
+    expect(isReturnNoticeReached('quick', '2026-10-22', '14:00', at('2026-10-22T08:59:00+09:00'), t)).toBe(false)
+    expect(isReturnNoticeReached('quick', '2026-10-22', '14:00', at('2026-10-22T09:00:00+09:00'), t)).toBe(true)
+  })
+  it('없음(null)이면 안내가 나가지 않으므로 도달로 보지 않는다', () => {
+    expect(isReturnNoticeReached('locker', '2026-10-22', '14:00', at('2026-10-22T13:59:00+09:00'), { quick: null, locker: 60 })).toBe(false)
+  })
+  it('택배류·방문은 설정과 무관하게 당일 09:00', () => {
+    expect(isReturnNoticeReached('epost', '2026-10-22', '18:00', at('2026-10-22T09:00:00+09:00'), { quick: null, locker: null })).toBe(true)
+  })
+})
+

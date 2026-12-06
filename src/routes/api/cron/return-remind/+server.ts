@@ -1,5 +1,5 @@
 /**
- * GET /api/cron/return-remind — 반납일 당일 반납 예정 알림 (Vercel Cron, KST 09:00)
+ * GET /api/cron/return-remind — 반납일 당일 반납 예정 알림 (Vercel Cron 10분 간격, 발송 시각은 CMS 설정·기본 KST 09:00)
  *
  * 기존 pg_cron(auto-return-remind, Migration 256)의 채팅카드 단독 발송을 대체.
  * Migration 506으로 pg_cron을 해제하고 이 Vercel Cron이 단독 발송 트리거가 된다.
@@ -15,10 +15,10 @@
  *   ③ 채팅카드 발송 성공 직후 다음 배치를 조회하면, 방금 처리된 건은 RPC 내부의
  *   NOT EXISTS dedup 조건에 걸려 자동으로 제외된다 — claim 선점과 동일한 효과.
  *
- * 스케줄: vercel.json crons — "0 0 * * *" (UTC 00:00 = KST 09:00)
+ * 스케줄: vercel.json crons — 10분 간격(Migration #883부터 발송 시각을 CMS에서 정한다. 기본 09:00)
  * 인증: CRON_SECRET (Vercel Cron은 Authorization: Bearer <secret> 헤더를 자동 전송)
- * 대상 조회: get_return_remind_targets(p_limit) RPC (Migration 506+507)
- *   - end_date = 오늘(UTC 기준, UTC 00:00 실행 시 KST 날짜와 일치)
+ * 대상 조회: get_return_remind_clock_targets(p_minutes, p_limit) RPC (Migration #883, 옛 get_return_remind_targets 506+507 대체)
+ *   - end_date = 오늘(KST), 지정 시각이 지난 뒤
  *   - status IN ('in_use', 'return_requested')
  *   - 오늘 이미 발송된 예약 제외(당일 중복 방지)
  */
@@ -27,6 +27,7 @@ import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient } from '@supabase/supabase-js'
 import { sendReservationLifecyclePush } from '$lib/server/push'
+import { getReturnRemindTimer } from '$lib/server/returnRemindTimer'
 import type { RequestHandler } from './$types'
 
 const BATCH_SIZE = 100
@@ -52,6 +53,11 @@ export const GET: RequestHandler = async ({ request }) => {
 
   const admin = createClient(getSupabaseUrl(), serviceRoleKey)
 
+  // 발송 시점(반납 일시 기준 NN:NN 전) — CMS 푸시알림 설정 '반납예정안내(일반)'(Migration #887). 설정이 없으면 3시간 전, '없음'이면 보내지 않는다.
+  const timer = await getReturnRemindTimer(admin)
+  if (timer.minutes === null) return json({ processed: 0, succeeded: 0, failed: 0, errors: [], skipped: 'timer_off' })
+  const sendMinutes = timer.minutes
+
   let processed = 0
   let succeeded = 0
   let failed = 0
@@ -59,7 +65,8 @@ export const GET: RequestHandler = async ({ request }) => {
 
   // ② 다중 배치 루프 — locker-guide Cron과 동일한 BATCH_SIZE+MAX_BATCHES 패턴
   for (let batch = 0; batch < MAX_BATCHES; batch++) {
-    const { data: targets, error: targetsErr } = await admin.rpc('get_return_remind_targets', {
+    const { data: targets, error: targetsErr } = await admin.rpc('get_return_remind_before_targets', {
+      p_minutes: sendMinutes,
       p_limit: BATCH_SIZE,
     })
 

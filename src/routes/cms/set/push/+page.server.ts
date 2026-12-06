@@ -17,7 +17,13 @@ import { CONSULT_HOURS_KEY, getConsultHours } from '$lib/server/consultHours'
 import { validateConsultHours } from '$lib/utils/consultHours'
 import { getLockerGuideTimer } from '$lib/server/lockerGuideTimer'
 import { getReturnRegisterTimer } from '$lib/server/returnRegisterTimer'
+import { getReturnRemindTimer } from '$lib/server/returnRemindTimer'
+import { getReturnCourierTimer } from '$lib/server/returnCourierTimer'
+import { getReturnNoticeBeforeTimer } from '$lib/server/returnNoticeBeforeTimer'
+import { RETURN_NOTICE_BEFORE_TIMER_KEY, isReturnNoticeBeforeLeg, parseReturnNoticeBeforeTime, type ReturnNoticeBeforeTimer } from '$lib/utils/returnNoticeBeforeTimer'
+import { RETURN_COURIER_TIMER_KEY, parseReturnCourierTime, type ReturnCourierTimer } from '$lib/utils/returnCourierTimer'
 import { RETURN_SUBMIT_LINK_TYPES, returnSubmitPath } from '$lib/utils/returnNotice'
+import { RETURN_REMIND_TIMER_KEY, parseReturnRemindTime, type ReturnRemindTimer } from '$lib/utils/returnRemindTimer'
 import { RETURN_REGISTER_TIMER_KEY, isReturnRegisterLeg, parseReturnRegisterTime, type ReturnRegisterTimer } from '$lib/utils/returnRegisterTimer'
 import { LOCKER_TIMER_KEY, parseTimerValue, type LockerGuideTimer, type LockerTimerLeg } from '$lib/utils/lockerGuideTimer'
 
@@ -134,6 +140,9 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const consultHours = await getConsultHours(sb)
   const lockerTimer = await getLockerGuideTimer(sb)
   const returnRegisterTimer = await getReturnRegisterTimer(sb)
+  const returnRemindTimer = await getReturnRemindTimer(sb)
+  const returnCourierTimer = await getReturnCourierTimer(sb)
+  const returnNoticeBeforeTimer = await getReturnNoticeBeforeTimer(sb)
   const consultRowAfter = await getConsultRowAfter(sb)
 
   // 표시 순서(Migration #797 sort_order, 관리자가 드래그로 변경) — 비어 있는 신규 유형은 맨 아래(id 순).
@@ -188,6 +197,9 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     consultHours,
     lockerTimer,
     returnRegisterTimer,
+    returnRemindTimer,
+    returnCourierTimer,
+    returnNoticeBeforeTimer,
     consultRowAfter,
     logs,
     smsDefaults: buildSmsDefaultSamples(),
@@ -439,7 +451,7 @@ export const actions: Actions = {
     return { ok: true, action: 'updateLockerTimer' as const, cleared: time === null }
   },
 
-  // 반납정보 등록요청 발송 시간 저장(2026-11-13, Migration #825) — 방문(visit)·퀵(quick)·무인함(locker) 구간별 '반납일 당일 HH:MM'(01:00~24:00, 10분 단위). 비워 저장하면 그 구간은 보내지 않는다.
+  // 반납정보 등록요청 발송 시점 저장(Migration #886) — 방문(visit)·퀵(quick)·무인함(locker)·배송(courier) 구간별 '반납 일시 기준 NN:NN 전'(분 단위 숫자 저장). 비워 저장하면 그 구간은 보내지 않는다.
   updateReturnRegisterTimer: async ({ request, locals }) => {
     const { session } = await locals.safeGetSession()
     if (!session) return fail(401, { message: '인증 필요' })
@@ -449,14 +461,14 @@ export const actions: Actions = {
     const data = await request.formData()
     const leg = data.get('leg')
     if (!isReturnRegisterLeg(leg)) return fail(400, { message: 'invalid request' })
-    const time = parseReturnRegisterTime(data.get('time'))
-    if (time === undefined) return fail(400, { message: '시각을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.' })
+    const minutes = parseReturnRegisterTime(data.get('time'))
+    if (minutes === undefined) return fail(400, { message: '시간을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.' })
 
     const sb = admin()
     const before = await getReturnRegisterTimer(sb)
-    const after: ReturnRegisterTimer = { ...before, [leg]: time }
+    const after: ReturnRegisterTimer = { ...before, [leg]: minutes }
 
-    if (after.visit === null && after.quick === null && after.locker === null) {
+    if (after.visit === null && after.quick === null && after.locker === null && after.courier === null) {
       const { error } = await sb.from('cms_settings').delete().eq('key', RETURN_REGISTER_TIMER_KEY)
       if (error) return fail(500, { message: error.message })
     } else {
@@ -470,7 +482,87 @@ export const actions: Actions = {
       beforeValue: { setting: RETURN_REGISTER_TIMER_KEY, value: before },
       afterValue: { setting: RETURN_REGISTER_TIMER_KEY, value: after },
     })
-    return { ok: true, action: 'updateReturnRegisterTimer' as const, cleared: time === null }
+    return { ok: true, action: 'updateReturnRegisterTimer' as const, cleared: minutes === null }
+  },
+
+  // 반납예정안내(일반) 발송 시점 저장(Migration #886) — 반납 일시 기준 NN:NN 전(분 단위 숫자 저장). 비워 저장하면 보내지 않는다(저장값이 아예 없으면 3시간 전).
+  updateReturnRemindTimer: async ({ request, locals }) => {
+    const { session } = await locals.safeGetSession()
+    if (!session) return fail(401, { message: '인증 필요' })
+    const cmsRole = await getCmsRoleForAction(locals)
+    if (!cmsRole || !hasSettingsAccess(cmsRole)) return fail(403, { message: '권한 없음' })
+
+    const data = await request.formData()
+    const minutes = parseReturnRemindTime(data.get('time'))
+    if (minutes === undefined) return fail(400, { message: '시간을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.' })
+
+    const sb = admin()
+    const before = await getReturnRemindTimer(sb)
+    const after: ReturnRemindTimer = { minutes }
+    const { error } = await sb.from('cms_settings').upsert({ key: RETURN_REMIND_TIMER_KEY, value: after, updated_at: new Date().toISOString() })
+    if (error) return fail(500, { message: error.message })
+    await insertCmsAdminAuditLog(sb, {
+      actorId: session.user.id,
+      actionType: 'push_message_change',
+      targetUserId: null,
+      beforeValue: { setting: RETURN_REMIND_TIMER_KEY, value: before },
+      afterValue: { setting: RETURN_REMIND_TIMER_KEY, value: after },
+    })
+    return { ok: true, action: 'updateReturnRemindTimer' as const, cleared: minutes === null }
+  },
+
+  // 퀵(quick)·무인보관함(locker) 반납 안내 발송 시간 저장(2026-12-06, Migration #888) — 반납 일시 기준 'NN:NN' 전(분 단위 숫자 저장). 비워 저장하면 그 안내는 보내지 않는다(저장값이 없으면 기존 퀵 3시간·무인보관함 1시간 전).
+  updateReturnNoticeBeforeTimer: async ({ request, locals }) => {
+    const { session } = await locals.safeGetSession()
+    if (!session) return fail(401, { message: '인증 필요' })
+    const cmsRole = await getCmsRoleForAction(locals)
+    if (!cmsRole || !hasSettingsAccess(cmsRole)) return fail(403, { message: '권한 없음' })
+
+    const data = await request.formData()
+    const leg = data.get('leg')
+    if (!isReturnNoticeBeforeLeg(leg)) return fail(400, { message: 'invalid request' })
+    const minutes = parseReturnNoticeBeforeTime(data.get('time'))
+    if (minutes === undefined) return fail(400, { message: '시간을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.' })
+
+    const sb = admin()
+    const before = await getReturnNoticeBeforeTimer(sb)
+    const after: ReturnNoticeBeforeTimer = { ...before, [leg]: minutes }
+    const { error } = await sb.from('cms_settings').upsert({ key: RETURN_NOTICE_BEFORE_TIMER_KEY, value: after, updated_at: new Date().toISOString() })
+    if (error) return fail(500, { message: error.message })
+    await insertCmsAdminAuditLog(sb, {
+      actorId: session.user.id,
+      actionType: 'push_message_change',
+      targetUserId: null,
+      beforeValue: { setting: RETURN_NOTICE_BEFORE_TIMER_KEY, value: before },
+      afterValue: { setting: RETURN_NOTICE_BEFORE_TIMER_KEY, value: after },
+    })
+    return { ok: true, action: 'updateReturnNoticeBeforeTimer' as const, cleared: minutes === null }
+  },
+
+  // 반납 안내(택배) 발송 시간 저장(2026-12-06, Migration #884) — 반납일 당일 'HH:MM'(01:00~24:00, 10분 단위). 비워 저장하면 보내지 않는다(저장값이 아예 없으면 기존 09:00).
+  updateReturnCourierTimer: async ({ request, locals }) => {
+    const { session } = await locals.safeGetSession()
+    if (!session) return fail(401, { message: '인증 필요' })
+    const cmsRole = await getCmsRoleForAction(locals)
+    if (!cmsRole || !hasSettingsAccess(cmsRole)) return fail(403, { message: '권한 없음' })
+
+    const data = await request.formData()
+    const time = parseReturnCourierTime(data.get('time'))
+    if (time === undefined) return fail(400, { message: '시각을 01:00 ~ 24:00 사이(10분 단위)에서 선택해 주세요.' })
+
+    const sb = admin()
+    const before = await getReturnCourierTimer(sb)
+    const after: ReturnCourierTimer = { time }
+    const { error } = await sb.from('cms_settings').upsert({ key: RETURN_COURIER_TIMER_KEY, value: after, updated_at: new Date().toISOString() })
+    if (error) return fail(500, { message: error.message })
+    await insertCmsAdminAuditLog(sb, {
+      actorId: session.user.id,
+      actionType: 'push_message_change',
+      targetUserId: null,
+      beforeValue: { setting: RETURN_COURIER_TIMER_KEY, value: before },
+      afterValue: { setting: RETURN_COURIER_TIMER_KEY, value: after },
+    })
+    return { ok: true, action: 'updateReturnCourierTimer' as const, cleared: time === null }
   },
 
   // 상담 응대시간 행의 목록 내 위치 저장(드래그 결과) — 표시 위치만 바꾼다
