@@ -18,6 +18,8 @@ import {
   validateMediaFile,
 } from '$lib/server/returnSubmission'
 import { loadReturnPhotoItems, customerPhotoOf } from '$lib/server/returnInspectionItems'
+import { isReturnSubmitOpenForStatus } from '$lib/utils/returnSubmitOpen'
+import { getReturnRegisterTimer } from '$lib/server/returnRegisterTimer'
 import type { RequestHandler } from './$types'
 
 export const POST: RequestHandler = async ({ request, params, locals }) => {
@@ -29,13 +31,13 @@ export const POST: RequestHandler = async ({ request, params, locals }) => {
 
   const { data: reservation } = await locals.supabase
     .from('rental_reservations')
-    .select('id, status, return_method')
+    .select('id, status, return_method, end_date, return_time')
     .eq('id', reservationId)
     .eq('user_id', session.user.id)
     .maybeSingle()
   if (!reservation) return json({ error: '이 예약에 대한 권한이 없습니다.' }, { status: 403 })
 
-  const row = reservation as { status: string; return_method: string | null }
+  const row = reservation as { status: string; return_method: string | null; end_date: string | null; return_time: string | null }
   if (!RETURN_SUBMIT_STATUSES.has(row.status)) return json({ error: '지금은 반납 정보를 등록할 수 없는 상태예요.' }, { status: 409 })
   const method = resolveReturnSubmitMethod(row.return_method)
   if (!method) return json({ error: '이 반납 방식은 사진 등록이 필요하지 않아요.' }, { status: 400 })
@@ -53,6 +55,12 @@ export const POST: RequestHandler = async ({ request, params, locals }) => {
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
   if (!serviceRoleKey) return json({ error: '서버 설정 오류' }, { status: 500 })
   const admin = createClient(getSupabaseUrl(), serviceRoleKey)
+
+  // 2026-12-06: 반납 방식별 열림 시각 전에는 사진도 올릴 수 없다(제출 API 와 같은 규칙 — CMS 등록요청 발송 시간 반영)
+  const registerTimer = await getReturnRegisterTimer(admin)
+  if (!isReturnSubmitOpenForStatus(row.status, row.return_method, row.end_date, row.return_time, new Date(), registerTimer)) {
+    return json({ error: '아직 반납정보를 등록할 수 있는 시간이 아니에요. 반납 안내를 받은 뒤에 등록해 주세요.' }, { status: 409 })
+  }
 
   // 이미 등록한 예약은 사진을 더 올릴 수 없다(재등록 불가)
   const { data: already } = await admin.from('reservation_return_submissions').select('id').eq('reservation_id', reservationId).maybeSingle()

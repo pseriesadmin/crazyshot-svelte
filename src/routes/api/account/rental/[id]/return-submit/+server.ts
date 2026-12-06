@@ -48,8 +48,13 @@ export const POST: RequestHandler = async ({ request, params, locals }) => {
   const admin = createClient(getSupabaseUrl(), serviceRoleKey)
 
   // 등록이 필요한 상품(같은 주문·본인·대여중/반납요청·아직 제출 없음) — 한 번 등록한 상품은 다시 등록할 수 없다(2026-10-22 Stephen 지시)
-  const targets = await loadOrderReturnUnits(admin, reservationId, session.user.id)
-  if (targets.length === 0) return json({ error: '지금 등록할 반납 상품이 없어요. 이미 등록했거나 등록할 수 없는 상태예요.' }, { status: 409 })
+  // 2026-12-06: 대여중 상품은 반납 방식별 열림 시각 전에는 등록할 수 없다(배송=반납일 09:00, 방문·무인함·퀵=반납 3시간 전)
+  const allUnits = await loadOrderReturnUnits(admin, reservationId, session.user.id, { includeNotOpen: true })
+  const targets = allUnits.filter((u) => u.submitOpen)
+  if (targets.length === 0) {
+    if (allUnits.length > 0) return json({ error: '아직 반납정보를 등록할 수 있는 시간이 아니에요. 반납 안내를 받은 뒤에 등록해 주세요.' }, { status: 409 })
+    return json({ error: '지금 등록할 반납 상품이 없어요. 이미 등록했거나 등록할 수 없는 상태예요.' }, { status: 409 })
+  }
 
   // 체크리스트는 CMS '검수 항목 등록'의 고객검수 ON 항목 기준(마스터 조회 실패 시 기본 4종)
   const { active } = await loadReturnInspectionItems(admin)

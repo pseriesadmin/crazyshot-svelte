@@ -3,10 +3,10 @@
  * 값은 CMS "푸시알림 설정 > 반납 접수 요청" 행에서 manager 이상이 수정하고, 크론(/api/cron/return-notice)이 읽어 발송한다.
  * 세 칸 모두 비면 설정 행을 삭제한다(= 방문·퀵·무인함 등록요청 없음).
  */
-import type { SupabaseClient } from '@supabase/supabase-js'
 import { EMPTY_RETURN_REGISTER_TIMER, RETURN_REGISTER_TIMER_KEY, parseReturnRegisterTimer, type ReturnRegisterTimer } from '$lib/utils/returnRegisterTimer'
 
-export async function getReturnRegisterTimer(admin: SupabaseClient): Promise<ReturnRegisterTimer> {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function getReturnRegisterTimer(admin: { from: (table: string) => any }): Promise<ReturnRegisterTimer> {
   try {
     const { data } = await admin.from('cms_settings').select('value').eq('key', RETURN_REGISTER_TIMER_KEY).maybeSingle()
     return parseReturnRegisterTimer((data as { value?: unknown } | null)?.value)

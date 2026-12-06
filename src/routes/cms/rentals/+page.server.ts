@@ -78,7 +78,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const isHoldView = status === 'hold'
   // '검수' 칩(status=inspection, 2026-10-17, Migration #724): 반납완료(returned) 중 검수 이슈가 등록된 건. '반납완료' 칩은 검수 대기 건만 보여준다.
   const isInspectionView = status === 'inspection'
-  // '반납중' 칩(status=returning, 2026-10-19): 반납요청 + 반납완료(검수 대기) + 반납 예정일 도래·알림 발송된 대여중. 검수 이슈 건은 '검수' 칩으로 간다.
+  // '반납중' 칩(status=returning, 2026-10-19): 반납요청 + 반납완료(검수 대기) + 반납 일시(반납일+반납시각) 도래한 대여중(안내를 보냈어도 일시 전이면 대여중 — Migration #882). 검수 이슈 건은 '검수' 칩으로 간다.
   const isReturningView = status === 'returning'
 
   // 탭별 정렬·필터(2026-11-20, '예약대여현황 탭별 정렬·필터 정리 v1') — ?sort=·?filter= 를 탭 옵션으로 검증, 정렬·필터 집행은 get_rental_list(#842)
