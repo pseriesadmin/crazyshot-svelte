@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { priceDisplayLabel } from '$lib/utils/priceDisplayMode'
+  import { priceDisplayBadgeLabel } from '$lib/utils/priceDisplayMode'
   import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte'
   import { resolveWished } from '$lib/stores/wishState.svelte'
   import { goto } from '$app/navigation'
@@ -781,8 +781,8 @@
                 <div class="prod-card-price">
                   {#if prod.sale_only}
                     <span class="price-label">Price</span><span class="price-num">{(prod.sale_price ?? 0).toLocaleString('ko-KR')}</span>
-                  {:else if priceDisplayLabel(prod.price_display_mode)}
-                    <PriceModeBadge label={priceDisplayLabel(prod.price_display_mode)} />
+                  {:else if priceDisplayBadgeLabel(prod.price_display_mode)}
+                    <PriceModeBadge label={priceDisplayBadgeLabel(prod.price_display_mode)} />
                   {:else if prod.price_display_mode !== 'options_only'}
                     {#if prod.price_24h}<span class="price-label">Day</span><span class="price-num">{prod.price_24h.toLocaleString('ko-KR')}</span>{/if}
                     {#if prod.price_24h && prod.price_12h}<span class="price-sep">/</span>{/if}
@@ -905,8 +905,8 @@
                 <div class="prod-card-price">
                   {#if p.sale_only}
                     <span class="price-label">Price</span><span class="price-num">{(p.sale_price ?? 0).toLocaleString('ko-KR')}</span>
-                  {:else if priceDisplayLabel(p.price_display_mode)}
-                    <PriceModeBadge label={priceDisplayLabel(p.price_display_mode)} />
+                  {:else if priceDisplayBadgeLabel(p.price_display_mode)}
+                    <PriceModeBadge label={priceDisplayBadgeLabel(p.price_display_mode)} />
                   {:else if p.price_display_mode !== 'options_only'}
                     {#if p.price_24h}<span class="price-label">Day</span><span class="price-num">{p.price_24h.toLocaleString('ko-KR')}</span>{/if}
                     {#if p.price_24h && p.price_12h}<span class="price-sep">/</span>{/if}
@@ -1144,8 +1144,8 @@
                 <div class="m-prod-price">
                   {#if prod.sale_only}
                     <span class="price-label">Price</span><span class="price-num">{(prod.sale_price ?? 0).toLocaleString('ko-KR')}</span>
-                  {:else if priceDisplayLabel(prod.price_display_mode)}
-                    <PriceModeBadge label={priceDisplayLabel(prod.price_display_mode)} />
+                  {:else if priceDisplayBadgeLabel(prod.price_display_mode)}
+                    <PriceModeBadge label={priceDisplayBadgeLabel(prod.price_display_mode)} />
                   {:else if prod.price_display_mode !== 'options_only'}
                     {#if prod.price_24h}<span class="price-label">Day</span><span class="price-num">{prod.price_24h.toLocaleString('ko-KR')}</span>{/if}
                     {#if prod.price_24h && prod.price_12h}<span class="price-sep">/</span>{/if}

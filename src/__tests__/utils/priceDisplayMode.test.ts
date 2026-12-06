@@ -52,7 +52,7 @@ describe('요금 대체 표기', () => {
 })
 
 describe('상품상세 요금 자리 배지 문구', () => {
-  it('옵션상품담기도 배지 문구를 갖고, 목록 카드용 문구(priceDisplayLabel)는 그대로 비어 있다', () => {
+  it('옵션상품담기도 배지 문구를 갖고, priceDisplayLabel(장바구니·검색 제안·하입팩 배너 문구)은 그대로 비어 있다', () => {
     expect(priceDisplayBadgeLabel('options_only')).toBe('옵션상품담기')
     expect(priceDisplayBadgeLabel('coming_soon')).toBe('입고예정')
     expect(priceDisplayBadgeLabel('inquiry')).toBe('가격문의')
@@ -64,5 +64,15 @@ describe('상품상세 요금 자리 배지 문구', () => {
     const src = readFileSync('src/routes/products/[id]/+page.svelte', 'utf8')
     expect(src).toContain('{:else if priceDisplayBadgeLabel(priceMode)}')
     expect(src).toContain('<PriceModeBadge label={priceDisplayBadgeLabel(priceMode)} large />')
+  })
+
+  it.each([
+    'src/lib/components/products/ProductDPCard.svelte',
+    'src/routes/+page.svelte',
+    'src/routes/products/+page.svelte',
+  ])('상품 카드·목록(%s)도 옵션상품담기 배지 문구 함수를 쓴다', (file) => {
+    const src = readFileSync(file, 'utf8')
+    expect(src).toContain('priceDisplayBadgeLabel')
+    expect(src).not.toMatch(/\bpriceDisplayLabel\b/)
   })
 })
