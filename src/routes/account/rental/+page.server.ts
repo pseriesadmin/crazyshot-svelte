@@ -14,6 +14,9 @@ import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient } from '@supabase/supabase-js'
 import { resolveReturnSubmitMethod } from '$lib/utils/returnNotice'
+import { isReturnSubmitOpenForStatus } from '$lib/utils/returnSubmitOpen'
+import { getReturnRegisterTimer } from '$lib/server/returnRegisterTimer'
+import { EMPTY_RETURN_REGISTER_TIMER, type ReturnRegisterTimer } from '$lib/utils/returnRegisterTimer'
 import { RETURN_SUBMIT_STATUSES } from '$lib/server/returnSubmission'
 import { applyParentFieldsToRowProducts } from '$lib/server/products/resolveParentProductFields'
 import { mapEditOrderFailure } from '$lib/server/reservationEditOrder'
@@ -55,6 +58,8 @@ export interface MyRental {
   returnSubmittable:      boolean
   /** 이미 반납정보를 제출함 */
   returnSubmitted:        boolean
+  /** 등록 버튼이 열렸는가(2026-12-06) — 배송=반납일 09:00, 방문·무인함·퀵=반납 3시간 전부터 */
+  returnOpen:             boolean
   /** 무인보관함 정보 — 수령·반납 1시간 전부터 취소·만료 전까지만 서버가 실어 보낸다(노출 전에는 키 자체가 없음) */
   lockerInfo?:            LockerInfo
 }
@@ -145,8 +150,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     .map(r => r.id as number)
   const submittedIds = new Set<string>()
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
+  let registerTimer: ReturnRegisterTimer = { ...EMPTY_RETURN_REGISTER_TIMER } // CMS 반납정보 등록요청 발송 시간 = 등록 버튼 열림 시각(2026-12-06)
   if (submittableIds.length > 0 && serviceRoleKey) {
     const admin = createClient(getSupabaseUrl(), serviceRoleKey)
+    registerTimer = await getReturnRegisterTimer(admin)
     const { data: subs } = await admin.from('reservation_return_submissions').select('reservation_id').in('reservation_id', submittableIds)
     for (const x of (subs ?? []) as Array<{ reservation_id: number }>) submittedIds.add(String(x.reservation_id))
     // 관리자가 CMS에서 대신 등록한 상품도 등록 완료로 본다(2026-11-12, Stephen — 누가 등록했든 같다)
@@ -176,6 +183,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       dheroStage:             null, // 그룹 레벨에서 cardStatus(g.status) 기준으로 재계산 (MINOR-3)
       returnSubmittable:      RETURN_SUBMIT_STATUSES.has(r.status as string) && resolveReturnSubmitMethod(r.return_method as string | null) !== null, // 방문 반납 포함(2026-11-13, Stephen 지시)
       returnSubmitted:        submittedIds.has(String(r.id)),
+      returnOpen:             isReturnSubmitOpenForStatus(r.status as string, r.return_method as string | null, r.end_date as string | null, r.return_time as string | null, new Date(), registerTimer),
       cancelKind: cancelKinds.get(String(r.id)) ?? 'unavailable',
       cancelRequested: cancelRequestedIds.has(String(r.id)),
       cancelling: (r.status === 'cancelled' && !!r.customer_cancelled_at && !r.cancel_confirmed_at) || (r.status !== 'cancelled' && !!r.cancel_requested_at),

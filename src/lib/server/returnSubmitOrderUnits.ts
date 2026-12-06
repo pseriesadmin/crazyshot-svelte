@@ -6,6 +6,8 @@
  */
 import { RETURN_SUBMIT_STATUSES, resolveReturnSubmitMethod, validateReturnSubmit, type ReturnSubmitInput } from '$lib/server/returnSubmission'
 import { RETURN_CHECKLIST_ITEMS, RETURN_MEDIA_ITEMS, type ReturnSubmitMethod } from '$lib/utils/returnNotice'
+import { isReturnSubmitOpenForStatus } from '$lib/utils/returnSubmitOpen'
+import { getReturnRegisterTimer } from '$lib/server/returnRegisterTimer'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyClient = { from: (table: string) => any }
@@ -23,6 +25,8 @@ export interface OrderReturnUnitDetail extends OrderReturnUnit {
   end_date: string | null
   return_time: string | null
   return_method: string | null
+  /** 지금 등록할 수 있는가 — 대여중은 반납 방식별 열림 시각 이후(returnSubmitOpen.ts), 반납접수는 항상 */
+  submitOpen: boolean
 }
 
 export type OrderReturnValidation =
@@ -87,8 +91,15 @@ export function validateOrderReturnSubmit(
 /**
  * 한 주문에서 지금 등록이 필요한 상품(예약) 목록 — 본인 예약·대여중/반납요청·사진 등록 대상 방식·아직 기록(고객 제출·관리자 대리 등록)이 없는 것만.
  * 주문 연결이 없으면 요청한 예약 1건만 본다. id 오름차순.
+ * 2026-12-06: 대여중 상품은 반납 방식별 열림 시각(배송=반납일 09:00, 방문·무인함·퀵=반납 3시간 전) 전에는 대상에서 뺀다.
+ * includeNotOpen=true 면 아직 열리지 않은 상품도 submitOpen=false 로 함께 돌려준다(제출 API 가 안내 문구를 가르는 용도).
  */
-export async function loadOrderReturnUnits(admin: AnyClient, reservationId: number, userId: string): Promise<OrderReturnUnitDetail[]> {
+export async function loadOrderReturnUnits(
+  admin: AnyClient,
+  reservationId: number,
+  userId: string,
+  opts: { includeNotOpen?: boolean; now?: Date } = {},
+): Promise<OrderReturnUnitDetail[]> {
   let ids: number[] = [reservationId]
   const { data: oi } = await admin.from('order_items').select('order_id').eq('reservation_id', reservationId).maybeSingle()
   const orderId = (oi as { order_id?: number | null } | null)?.order_id
@@ -117,6 +128,8 @@ export async function loadOrderReturnUnits(admin: AnyClient, reservationId: numb
     ...((entries ?? []) as { reservation_id: number }[]).map((e) => e.reservation_id),
   ])
 
+  const now = opts.now ?? new Date()
+  const registerTimer = await getReturnRegisterTimer(admin) // CMS 반납정보 등록요청 발송 시간 = 등록 버튼이 열리는 시각(2026-12-06)
   return candidates
     .filter((c) => !done.has(c.id))
     .sort((a, c) => a.id - c.id)
@@ -129,7 +142,9 @@ export async function loadOrderReturnUnits(admin: AnyClient, reservationId: numb
       end_date: c.end_date,
       return_time: c.return_time,
       return_method: c.return_method,
+      submitOpen: isReturnSubmitOpenForStatus(c.status, c.return_method, c.end_date, c.return_time, now, registerTimer),
     }))
+    .filter((u) => opts.includeNotOpen || u.submitOpen)
 }
 
 /**

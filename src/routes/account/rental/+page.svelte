@@ -355,7 +355,7 @@
                 <button
                   type="button"
                   class="card-actions-btn primary"
-                  disabled={rental.returnSubmitted}
+                  disabled={rental.returnSubmitted || !rental.returnOpen}
                   onclick={() => openReturnSubmit(rental.returnTargetId)}
                 >
                   {rental.returnSubmitted ? '반납정보 등록 완료' : '반납정보 등록하기'}

@@ -18,6 +18,8 @@ export interface GroupableRental {
   pending_contract_token: string | null
   returnSubmittable: boolean
   returnSubmitted: boolean
+  /** 등록 버튼이 열렸는가 — 없으면 열린 것으로 본다 */
+  returnOpen?: boolean
   cancelling: boolean
   cancelRequested?: boolean
 }
@@ -33,6 +35,8 @@ export type Grouped<T extends GroupableRental> = T & {
   items: RentalGroupItem[]
   /** 반납정보 등록 화면을 열 대상 예약 id — 아직 제출 안 한 첫 상품(없으면 대표 행) */
   returnTargetId: string
+  /** 아직 등록하지 않은 상품 중 지금 등록할 수 있는 것이 있는가(없으면 버튼 비활성) */
+  returnOpen: boolean
 }
 
 // 덜 진행된 단계일수록 앞 — 주문 상태 = 가장 덜 진행된 상품의 상태(CMS 목록과 동일 원칙)
@@ -70,7 +74,8 @@ export function groupRentalsByOrder<T extends GroupableRental>(
     const rep = members.reduce((best, m) => (rankOf(m.status) < rankOf(best.status) ? m : best), members[0])
     const starts = members.map(m => m.start_date).filter((d): d is string => !!d).sort()
     const ends = members.map(m => m.end_date).filter((d): d is string => !!d).sort()
-    const needSubmit = members.find(m => m.returnSubmittable && !m.returnSubmitted)
+    const pending = members.filter(m => m.returnSubmittable && !m.returnSubmitted)
+    const needSubmit = pending.find(m => m.returnOpen ?? true) ?? pending[0]
     out.push({
       ...rep,
       start_date: starts[0] ?? rep.start_date,
@@ -85,6 +90,7 @@ export function groupRentalsByOrder<T extends GroupableRental>(
       cancelRequested: members.some(m => m.cancelRequested),
       items: members.map(m => ({ id: m.id, name: m.product_name, category: m.product_category })),
       returnTargetId: (needSubmit ?? rep).id,
+      returnOpen: pending.some(m => m.returnOpen ?? true),
     })
   }
   return out
