@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { priceDisplayLabel } from '$lib/utils/priceDisplayMode'
+  import { priceDisplayBadgeLabel } from '$lib/utils/priceDisplayMode'
   import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte'
   import { goto } from '$app/navigation'
   import type { ProductCategoryEnum } from '$lib/types/database'
@@ -18,7 +18,7 @@
     price12h?: number | null
     isSaleOnly?: boolean
     salePrice?: number | null
-    /** 요금 대체 표기(products.price_display_mode) — 입고예정·가격문의는 문구, 옵션상품담기는 요금 자리를 비운다 */
+    /** 요금 대체 표기(products.price_display_mode) — 입고예정·가격문의·옵션상품담기는 요금 자리에 배지 문구 */
     priceMode?: unknown
     href?: string
     wished?: boolean
@@ -171,10 +171,10 @@
           <span class="pc-price-num">{formatPrice(salePrice ?? 0)}</span>
         </span>
       </div>
-    {:else if priceDisplayLabel(priceMode)}
+    {:else if priceDisplayBadgeLabel(priceMode)}
       <div class="pc-price-row">
         <span class="pc-price-group">
-          <PriceModeBadge label={priceDisplayLabel(priceMode)} />
+          <PriceModeBadge label={priceDisplayBadgeLabel(priceMode)} />
         </span>
       </div>
     {:else if priceMode !== 'options_only' && (price24h !== null || price12h !== null)}
