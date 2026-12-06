@@ -329,7 +329,7 @@
             </div>
 
             <div class="stepper-wrap">
-              <RentalJourneyStepper plain slim fluid status={rental.status} returnDay={returnDayState(rental.status, rental.end_date, rental.return_method, rental.return_time)} details={rental.journeyDetails} dheroStage={rental.dheroStage} >
+              <RentalJourneyStepper plain slim fluid status={rental.status} returnDay={returnDayState(rental.status, rental.end_date, rental.return_method, rental.return_time, undefined, data.returnNoticeBefore)} details={rental.journeyDetails} dheroStage={rental.dheroStage} >
                 {#if rental.lockerInfo}
                   <div class="locker-info">
                     <p class="locker-info-lead">무인보관함 정보</p>

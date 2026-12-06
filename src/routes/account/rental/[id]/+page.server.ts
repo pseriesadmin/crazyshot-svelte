@@ -5,6 +5,7 @@ import { isRealMemberSession } from '$lib/utils/authGuard'
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
+import { getReturnNoticeBeforeTimer } from '$lib/server/returnNoticeBeforeTimer'
 import { loadRentalContractStatus } from '$lib/server/account/loadRentalContractStatus'
 import type { DheroStageInfo } from '$lib/utils/dheroJourneyStage'
 import { dheroStageForReservation } from '$lib/server/dheroStageForReservation'
@@ -170,5 +171,6 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
     }
   }
 
-  return { reservation, options, amount, canEdit, editTargetId }
+  const returnNoticeBefore = await getReturnNoticeBeforeTimer(admin)
+  return { reservation, options, amount, canEdit, editTargetId, returnNoticeBefore }
 }

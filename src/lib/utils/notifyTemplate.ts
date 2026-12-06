@@ -87,7 +87,7 @@ export const NOTIFY_SPECS: NotifyTypeSpec[] = [
   // defaultMessage 는 화면 입력칸 예시일 뿐 발송에 쓰지 않는다 — 등록한 문장이 없으면 보내지 않는다.
   { notifyType: 'locker_assign_notice', vars: RESERVATION_VARS, sms: true, defaultMessage: '{{상품명}} 무인보관함이 배정됐어요. 이용 방법은 수령 1시간 전에 다시 안내드려요.' },
   // 반납 방식별 단계 알림(2026-10-17, Migration #722) — 푸시·문자 공통 안내문장(채팅카드는 크론이 같은 기본 문구를 보낸다)
-  { notifyType: 'return_notice_courier', vars: RESERVATION_VARS, sms: true, defaultMessage: '{{상품명}} 반납일이에요. 크레이지배송 반납 방법을 확인하고 반납요청을 등록해 주세요.' },
+  { notifyType: 'return_notice_courier', vars: RESERVATION_VARS, sms: true, defaultMessage: '{{상품명}} 반납일이에요. 크레이지배송 반납 방법을 확인해 주세요.' },
   { notifyType: 'return_notice_quick_5h', vars: RESERVATION_VARS, sms: true, defaultMessage: '{{상품명}} 퀵서비스 반납 안내예요. 대여 종료 시간은 매장 도착 기준이에요.' },
   { notifyType: 'return_notice_quick_2h', vars: RESERVATION_VARS, sms: true, defaultMessage: '{{상품명}} 반납 종료 2시간 전이에요. 반납을 준비해 주세요.' },
   { notifyType: 'return_notice_quick_1h', vars: RESERVATION_VARS, sms: true, defaultMessage: '{{상품명}} 반납 종료 1시간 전이에요. 서둘러 반납을 준비해 주세요.' },

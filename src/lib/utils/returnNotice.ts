@@ -4,9 +4,9 @@
 // 푸시·문자 문구는 push.ts CUSTOMER_LIFECYCLE_PUSH_COPY / sms.ts LIFECYCLE_SMS_COPY 가 정본이다(같은 유형 키).
 
 // reg_* = 반납정보 등록요청 타이머(Migration #822, 2026-11-13) — 방문·퀵·무인함 고객에게 반납 시각 N시간 전(푸시알림 설정 '반납 접수 요청' 행에서 지정). 알림 유형은 return_registration 하나를 쓴다.
-export type ReturnNoticeStage = 'courier' | 'quick_5h' | 'quick_2h' | 'quick_1h' | 'locker_2h' | 'reg_visit' | 'reg_quick' | 'reg_locker'
+export type ReturnNoticeStage = 'courier' | 'quick_5h' | 'quick_2h' | 'quick_1h' | 'locker_2h' | 'reg_visit' | 'reg_quick' | 'reg_locker' | 'reg_courier'
 
-export const RETURN_NOTICE_STAGES: ReturnNoticeStage[] = ['courier', 'quick_5h', 'quick_2h', 'quick_1h', 'locker_2h', 'reg_visit', 'reg_quick', 'reg_locker']
+export const RETURN_NOTICE_STAGES: ReturnNoticeStage[] = ['courier', 'quick_5h', 'quick_2h', 'quick_1h', 'locker_2h', 'reg_visit', 'reg_quick', 'reg_locker', 'reg_courier']
 
 /** 단계 → 푸시·문자·설정(push_notification_config) 공통 알림 유형 */
 export const RETURN_NOTICE_NOTIFY_TYPE: Record<ReturnNoticeStage, string> = {
@@ -18,11 +18,12 @@ export const RETURN_NOTICE_NOTIFY_TYPE: Record<ReturnNoticeStage, string> = {
   reg_visit: 'return_registration',
   reg_quick: 'return_registration',
   reg_locker: 'return_registration',
+  reg_courier: 'return_registration',
 }
 
 /** 채팅카드 버튼 라벨(요구서 CTA 이름) */
 export const RETURN_NOTICE_BUTTON_LABEL: Record<ReturnNoticeStage, string> = {
-  courier: '반납요청',
+  courier: '', // 2026-12-06: 택배 반납 안내는 사전 인지용(버튼 없음) — 등록 버튼은 반납정보 등록요청(reg_courier)이 맡는다
   quick_5h: '반납 진행중',
   quick_2h: '반납 준비 확인',
   quick_1h: '반납 준비 확인',
@@ -30,12 +31,12 @@ export const RETURN_NOTICE_BUTTON_LABEL: Record<ReturnNoticeStage, string> = {
   reg_visit: '반납정보 등록',
   reg_quick: '반납정보 등록',
   reg_locker: '반납정보 등록',
+  reg_courier: '반납정보 등록',
 }
 
 /** 푸시·문자 링크를 반납 제출 화면(풀링크)으로 보내는 알림 유형 — 반납정보 등록요청과 방식별 단계 안내(2026-11-13). 반납 예정(return_remind)은 상품 이력 화면이라 제외. */
 export const RETURN_SUBMIT_LINK_TYPES: ReadonlySet<string> = new Set([
   'return_registration',
-  'return_notice_courier',
   'return_notice_quick_5h',
   'return_notice_quick_2h',
   'return_notice_quick_1h',
@@ -43,6 +44,9 @@ export const RETURN_SUBMIT_LINK_TYPES: ReadonlySet<string> = new Set([
 ])
 
 /** 고객 반납 제출 화면 경로 */
+/** 버튼·등록 화면 링크 없이 알리기만 하는 단계(사전 인지 안내) — 카드에 버튼을 두지 않는다 */
+export const RETURN_NOTICE_INFO_ONLY_STAGES: ReturnNoticeStage[] = ['courier']
+
 export function returnSubmitPath(reservationId: number): string {
   return `/account/rental/${reservationId}/return-submit`
 }

@@ -19,7 +19,7 @@ export const GET: RequestHandler = async ({ locals }) => {
   try {
     const { data: rows, error } = await admin
       .from('rental_reservations')
-      .select('id, end_date, return_method, status, return_record_exempt')
+      .select('id, end_date, return_method, status, return_record_exempt, return_time')
       .eq('user_id', user.id)
       .in('status', ['in_use', 'return_requested'])
       .not('end_date', 'is', null)

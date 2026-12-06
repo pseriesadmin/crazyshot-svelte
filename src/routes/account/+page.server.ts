@@ -18,6 +18,7 @@ import { loadPaymentReceipts, pickCardPayment } from '$lib/server/account/loadPa
 import { createClient } from '@supabase/supabase-js'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
+import { getReturnNoticeBeforeTimer } from '$lib/server/returnNoticeBeforeTimer'
 import { maskDocUrlsForClient } from '$lib/server/userDocs'
 import { applyParentFieldsToRowProducts } from '$lib/server/products/resolveParentProductFields'
 
@@ -203,7 +204,10 @@ export const load: PageServerLoad = async ({ locals, depends, url }) => {
     ? await loadPaymentReceipts(createClient(getSupabaseUrl(), serviceRoleKey), session.user.id, [...rentalReservationIds, ...cancelRows.map(c => c.id)])
     : new Map()
 
+  const returnNoticeBefore = serviceRoleKey ? await getReturnNoticeBeforeTimer(createClient(getSupabaseUrl(), serviceRoleKey)) : { quick: 180, locker: 60 }
+
   return {
+    returnNoticeBefore,
     user: {
       name: profile?.full_name ?? '고객',
       email: session.user.email ?? '',

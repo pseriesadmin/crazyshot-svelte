@@ -128,7 +128,7 @@ export const CUSTOMER_LIFECYCLE_PUSH_COPY: Record<string, { title: string; body:
   // 2026-10-17 반납 방식별 단계 알림(Migration #722, 크론 /api/cron/return-notice). 채팅카드는 send_return_notice_card 가 같은 단계 문장을 보낸다.
   return_notice_courier: {
     title: '반납 안내',
-    body: (p) => `${p} 반납일이에요. 크레이지배송 반납 방법을 확인하고 반납요청을 등록해 주세요.`,
+    body: (p) => `${p} 반납일이에요. 크레이지배송 반납 방법을 확인해 주세요.`,
   },
   return_notice_quick_5h: {
     title: '퀵서비스 반납 안내',

@@ -100,7 +100,7 @@
     )
   )
   // 썸네일만 있는 카드(대표 이미지·버튼 문구·링크 없음) — 버튼을 숨긴다(서버가 button_label을 빈 문자열로 보낸다)
-  let hideCta = $derived(payload.type === 'canned_cta' && payload.button_label === '' && !safeActionUrl(payload.action_url))
+  let hideCta = $derived((payload.type === 'canned_cta' || payload.type === 'RESERVATION_STATUS_CARD') && payload.button_label === '' && !safeActionUrl(payload.action_url)) // RESERVATION_STATUS_CARD: 반납 안내(택배) 등 버튼 없는 사전 안내 카드(2026-12-06)
   // CTA 버튼 레이블 + 색상 결정
   // 취소문의 카드: 고객에게는 '대여 정보 확인', 관리자에게는 payload 의 '취소문의 확인'
   let ctaLabel = $derived(payload.type === 'cancel_inquiry' && !isAdmin ? '대여 정보 확인' : (payload.button_label ?? ctaDefaults(payload.type).label))

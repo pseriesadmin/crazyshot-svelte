@@ -5,6 +5,7 @@
   import { openChatWithContext } from '$lib/stores/chat.svelte'
   import { goto, invalidateAll } from '$app/navigation'
   import { returnDayState } from '$lib/utils/returnNoticeTime'
+  import type { ReturnNoticeBeforeTimer } from '$lib/utils/returnNoticeBeforeTimer'
   import type { DheroStageInfo } from '$lib/utils/dheroJourneyStage'
 
   interface RentalItem {
@@ -37,10 +38,11 @@
 
   interface Props {
     rentals: RentalItem[]
+    returnNoticeBefore?: ReturnNoticeBeforeTimer
     onback: () => void
   }
 
-  let { rentals, onback }: Props = $props()
+  let { rentals, onback, returnNoticeBefore }: Props = $props()
 
   // 대여 건별 채팅 문의 — 공통 플로팅 채팅 모달을 여는 트리거(모달 자체는 상위 /account
   // 페이지가 FloatingButton hideFab으로 마운트해둠, account/rental/+page.svelte와 동일 패턴)
@@ -285,7 +287,7 @@
           </div>
 
           <div class="stepper-wrap">
-            <RentalJourneyStepper slim fluid status={rental.status} returnDay={returnDayState(rental.status, rental.end_date, rental.return_method, rental.return_time)} details={rental.journeyDetails} dheroStage={rental.dheroStage} />
+            <RentalJourneyStepper slim fluid status={rental.status} returnDay={returnDayState(rental.status, rental.end_date, rental.return_method, rental.return_time, undefined, returnNoticeBefore)} details={rental.journeyDetails} dheroStage={rental.dheroStage} />
           </div>
 
           {#if rental.cancelling}

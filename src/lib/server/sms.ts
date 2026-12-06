@@ -116,9 +116,9 @@ export const LIFECYCLE_SMS_COPY: Record<string, (productName: string, link?: str
     `[크레이지샷] ${p} 반납예정일이 다가와요. crazyshot.kr에서 반납 방법을 확인해 주세요.`,
   reservation_cancelled: (p) =>
     `[크레이지샷] ${p} 예약이 취소됐어요. 문의는 crazyshot.kr로 연락해 주세요.`,
-  // 반납 방식별 단계 알림(2026-10-17, Migration #722) — 링크는 반납 제출 화면(defaultLinkPath)
+  // 반납 방식별 단계 알림(2026-10-17, Migration #722) — 링크는 반납 제출 화면(defaultLinkPath). 단 택배 안내(courier)는 2026-12-06 부터 버튼·등록 링크 없는 사전 안내라 기본 링크(/account/rental)
   return_notice_courier: (p) =>
-    `[크레이지샷] ${p} 반납일이에요. 크레이지배송 반납 방법을 확인하고 반납요청을 등록해 주세요.`,
+    `[크레이지샷] ${p} 반납일이에요. 크레이지배송 반납 방법을 확인해 주세요.`,
   return_notice_quick_5h: (p) =>
     `[크레이지샷] ${p} 퀵서비스 반납 안내예요. 대여 종료 시간은 매장 도착 기준이에요.`,
   return_notice_quick_2h: (p) =>
@@ -163,7 +163,6 @@ export function defaultLinkPath(notifyType: string, reservationId: number): stri
   switch (notifyType) {
     case 'return_remind':    return `/account/rental/${reservationId}/history`
     case 'return_registration':
-    case 'return_notice_courier':
     case 'return_notice_quick_5h':
     case 'return_notice_quick_2h':
     case 'return_notice_quick_1h':

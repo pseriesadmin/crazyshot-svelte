@@ -12,6 +12,7 @@ import { loadPaymentReceipts, pickCardPayment, type CardPaymentInfo } from '$lib
 import type { CancelKind } from '$lib/utils/canCancelReservation'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
+import { getReturnNoticeBeforeTimer } from '$lib/server/returnNoticeBeforeTimer'
 import { createClient } from '@supabase/supabase-js'
 import { resolveReturnSubmitMethod } from '$lib/utils/returnNotice'
 import { isReturnSubmitOpenForStatus } from '$lib/utils/returnSubmitOpen'
@@ -242,5 +243,6 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     }
   })
 
-  return { rentals, editErrorMessage: editErrorMessage(url.searchParams.get('editError')) }
+  const returnNoticeBefore = serviceRoleKey ? await getReturnNoticeBeforeTimer(createClient(getSupabaseUrl(), serviceRoleKey)) : { quick: 180, locker: 60 }
+  return { rentals, returnNoticeBefore, editErrorMessage: editErrorMessage(url.searchParams.get('editError')) }
 }
