@@ -31,7 +31,7 @@
   import { isRealMemberSession } from '$lib/utils/authGuard';
   import SignUpModal from '$lib/components/auth/SignUpModal.svelte';
   import { csToast } from '$lib/utils/toast';
-  import { parsePriceDisplayMode, priceDisplayLabel, isBookingBlockedByMode } from '$lib/utils/priceDisplayMode';
+  import { parsePriceDisplayMode, priceDisplayBadgeLabel, isBookingBlockedByMode } from '$lib/utils/priceDisplayMode';
   import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte';
   import { toggleWish } from '$lib/utils/wishlist';
   import { openWishMdSheet } from '$lib/stores/wishMdSheet.svelte';
@@ -246,7 +246,7 @@
 
   function optionCapMessage(opt: (typeof optionItems)[number]): string {
     return opt.limit_to_main_qty && qty <= stockCapFor(opt.id)
-      ? '옵션 수량은 상품 수량을 넘을 수 없습니다.'
+      ? '본상품 수량 이상을 추가할 수 없습니다.'
       : '예약 가능한 재고가 없습니다.';
   }
 
@@ -1040,7 +1040,8 @@
                   </div>
                   <button
                     onclick={() => { const before = opt.qty; if (opt.qty_follows_main) opt.qty = Math.min(qty, stockCapFor(opt.id)); else incrementOptionQty(opt); keepSingleSelection(opt); if (opt.qty !== before) void handleOptionEdited(); }}
-                    disabled={isReserving || (opt.qty_follows_main ? (opt.is_required || opt.qty > 0 || stockCapFor(opt.id) <= 0) : opt.qty >= optionCapFor(opt))}
+                    disabled={isReserving || (opt.qty_follows_main && (opt.is_required || opt.qty > 0 || stockCapFor(opt.id) <= 0))}
+                    aria-disabled={!opt.qty_follows_main && opt.qty >= optionCapFor(opt)}
                     class="qty-btn" aria-label="옵션 수량 증가"
                   >
                     <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
@@ -1096,9 +1097,9 @@
               <span class="price-amount">{fmt((product as ProductRow).sale_price ?? 0)}</span>
               <span class="price-currency">원</span>
             </div>
-          {:else if priceDisplayLabel(priceMode)}
+          {:else if priceDisplayBadgeLabel(priceMode)}
             <div class="price-unit">
-              <PriceModeBadge label={priceDisplayLabel(priceMode)} large />
+              <PriceModeBadge label={priceDisplayBadgeLabel(priceMode)} large />
             </div>
           {:else if !isOptionsOnly}
             <div class="price-unit">

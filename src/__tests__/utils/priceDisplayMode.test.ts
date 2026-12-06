@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import {
   parsePriceDisplayMode,
   priceDisplayModeError,
   priceDisplayLabel,
+  priceDisplayBadgeLabel,
   isBookingBlockedByMode,
 } from '$lib/utils/priceDisplayMode'
 import { stripServerGuardPrefix } from '$lib/utils/pickupLeadTime'
@@ -46,5 +48,21 @@ describe('요금 대체 표기', () => {
 
   it('서버 거절 문구는 코드 이름을 떼고 보여준다', () => {
     expect(stripServerGuardPrefix('PRICE_BLOCKED: 지금은 예약신청을 받지 않는 상품입니다.')).toBe('지금은 예약신청을 받지 않는 상품입니다.')
+  })
+})
+
+describe('상품상세 요금 자리 배지 문구', () => {
+  it('옵션상품담기도 배지 문구를 갖고, 목록 카드용 문구(priceDisplayLabel)는 그대로 비어 있다', () => {
+    expect(priceDisplayBadgeLabel('options_only')).toBe('옵션상품담기')
+    expect(priceDisplayBadgeLabel('coming_soon')).toBe('입고예정')
+    expect(priceDisplayBadgeLabel('inquiry')).toBe('가격문의')
+    expect(priceDisplayBadgeLabel(null)).toBe('')
+    expect(priceDisplayLabel('options_only')).toBe('')
+  })
+
+  it('상품상세 요금 자리가 배지 문구 함수(priceDisplayBadgeLabel)로 배지를 그린다', () => {
+    const src = readFileSync('src/routes/products/[id]/+page.svelte', 'utf8')
+    expect(src).toContain('{:else if priceDisplayBadgeLabel(priceMode)}')
+    expect(src).toContain('<PriceModeBadge label={priceDisplayBadgeLabel(priceMode)} large />')
   })
 })

@@ -27,6 +27,11 @@ export function priceDisplayLabel(mode: unknown): string {
   return ''
 }
 
+/** 배지 문구(상품상세 요금 자리) — 입고예정·가격문의 + 옵션상품담기('옵션상품담기'). 목록 카드는 priceDisplayLabel(옵션상품담기=빈 문구) 그대로 쓴다. */
+export function priceDisplayBadgeLabel(mode: unknown): string {
+  return mode === 'options_only' ? '옵션상품담기' : priceDisplayLabel(mode)
+}
+
 export function priceDisplayModeError(
   mode: PriceDisplayMode | null,
   input: { price12h: number | null; price24h: number | null; saleOnly: boolean },
