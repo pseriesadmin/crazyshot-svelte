@@ -111,31 +111,29 @@ describe('groupRentalsByOrder — returnOpen', () => {
   })
 })
 
-// ── CMS '반납정보 등록요청 발송 시점'(반납 일시 기준 N시간 전, 2026-12-06 Stephen) — 지정돼 있으면 버튼 열림 시각 = 그 시각 ──
+// ── CMS '반납정보 등록요청 발송 시간'(2026-12-06, Stephen) — 지정돼 있으면 버튼 열림 시각 = 그 시각 ──
 describe('CMS 등록요청 발송 시간 반영', () => {
-  const timer = { visit: 300, quick: 120, locker: 1440, courier: 240 }
-  it('방문 5시간 전 지정(반납 18:00): 12:59 닫힘 / 13:00 열림', () => {
-    expect(isReturnSubmitOpen('visit', '2026-12-06', '18:00', kst('2026-12-06T12:59:00'), timer)).toBe(false)
-    expect(isReturnSubmitOpen('visit', '2026-12-06', '18:00', kst('2026-12-06T13:00:00'), timer)).toBe(true)
+  const timer = { visit: '03:00', quick: '04:00', locker: '24:00' }
+  it('방문 03:00 지정: 반납일 02:59 닫힘 / 03:00 열림(반납 시각이 저녁이어도)', () => {
+    expect(isReturnSubmitOpen('visit', '2026-12-06', '18:00', kst('2026-12-06T02:59:00'), timer)).toBe(false)
+    expect(isReturnSubmitOpen('visit', '2026-12-06', '18:00', kst('2026-12-06T03:00:00'), timer)).toBe(true)
   })
-  it('퀵 2시간 전 지정(반납 15:30): 13:29 닫힘 / 13:30 열림', () => {
-    expect(isReturnSubmitOpen('quick', '2026-12-06', '15:30', kst('2026-12-06T13:29:00'), timer)).toBe(false)
-    expect(isReturnSubmitOpen('quick', '2026-12-06', '15:30', kst('2026-12-06T13:30:00'), timer)).toBe(true)
+  it('퀵 04:00 지정: 03:59 닫힘 / 04:00 열림', () => {
+    expect(isReturnSubmitOpen('quick', '2026-12-06', '18:00', kst('2026-12-06T03:59:00'), timer)).toBe(false)
+    expect(isReturnSubmitOpen('quick', '2026-12-06', '18:00', kst('2026-12-06T04:00:00'), timer)).toBe(true)
   })
-  it('무인함 24시간 전은 전날 같은 시각(반납 시각 없으면 18:00 기준)', () => {
-    expect(isReturnSubmitOpen('locker', '2026-12-06', null, kst('2026-12-05T17:59:00'), timer)).toBe(false)
-    expect(isReturnSubmitOpen('locker', '2026-12-06', null, kst('2026-12-05T18:00:00'), timer)).toBe(true)
+  it('무인함 24:00 지정은 당일 23:50', () => {
+    expect(isReturnSubmitOpen('locker', '2026-12-06', '18:00', kst('2026-12-06T23:49:00'), timer)).toBe(false)
+    expect(isReturnSubmitOpen('locker', '2026-12-06', '18:00', kst('2026-12-06T23:50:00'), timer)).toBe(true)
   })
-  it('배송 4시간 전 지정(반납 18:00): 13:59 닫힘 / 14:00 열림', () => {
-    expect(isReturnSubmitOpen('delivery', '2026-12-06', '18:00', kst('2026-12-06T13:59:00'), timer)).toBe(false)
-    expect(isReturnSubmitOpen('delivery', '2026-12-06', '18:00', kst('2026-12-06T14:00:00'), timer)).toBe(true)
-  })
-  it('지정이 없는 방식(없음)은 기존 규칙(방문 3시간 전, 배송 09:00)', () => {
-    const only = { visit: null, quick: null, locker: null, courier: null }
+  it('지정이 없는 방식(없음)은 기존 3시간 전 규칙', () => {
+    const only = { visit: null, quick: null, locker: null }
     expect(isReturnSubmitOpen('visit', '2026-12-06', '18:00', kst('2026-12-06T14:59:00'), only)).toBe(false)
     expect(isReturnSubmitOpen('visit', '2026-12-06', '18:00', kst('2026-12-06T15:00:00'), only)).toBe(true)
-    expect(isReturnSubmitOpen('delivery', '2026-12-06', '18:00', kst('2026-12-06T08:59:00'), only)).toBe(false)
-    expect(isReturnSubmitOpen('delivery', '2026-12-06', '18:00', kst('2026-12-06T09:00:00'), only)).toBe(true)
+  })
+  it('배송 반납은 설정과 무관하게 09:00', () => {
+    expect(isReturnSubmitOpen('delivery', '2026-12-06', '18:00', kst('2026-12-06T08:59:00'), timer)).toBe(false)
+    expect(isReturnSubmitOpen('delivery', '2026-12-06', '18:00', kst('2026-12-06T09:00:00'), timer)).toBe(true)
   })
   it('대여중이 아닌 반납접수는 시각 무관', () => {
     expect(isReturnSubmitOpenForStatus('return_requested', 'visit', '2026-12-06', '18:00', kst('2026-12-01T00:00:00'), timer)).toBe(true)

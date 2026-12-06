@@ -3,10 +3,10 @@
 //  · 일반 반납(방문·무인함·퀵): 반납 일시(반납일 + 반납시각) 3시간 전 — 반납 안내 발송과 같은 때. 반납일 0시보다 앞서지 않는다(반납일 당일부터)
 // 대여중(in_use) 건의 최초 등록에만 적용한다. 반납접수(return_requested) 이후의 재제출은 시각과 무관하다.
 // DB claim_return_notice_targets 의 시각 규칙(반납시각 형식 오류·없음 = 18:00)과 같아야 한다.
-// 2026-12-06(Stephen 지시): 방문·퀵·무인함·배송은 CMS '반납정보 등록요청 발송 시간'(반납 일시 기준 NN:NN 전, ReturnRegisterTimer)이 지정돼 있으면
-//  그 시각에 버튼이 열린다(등록요청 안내가 나가는 때와 같다). 지정이 없으면('없음'·조회 실패) 위 규칙(방문·퀵·무인함 3시간 전, 배송 09:00)을 그대로 쓴다.
+// 2026-12-06(Stephen 지시): 방문·퀵·무인함은 CMS '반납정보 등록요청 발송 시간'(반납일 당일 HH:MM, ReturnRegisterTimer)이 지정돼 있으면
+//  그 시각에 버튼이 열린다(등록요청 안내가 나가는 때와 같다). 지정이 없으면('없음'·조회 실패) 위 '3시간 전' 규칙을 그대로 쓴다. 배송 반납은 이 설정과 무관(09:00).
 import { toReturnSubmitMethod } from '$lib/utils/returnNotice'
-import { sendAtMsBefore } from '$lib/utils/returnBeforeMinutes'
+import { timerTimeToMinutes } from '$lib/utils/lockerGuideTimer'
 import type { ReturnRegisterTimer } from '$lib/utils/returnRegisterTimer'
 
 const KST_OFFSET = '+09:00'
@@ -28,17 +28,15 @@ export function returnSubmitOpenAt(
   const day = (endDate ?? '').slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
 
-  const isCourier = toReturnSubmitMethod(returnMethod) === 'courier'
+  if (toReturnSubmitMethod(returnMethod) === 'courier') return kstDate(day, 9, 0)
 
-  // CMS 지정 시점(반납 일시 기준 N시간 전) — 방문·퀵·무인함·배송
-  const leg = isCourier ? 'courier' : returnMethod === 'visit' || returnMethod === 'quick' || returnMethod === 'locker' ? returnMethod : null
+  // CMS 지정 시각(반납일 당일) — 방문·퀵·무인함. '24:00' 은 당일 23:50(timerTimeToMinutes)
+  const leg = returnMethod === 'visit' || returnMethod === 'quick' || returnMethod === 'locker' ? returnMethod : null
   const configured = leg && registerTimer ? registerTimer[leg] : null
   if (configured) {
-    const at = sendAtMsBefore(endDate, returnTime, configured)
-    if (at !== null) return new Date(at)
+    const minutes = timerTimeToMinutes(configured)
+    if (minutes >= 0) return kstDate(day, Math.floor(minutes / 60), minutes % 60)
   }
-
-  if (isCourier) return kstDate(day, 9, 0)
 
   const m = /^\s*(\d{1,2}):([0-5]\d)(?::\d{2})?\s*$/.exec(returnTime ?? '')
   const hour = m ? Number(m[1]) : 18
