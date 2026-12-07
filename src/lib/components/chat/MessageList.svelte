@@ -47,6 +47,16 @@
     onadmindelete?: (messageId: string) => void
     adminDeleteArmedId?: string | null
     adminDeleteBusyId?: string | null
+    /** 관리자 화면 전용: 답변 문자 보내기 상태 */
+    onsms?: (messageId: string) => void
+    smsSentIds?: readonly string[]
+    smsArmedId?: string | null
+    smsBusyId?: string | null
+    /** 비회원 받는 번호 칸의 값(null=칸 없음)과 그 조작 */
+    smsPhoneInput?: string | null
+    onsmsphone?: (value: string) => void
+    onsmssubmit?: (messageId: string) => void
+    onsmscancel?: () => void
     /** COUPON_GIFT_CARD 승인·거절 콜백 */
     oncouponapprove?: (messageId: string, reject: boolean) => void
     /** 관리자 CTA 레이어 모달 오픈 요청 — AdminChatPanel 최상위에서 렌더링하기 위해 위로 전달 */
@@ -68,6 +78,14 @@
     onadmindelete,
     adminDeleteArmedId = null,
     adminDeleteBusyId = null,
+    onsms,
+    smsSentIds = [],
+    smsArmedId = null,
+    smsBusyId = null,
+    smsPhoneInput = null,
+    onsmsphone,
+    onsmssubmit,
+    onsmscancel,
     oncouponapprove,
     onctamodal,
   }: Props = $props()
@@ -211,6 +229,14 @@
             {onadmindelete}
             adminDeleteArmed={adminDeleteArmedId === message.id}
             adminDeleteBusy={adminDeleteBusyId === message.id}
+            {onsms}
+            smsSent={smsSentIds.includes(message.id)}
+            smsArmed={smsArmedId === message.id}
+            smsBusy={smsBusyId === message.id}
+            smsPhoneInput={smsArmedId === message.id ? smsPhoneInput : null}
+            {onsmsphone}
+            {onsmssubmit}
+            {onsmscancel}
             {oncouponapprove}
             {onctamodal}
           />

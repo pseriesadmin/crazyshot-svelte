@@ -72,6 +72,9 @@ export const MENU_GUARDED_ENDPOINTS: Record<string, { dirs: string[]; phase: Men
       'src/routes/api/cms/chat/agent-requests',
       'src/routes/api/cms/chat/agent-requests/[id]/resolve',
       'src/routes/api/cms/chat/sms-status/[messageId]',
+      // 상담 답변 문자 보내기(2026-12-07)
+      'src/routes/api/cms/chat/messages/[id]/sms',
+      'src/routes/api/cms/chat/sessions/[id]/sms',
       // 2-A(Stephen 확정 Q0 2026-10-06): 상담 고객패널 전용 조회는 상담 단독
       'src/routes/api/cms/customers/[id]/coupons',
       'src/routes/api/cms/customers/[id]/summary',

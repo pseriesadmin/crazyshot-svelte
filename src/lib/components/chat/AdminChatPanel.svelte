@@ -1086,6 +1086,83 @@
     })
   }
 
+  // 답변 문자 보내기(2026-12-07) — 회원: 1차 클릭은 등록 번호를 보여주고 5초 안의 2차 클릭에 발송.
+  // 비회원: 클릭하면 버튼을 덮는 번호 레이어가 열리고(대화에 남긴 번호를 미리 채움) '보내기'로 발송, 바깥을 누르면 닫힌다
+  let smsSentIds = $state<string[]>([])
+  let smsArmed = $state<{ messageId: string; phone: string; editable: boolean } | null>(null)
+  let smsBusyId = $state<string | null>(null)
+  let smsArmTimer: ReturnType<typeof setTimeout> | null = null
+
+  function disarmSms(): void {
+    if (smsArmTimer) clearTimeout(smsArmTimer)
+    smsArmTimer = null
+    smsArmed = null
+  }
+
+  $effect(() => {
+    const sid = selectedSessionId
+    smsSentIds = []
+    disarmSms()
+    if (!sid) return
+    fetch(`/api/cms/chat/sessions/${sid}/sms`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { sent?: string[] } | null) => {
+        if (selectedSessionId === sid && d?.sent) smsSentIds = [...new Set([...smsSentIds, ...d.sent])]
+      })
+      .catch(() => {})
+    return () => { if (smsArmTimer) clearTimeout(smsArmTimer) }
+  })
+
+  async function handleSendSms(messageId: string): Promise<void> {
+    if (smsBusyId) return
+    const armed = smsArmed?.messageId === messageId ? smsArmed : null
+    disarmSms()
+    if (armed?.editable) return
+    await requestSms(messageId, armed?.phone ?? null)
+  }
+
+  function handleSmsPhoneInput(value: string): void {
+    if (smsArmed) smsArmed = { ...smsArmed, phone: value }
+  }
+
+  async function handleSmsSubmit(messageId: string): Promise<void> {
+    if (smsBusyId || smsArmed?.messageId !== messageId || !smsArmed.phone.trim()) return
+    await requestSms(messageId, smsArmed.phone.trim())
+  }
+
+  // phone 이 null 이면 받는 번호 확인(GET), 있으면 발송(POST)
+  async function requestSms(messageId: string, phone: string | null): Promise<void> {
+    smsBusyId = messageId
+    const sid = selectedSessionId
+    const url = `/api/cms/chat/messages/${encodeURIComponent(messageId)}/sms`
+    try {
+      const res = phone !== null
+        ? await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone }) })
+        : await fetch(url)
+      const d = await res.json().catch(() => ({})) as { error?: string; phone?: string; editable?: boolean }
+      // 번호 확인 중에 다른 상담으로 옮겼으면 이전 대화의 번호를 띄우거나 칸을 열지 않는다
+      if (phone === null && selectedSessionId !== sid) return
+      if (!res.ok) {
+        csToast.error(d.error ?? '문자를 보내지 못했습니다.')
+      } else if (phone !== null) {
+        // 알림을 띄운 직후 번호 칸을 바로 닫는다
+        csToast.success('문자를 보냈습니다.')
+        disarmSms()
+        smsSentIds = [...smsSentIds, messageId]
+      } else if (d.editable) {
+        smsArmed = { messageId, phone: d.phone ?? '', editable: true }
+      } else if (d.phone) {
+        smsArmed = { messageId, phone: d.phone, editable: false }
+        smsArmTimer = setTimeout(disarmSms, 5000)
+        csToast.warning(`${d.phone} 번호로 문자를 보냅니다. 한 번 더 누르면 발송됩니다.`)
+      }
+    } catch {
+      csToast.error('문자를 보내지 못했습니다.')
+    } finally {
+      smsBusyId = null
+    }
+  }
+
   // 메모 1건 삭제 — 같은 삭제 안전 토스트(메모별 키로 무장 상태 구분)
   async function handleDeleteCsRecord(recId: string): Promise<void> {
     const sid = selectedSessionId
@@ -1848,6 +1925,14 @@
             onadmindelete={handleAdminDeleteMessage}
             adminDeleteArmedId={msgDelete.pendingKey?.startsWith('msg:') ? msgDelete.pendingKey.slice(4) : null}
             adminDeleteBusyId={msgDelete.busyKey?.startsWith('msg:') ? msgDelete.busyKey.slice(4) : null}
+            onsms={handleSendSms}
+            {smsSentIds}
+            smsArmedId={smsArmed?.messageId ?? null}
+            smsPhoneInput={smsArmed?.editable ? smsArmed.phone : null}
+            onsmsphone={handleSmsPhoneInput}
+            onsmssubmit={handleSmsSubmit}
+            onsmscancel={disarmSms}
+            {smsBusyId}
             hasMoreOlder={hasMoreOlderMessages}
             isLoadingOlder={isLoadingOlderMessages}
             onloadmore={handleLoadMoreOlderMessages}

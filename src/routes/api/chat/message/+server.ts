@@ -34,6 +34,7 @@ import { runCrazychatAgent } from '$lib/server/crazychat/agent'
 import { isAdminEngaged, evaluateAdminEngaged } from '$lib/server/crazychat/engagement'
 import { getConsultHours } from '$lib/server/consultHours'
 import { activeConsultNotice } from '$lib/utils/consultHours'
+import { sendGuestFirstReply, hasGuestOffHoursReply } from '$lib/server/guestFirstReply'
 
 const ANTHROPIC_ENABLED = false
 const anthropic = new Anthropic({ apiKey: ANTHROPIC_API_KEY })
@@ -166,13 +167,26 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     )
   }
 
+  // 비회원 우선 자동응답(2026-12-07, Migration #895·#898) — 첫 문의(대화당 1회) 또는 영업시간 외 응답(하룻밤 1회) 중 하나를 다른 자동응답보다 먼저 보낸다.
+  // 키워드가 맞는 빠른답변·AI 답변은 이어서 동작하고, 같은 메시지에 '담당자 확인' 대기 안내만 겹쳐 보내지 않는다.
+  const guestFirst = admin
+    ? await sendGuestFirstReply(admin, {
+        sessionId: body.session_id,
+        userId: session.user.id,
+        isAnonymous: session.user.is_anonymous === true,
+        adminId: (chatSession as { admin_id?: string | null }).admin_id,
+      })
+    : null
+
   // 상담 응대시간 자동응답(2026-11-10, Stephen 지시) — CMS '상담 응대시간' 노출 시간대(KST) 안에 고객이 보낸 메시지에는 설정한 문구를 자동응답으로 먼저 보낸다.
   // 빠른답변·AI 답변은 응대시간대 안팎과 무관하게 각 기능 설정(ON)대로 이어서 동작한다(긴급·파손 감지와 관리자 긴급 푸시도 평소대로).
   // 안내를 보내지 않는 경우: ① 관리자가 10분 안에 응대한 세션 ② 같은 문구를 10분 안에 이미 보낸 세션 ③ 같은 대화에 동시에 들어온 다른 메시지가 이미 선점한 경우(세션 갱신 시각 선점 — 중복 대신 생략 쪽으로 기운다).
   // 조회·저장 실패는 안내만 생략하고 평소 흐름으로 진행한다(fail-soft). 안내 메시지는 실시간 구독으로 화면에 들어온다.
   if (admin) {
     try {
-      const notice = activeConsultNotice(await getConsultHours(admin))
+      // 비회원에게 이번 밤 '영업시간 외 응답'을 보낸 대화에는 응대시간 안내를 겹쳐 보내지 않는다
+      const offHoursReplied = session.user.is_anonymous === true && (await hasGuestOffHoursReply(admin, body.session_id))
+      const notice = offHoursReplied ? null : activeConsultNotice(await getConsultHours(admin))
       if (notice) {
         const sessionAdminId = (chatSession as { admin_id?: string | null }).admin_id
         let engaged = false
@@ -250,7 +264,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         // §E SYN-9: 확정된 동의어 그룹을 로드해 키워드 매칭 범위를 확장
         const synonymGroups = await loadSynonymGroups()
         // 2026-10-06: 규칙 판정 + 확률 모델(학습 가중치). 판정 불가·낮은 확률이면 match=null → 아래 "대기 안내" 경로로 이어진다
-        const decision = decideAutoReply(body.content.trim(), (candidates as CannedResponseForMatch[] ?? []), synonymGroups)
+        // 방금 우선 자동응답으로 보낸 답변은 같은 메시지에 두 번 나가지 않게 후보에서 뺀다
+        const matchable = (candidates as CannedResponseForMatch[] ?? []).filter((c) => c.id !== guestFirst?.cannedId)
+        const decision = decideAutoReply(body.content.trim(), matchable, synonymGroups)
         // C-1: 의미 유사도는 관찰 기록에만 숫자로 덧붙인다(설정 semantic.shadow 켜짐 + 모델 있음일 때만, 판정·응답에는 영향 없음)
         let semanticExtra: SemanticCannedFeatures | null = null
         semanticExtra = await withTimeout(
@@ -501,9 +517,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   // 인텐트 로그·관리자 긴급 푸시는 그대로 매번 남는다.
   /** 대기 안내 생략 판정에 쓰는 "관리자 응대 중" 기준(분) — 고객이 이어서 보내는 대화에 더 빨리 반응하도록 크레이지챗(30분)보다 짧다 */
   const WAIT_NOTICE_ENGAGED_MINUTES = 10
-  let skipWaitNotice = false
+  let skipWaitNotice = guestFirst !== null && classified.reply === WAIT_REPLY
   let skipWaitPush = false
-  if (classified.reply === WAIT_REPLY && admin) {
+  if (!skipWaitNotice && classified.reply === WAIT_REPLY && admin) {
     try {
       // isAdminEngaged는 조회 실패 시 "응대 중"으로 간주하지만(크레이지챗이 끼어들지 않게), 대기 안내는 실패 시 평소대로 보내야 하므로 여기서는 직접 조회·판정한다
       const sessionAdminId = (chatSession as { admin_id?: string | null }).admin_id
@@ -542,7 +558,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   // sender_type='ai' INSERT: service_role(admin) 클라이언트로 삽입해야 RLS를 우회할 수 있음.
   // db(고객 세션 클라이언트)로 삽입하면 RLS(participant_insert_message)가 비-'user' sender_type을
   // 차단해 캔드매칭 실패 후 AI 폴백 응답도 DB에 저장되지 않는 무반응 상태가 됨.
-  let aiMessage: ChatMessage | null = null
+  let aiMessage: ChatMessage | null = skipWaitNotice ? (guestFirst?.message ?? null) : null
   if (!skipWaitNotice) {
     const insertClient = admin ?? db
     const { data: insertedAi, error: aiInsertError } = await insertClient

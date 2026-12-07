@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { json } from '@sveltejs/kit'
+import { GUEST_REPLY_FLAGS } from '$lib/utils/guestReplyFlags'
 import type { RequestHandler } from './$types'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { normalizeKeywords } from '$lib/server/normalizeKeywords'
@@ -83,7 +84,7 @@ export const PATCH: RequestHandler = async ({ locals, request, params }) => {
     .from('canned_responses')
     .update(updates)
     .eq('id', id)
-    .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review, content_blocks')
+    .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review, content_blocks, guest_first_reply, guest_off_hours_reply')
     .single()
 
   if (error) {
@@ -93,7 +94,17 @@ export const PATCH: RequestHandler = async ({ locals, request, params }) => {
     return json({ error: error.message }, { status: 500 })
   }
 
-  return json(data)
+  // 우선 자동 발송 지정(조건마다 단독 1개) — 값이 실제로 바뀔 때만 DB 함수로 교체
+  const flags: Record<string, boolean> = {}
+  for (const { field, rpc, label } of GUEST_REPLY_FLAGS) {
+    const wanted = body[field]
+    if (typeof wanted !== 'boolean' || wanted === (data as Partial<Record<typeof field, boolean>>)[field]) continue
+    const { error: flagErr } = await admin.rpc(rpc, { p_id: id, p_on: wanted })
+    if (flagErr) return json({ error: `답변은 저장했지만 ${label} 지정에 실패했습니다.` }, { status: 500 })
+    flags[field] = wanted
+  }
+
+  return json({ ...(data as Record<string, unknown>), ...flags })
 }
 
 // DELETE /api/cms/canned-responses/[id] — 삭제
