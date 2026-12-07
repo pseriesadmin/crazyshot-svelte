@@ -182,6 +182,14 @@
     products: { name: string; product_code: string | null } | null
     /** 이 예약의 연체료(예약당 1건) — 없으면 null */
     late_fee?: { fee_amount: number; hours_late: number; is_paid: boolean; paid_at: string | null } | null
+    /** 관리자가 직접 입력한 참고용 기록(Migration #890) — 실제 예약이 아님 */
+    manual?: boolean
+    manual_id?: number
+    rental_fee?: number
+    is_late?: boolean
+    is_damaged?: boolean
+    memo?: string | null
+    points_awarded?: number
   }
 
   interface CustomerChatSession {
@@ -325,6 +333,18 @@
   let grantAmount = $state('')   // 천단위 콤마 포맷 문자열(금액 입력폼 표준)
   let grantReason = $state('')
   let isGrantingPoints = $state(false)
+
+  // 상품대여이력 탭 — 직접 입력 폼 상태(Migration #890)
+  let manualName = $state('')
+  let manualStart = $state('')
+  let manualEnd = $state('')
+  let manualFee = $state('')
+  let manualMemo = $state('')
+  let manualLate = $state(false)
+  let manualDamaged = $state(false)
+  let isAddingManual = $state(false)
+  let deletingManualId = $state<number | null>(null)
+  const manualFormValid = $derived(!!manualName.trim() && !!manualStart && !!manualEnd && manualEnd >= manualStart)
 
   $effect(() => {
     if (activeTab === 'subscription' && !subscriptionsLoaded && !loadingSubscriptions) {
@@ -933,7 +953,10 @@
   <!-- 패널 헤더 -->
   <div class="panel-header">
     <div class="panel-user">
-      <span class="panel-name">{isNewManaged ? '관리대상 등록' : (row.name ?? row.email)}</span>
+      <div class="panel-name-row">
+        <span class="panel-name">{isNewManaged ? '관리대상 등록' : (row.name ?? row.email)}</span>
+        {#if row.legacy_claimed_at}<span class="badge badge-info">레거시 회원</span>{/if}
+      </div>
       {#if row.member_code}
         <code class="panel-code">{row.member_code}</code>
       {:else if isNewManaged}
@@ -1763,6 +1786,58 @@
 
     <!-- 상품대여이력 탭 -->
     {#if activeTab === 'rental'}
+      <div class="adjust-section points-adjust-section">
+        <form
+          method="POST"
+          action="/cms/customers?/addManualRental"
+          use:enhance={() => {
+            isAddingManual = true
+            return async ({ result }) => {
+              isAddingManual = false
+              if (result.type === 'success') {
+                const pts = (result.data as { points?: number } | undefined)?.points ?? 0
+                csToast.success(pts > 0 ? `대여 이력이 등록되었습니다. (포인트 ${pts.toLocaleString('ko-KR')}P 적립)` : '대여 이력이 등록되었습니다.')
+                manualName = ''; manualStart = ''; manualEnd = ''; manualFee = ''; manualMemo = ''
+                manualLate = false; manualDamaged = false
+                rentalsLoaded = false
+                loadRentals()
+                pointsLoaded = false
+                await invalidateAll()  // 기본정보 탭의 대여·연체·파손 횟수와 포인트 갱신
+              } else if (result.type === 'failure') {
+                csToast.error((result.data as { error?: string })?.error ?? '등록 실패')
+              }
+            }
+          }}
+          class="adjust-form"
+        >
+          <input type="hidden" name="user_id" value={row.user_id} />
+          <div class="adjust-row">
+            <input type="text" name="product_name" class="f-input manual-name-input" aria-label="상품명" placeholder="상품명" maxlength="100" bind:value={manualName} required />
+            <input
+              type="text"
+              inputmode="numeric"
+              name="rental_fee"
+              class="f-input grant-amount-input"
+              aria-label="대여요금"
+              placeholder="대여요금"
+              value={manualFee}
+              oninput={(e) => manualFee = handleAmountInput(e.currentTarget.value, isComposingEvent(e))}
+              oncompositionend={(e) => manualFee = handleAmountInput(e.currentTarget.value)}
+            />
+          </div>
+          <div class="adjust-row">
+            <input type="date" name="start_date" class="f-input manual-date-input" aria-label="대여 시작일" bind:value={manualStart} required />
+            <input type="date" name="end_date" class="f-input manual-date-input" aria-label="반납일" min={manualStart || undefined} bind:value={manualEnd} required />
+            <input type="text" name="memo" class="f-input grant-reason-input" aria-label="메모" placeholder="메모" maxlength="500" bind:value={manualMemo} />
+            <label class="manual-check"><input type="checkbox" name="is_late" bind:checked={manualLate} />연체</label>
+            <label class="manual-check"><input type="checkbox" name="is_damaged" bind:checked={manualDamaged} />파손</label>
+            <button type="submit" class="btn-primary grant-submit-btn" aria-label="대여 이력 추가" disabled={isAddingManual || !manualFormValid}>
+              {isAddingManual ? '···' : '+'}
+            </button>
+          </div>
+        </form>
+      </div>
+
       <div class="rental-tab-section">
         {#if loadingRentals}
           <div class="inq-loading">불러오는 중...</div>
@@ -1770,6 +1845,47 @@
           <div class="inq-empty">대여 이력이 없습니다.</div>
         {:else}
           {#each rentals as rental (rental.id)}
+            {#if rental.manual}
+              <div class="rental-card rental-card--manual">
+                <div class="rental-card-top">
+                  <span class="inq-chip" style="background:rgba(59,47,138,0.08);color:var(--cs-purple)">직접입력</span>
+                  {#if rental.is_late}<span class="rental-latefee-tag">연체</span>{/if}
+                  {#if rental.is_damaged}<span class="rental-latefee-tag">파손</span>{/if}
+                  <form
+                    method="POST"
+                    action="/cms/customers?/deleteManualRental"
+                    class="manual-del-form"
+                    use:enhance={({ cancel }) => {
+                      if (!confirm('이 대여 이력을 삭제할까요? 적립했던 포인트도 함께 회수됩니다.')) { cancel(); return }
+                      deletingManualId = rental.manual_id ?? null
+                      return async ({ result }) => {
+                        deletingManualId = null
+                        if (result.type === 'success') {
+                          csToast.success('대여 이력이 삭제되었습니다.')
+                          rentalsLoaded = false
+                          loadRentals()
+                          pointsLoaded = false
+                          await invalidateAll()
+                        } else if (result.type === 'failure') {
+                          csToast.error((result.data as { error?: string })?.error ?? '삭제 실패')
+                        }
+                      }
+                    }}
+                  >
+                    <input type="hidden" name="id" value={rental.manual_id} />
+                    <button type="submit" class="manual-del-btn" aria-label="대여 이력 삭제" disabled={deletingManualId === rental.manual_id}>✕</button>
+                  </form>
+                </div>
+                <div class="rental-product-name">{rental.products?.name ?? '-'}</div>
+                <div class="rental-meta">
+                  <span>{formatRentalPeriod(rental.start_date, rental.end_date)}</span>
+                  {#if rental.rental_days}<span class="rental-days">{rental.rental_days}일</span>{/if}
+                  {#if rental.rental_fee}<span>{rental.rental_fee.toLocaleString('ko-KR')}원</span>{/if}
+                  {#if rental.points_awarded}<span>+{rental.points_awarded.toLocaleString('ko-KR')}P</span>{/if}
+                </div>
+                {#if rental.memo}<div class="rental-meta manual-memo">{rental.memo}</div>{/if}
+              </div>
+            {:else}
             {@const st = RENTAL_STATUS_STYLE[rental.status ?? ''] ?? { bg: 'rgba(102,102,102,0.12)', color: '#666' }}
             <a
               class="rental-card"
@@ -1797,6 +1913,7 @@
                 </div>
               {/if}
             </a>
+            {/if}
           {/each}
         {/if}
       </div>
@@ -2079,6 +2196,7 @@
     flex-shrink: 0;
   }
   .panel-user { display: flex; flex-direction: column; gap: 4px; }
+  .panel-name-row { display: flex; align-items: center; gap: 6px; }
   .panel-name { font: var(--text-pc-body-14); font-weight: 700; color: var(--cs-text); }
   .panel-code { font: var(--text-pc-script-12); font-family: monospace; background: var(--cs-surface-gray); padding: 2px 6px; border-radius: 4px; color: var(--cs-text-mid); }
   .member-qr-wrap {
@@ -2983,6 +3101,16 @@
 
   /* 상품대여이력 탭 */
   .rental-tab-section { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+  /* 직접 입력 폼·카드(Migration #890) — 입력 줄은 포인트 탭(.adjust-row·.f-input·.grant-submit-btn) 재사용 */
+  .manual-name-input { flex: 1; min-width: 120px; }
+  .manual-date-input { width: 150px; flex-shrink: 0; }
+  .manual-check { display: inline-flex; align-items: center; gap: 4px; font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; cursor: pointer; }
+  .rental-card--manual { cursor: default; }
+  .rental-card--manual:hover { background: var(--cs-surface-gray); }
+  .manual-del-form { margin-left: auto; display: flex; }
+  .manual-del-btn { border: none; background: transparent; color: var(--cs-text-light); font-size: 14px; line-height: 1; width: 24px; height: 24px; border-radius: var(--radius-sm); cursor: pointer; }
+  .manual-del-btn:hover { background: rgba(255,53,53,0.08); color: var(--cs-red-badge); }
+  .manual-memo { margin-top: 4px; white-space: pre-wrap; }
   .rental-card {
     display: block;
     text-decoration: none;

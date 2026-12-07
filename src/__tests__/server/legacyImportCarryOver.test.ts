@@ -138,3 +138,16 @@ describe('확정 등록 — 대기 목록 저장 항목', () => {
     expect(h.inserts.map((r) => r.legacy_purchase_count)).toEqual([0, 2, 100000])
   })
 })
+
+describe('확정 등록 — 보유 적립금(Migration #889)', () => {
+  it('보유 적립금을 대기 목록에 저장하고, 잘못된 값은 0으로 처리한다', async () => {
+    await confirm([group([row()], { totalPoints: 1354 })])
+    expect(h.inserts[0]).toMatchObject({ legacy_points: 1354 })
+    h.inserts.length = 0
+    await confirm([group([row()], { totalPoints: -5 })])
+    expect(h.inserts[0]).toMatchObject({ legacy_points: 0 })
+    h.inserts.length = 0
+    await confirm([group([row()], { totalPoints: 'abc' })])
+    expect(h.inserts[0]).toMatchObject({ legacy_points: 0 })
+  })
+})

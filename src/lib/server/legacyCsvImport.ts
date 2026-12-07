@@ -16,6 +16,7 @@ export interface CsvRow {
   signupAt: string | null // 한국시간 문자열(YYYY-MM-DD 또는 YYYY-MM-DD HH:mm:ss) — 저장 시 kstLocalToIso 로 변환
   purchaseCount: number
   purchaseAmount: number  // 구매금액(KRW) — 없으면 0
+  points: number          // 보유 적립금(P) — 없으면 0
   memo: string | null     // 이전 서비스 관리자 메모(여러 줄 가능) — 없으면 null
   birthDate: string | null // YYYY-MM-DD (0000-00-00·잘못된 날짜는 null)
   source: string          // 가입 방식: 'kakao' | 'naver' | 'google' | 'apple' | 'facebook' | 'line' | 'email' | 'csv'
@@ -30,6 +31,7 @@ export interface PhoneGroup {
   representEmail: string | null  // 관리자가 선택하는 대표 이메일 (미선택 = null)
   totalPurchaseCount: number     // 그룹 내 purchaseCount 합산
   totalPurchaseAmount: number    // 그룹 내 purchaseAmount 합산
+  totalPoints?: number           // 그룹 내 보유 적립금 합산
   memo: string | null            // 그룹 내 메모를 줄바꿈으로 이어 붙인 값
   staff: boolean                 // 그룹의 모든 행이 운영진
   excluded: boolean              // 개별 제외 여부(운영진만 있는 그룹은 기본 true)
@@ -108,7 +110,7 @@ function parseDelimited(text: string, delim: string): string[][] {
   return rows.filter((r) => r.some((c) => c.trim() !== ''))
 }
 
-type Field = 'name' | 'phone' | 'email' | 'signup' | 'purchaseCount' | 'purchaseAmount' | 'memo' | 'birth' | 'group' | 'source'
+type Field = 'name' | 'phone' | 'email' | 'signup' | 'purchaseCount' | 'purchaseAmount' | 'points' | 'memo' | 'birth' | 'group' | 'source'
   | 'kakao' | 'naver' | 'google' | 'apple' | 'facebook' | 'line'
 
 const HEADER_ALIASES: Record<Field, string[]> = {
@@ -118,6 +120,7 @@ const HEADER_ALIASES: Record<Field, string[]> = {
   signup: ['가입일', 'signup'],
   purchaseCount: ['구매횟수(krw)', '구매횟수', 'purchasecount'],
   purchaseAmount: ['구매금액(krw)', '구매금액', 'purchaseamount'],
+  points: ['보유적립금', '보유포인트', 'points'],
   memo: ['관리자메모', '메모', 'memo'],
   birth: ['생년월일', 'birth', 'birthdate'],
   group: ['회원그룹'],
@@ -198,6 +201,7 @@ export function parseCsv(rawText: string): CsvRow[] {
     let signupAt: string | null
     let purchaseCount: number
     let purchaseAmount = 0
+    let points = 0
     let memo: string | null = null
     let birthDate: string | null = null
     let isStaff = false
@@ -210,6 +214,7 @@ export function parseCsv(rawText: string): CsvRow[] {
       signupAt = at('signup') || null
       purchaseCount = toInt(at('purchaseCount'))
       purchaseAmount = toInt(at('purchaseAmount'))
+      points = toInt(at('points'))
       memo = (at('memo') ?? '').replace(/\r/g, '').trim() || null
       birthDate = parseBirth(at('birth'))
       isStaff = (at('group') ?? '').includes('관리그룹')
@@ -241,6 +246,7 @@ export function parseCsv(rawText: string): CsvRow[] {
       signupAt: signupAt || null,
       purchaseCount,
       purchaseAmount,
+      points,
       memo,
       birthDate,
       source,
@@ -252,11 +258,12 @@ export function parseCsv(rawText: string): CsvRow[] {
   return rows
 }
 
-function sumGroup(rowList: CsvRow[]): Pick<PhoneGroup, 'totalPurchaseCount' | 'totalPurchaseAmount' | 'memo' | 'staff'> {
+function sumGroup(rowList: CsvRow[]): Pick<PhoneGroup, 'totalPurchaseCount' | 'totalPurchaseAmount' | 'totalPoints' | 'memo' | 'staff'> {
   const memos = rowList.map((r) => r.memo).filter((m): m is string => !!m)
   return {
     totalPurchaseCount: rowList.reduce((s, r) => s + r.purchaseCount, 0),
     totalPurchaseAmount: rowList.reduce((s, r) => s + r.purchaseAmount, 0),
+    totalPoints: rowList.reduce((s, r) => s + r.points, 0),
     memo: memos.length > 0 ? memos.join('\n') : null,
     staff: rowList.length > 0 && rowList.every((r) => r.isStaff),
   }

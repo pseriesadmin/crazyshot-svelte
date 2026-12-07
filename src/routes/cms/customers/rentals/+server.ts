@@ -79,5 +79,38 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     }
   }
 
-  return json((data ?? []).map((row: { id: number }) => ({ ...row, late_fee: lateFeeByReservation.get(row.id) ?? null })))
+  const reservationRows = (data ?? []).map((row: { id: number; start_date: string | null; created_at: string }) => ({ ...row, late_fee: lateFeeByReservation.get(row.id) ?? null }))
+
+  // 직접 입력한 대여 기록(Migration #890) — 참고용 이력으로 실제 예약과 함께 섞어 보여 준다. 조회 실패는 실제 이력 표시를 막지 않는다.
+  const { data: manualData, error: manualError } = await admin
+    .from('manual_rental_history')
+    .select('id, product_name, start_date, end_date, rental_fee, is_late, is_damaged, memo, points_awarded, created_at')
+    .eq('user_id', authUserId)
+    .order('start_date', { ascending: false })
+    .limit(100)
+  if (manualError) console.error('[cms/customers/rentals] 직접 입력 이력 조회 실패(fail-soft):', manualError.message)
+  const manualRows = ((manualData ?? []) as Array<{ id: number; product_name: string; start_date: string; end_date: string; rental_fee: number; is_late: boolean; is_damaged: boolean; memo: string | null; points_awarded: number; created_at: string }>).map((m) => ({
+    id: -m.id, // 실제 예약 id 와 겹치지 않게 음수
+    manual_id: m.id,
+    manual: true,
+    status: null,
+    reservation_code: null,
+    start_date: m.start_date,
+    end_date: m.end_date,
+    rental_days: Math.round((Date.parse(m.end_date) - Date.parse(m.start_date)) / 86_400_000) + 1,
+    duration_type: null,
+    pickup_method: null,
+    return_method: null,
+    created_at: m.created_at,
+    products: { name: m.product_name, product_code: null },
+    late_fee: null,
+    rental_fee: m.rental_fee,
+    is_late: m.is_late,
+    is_damaged: m.is_damaged,
+    memo: m.memo,
+    points_awarded: m.points_awarded,
+  }))
+
+  const sortKey = (r: { start_date: string | null; created_at: string }): string => (r.start_date ?? r.created_at).slice(0, 10)
+  return json([...reservationRows, ...manualRows].sort((a, b) => sortKey(b).localeCompare(sortKey(a))))
 }

@@ -20,6 +20,7 @@ const MAX_PURCHASE_AMOUNT = 1_000_000_000_000
 const MAX_MEMO_LENGTH = 10_000
 const MAX_GROUPS = 5_000
 const MAX_PURCHASE_COUNT = 100_000
+const MAX_LEGACY_POINTS = 100_000_000
 
 /** 확정 등록 시 서버 액션 결과 */
 export interface ImportResult {
@@ -155,25 +156,49 @@ export const actions: Actions = {
       // CSV 의 가입 시각은 한국시간 — 서버 시간대(Vercel=UTC)와 무관하게 한국시간으로 해석해 저장(잘못된 날짜는 null, 등록은 계속)
       const signupAtTs = kstLocalToIso(repRow.signupAt)
 
+      // 보유 적립금 — 클라이언트가 보낸 값이므로 서버에서 다시 검증(숫자·양수·상한)
+      const rawPoints = Number(group.totalPoints)
+      const legacyPoints = Number.isFinite(rawPoints) && rawPoints > 0 ? Math.min(Math.floor(rawPoints), MAX_LEGACY_POINTS) : 0
+
       // EC-1(재정의): 이미 정식 가입(또는 인증완료로 승격)된 계정이면 스킵 — 데이터 절대 보존
+      // 단, 이전 서비스 인증을 마친 회원이면 보유 적립금만 1회 이전(이미 이전했으면 아무것도 바꾸지 않음)
       const { data: existingProfile } = await admin
         .from('user_profiles')
-        .select('user_id')
+        .select('user_id, legacy_claimed_at')
         .eq('email', email)
         .is('deleted_at', null)
         .maybeSingle()
       if (existingProfile) {
+        if (legacyPoints > 0 && existingProfile.legacy_claimed_at) {
+          const { data: grant, error: grantErr } = await admin.rpc('grant_legacy_points', { p_user_id: existingProfile.user_id, p_amount: legacyPoints })
+          if (grantErr) {
+            results.push({ email, status: 'error', reason: `적립금 이전 실패: ${grantErr.message}` })
+            continue
+          }
+          const granted = (grant as { granted?: boolean } | null)?.granted === true
+          results.push({ email, status: 'skipped', reason: granted ? `이미 인증완료된 회원 — 적립금 ${legacyPoints.toLocaleString('ko-KR')}P 이전` : '이미 정식 가입(또는 인증완료)된 계정(적립금은 이미 이전됨)' })
+          continue
+        }
         results.push({ email, status: 'skipped', reason: '이미 정식 가입(또는 인증완료)된 계정' })
         continue
       }
 
-      // 이미 스테이징된 미인증 레거시 후보 → 재임포트 스킵
+      // 이미 스테이징된 미인증 레거시 후보 → 재임포트 스킵(보유 적립금만 갱신)
       const { data: existingStaging } = await admin
         .from('legacy_member_staging')
         .select('id')
         .eq('email', email)
         .maybeSingle()
       if (existingStaging) {
+        if (legacyPoints > 0) {
+          const { error: pErr } = await admin.from('legacy_member_staging').update({ legacy_points: legacyPoints }).eq('id', existingStaging.id)
+          if (pErr) {
+            results.push({ email, status: 'error', reason: `적립금 저장 실패: ${pErr.message}` })
+            continue
+          }
+          results.push({ email, status: 'skipped', reason: `이미 선등록된 레거시 후보(미인증) — 적립금 ${legacyPoints.toLocaleString('ko-KR')}P 반영` })
+          continue
+        }
         results.push({ email, status: 'skipped', reason: '이미 선등록된 레거시 후보(미인증)' })
         continue
       }
@@ -195,6 +220,7 @@ export const actions: Actions = {
         legacy_signup_at: signupAtTs,
         legacy_purchase_count: purchaseCount,
         legacy_purchase_amount: purchaseAmount,
+        legacy_points: legacyPoints,
         legacy_memo: memo,
         birth_date: birthDate,
         imported_at: now,

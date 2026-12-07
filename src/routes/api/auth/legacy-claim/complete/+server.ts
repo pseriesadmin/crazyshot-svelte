@@ -129,7 +129,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
       return json({ ok: false, error: '이미 인증이 완료된 계정입니다. 로그인해주세요.' }, { status: 409 })
     }
     // 같은 이메일로 이미 일반 가입한 계정이 있는 경우 — 계정을 새로 만들 수 없다(2026-10-23: 막연한 서버 오류 대신 안내)
-    console.error('[legacy-claim/complete] createUser 충돌(비-클레임 계정):', member.email)
+    console.error('[legacy-claim/complete] createUser 충돌(비-클레임 계정) — staging:', member.staging_id) // 이메일은 로그에 남기지 않는다(개인정보 최소화, 2026-11-10)
     return json({ ok: false, error: '같은 이메일로 이미 가입된 계정이 있어요. 로그인하거나, 비밀번호가 기억나지 않으면 "비밀번호 찾기"를 이용해 주세요.', code: 'email_registered' }, { status: 409 })
   }
 
@@ -170,6 +170,13 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
       return json({ ok: false, error: '이 휴대폰 번호로 이미 가입된 계정이 있어요. 로그인하거나 "비밀번호 찾기"를 이용해 주세요.', code: 'phone_registered' }, { status: 409 })
     }
     return json({ ok: false, error: '계정 설정 중 오류가 발생했습니다.' }, { status: 500 })
+  }
+
+  // 이전 서비스 보유 적립금 — 포인트로 1회 이전(서버 함수가 사용자당 1회만 반영). 실패해도 고객 인증은 막지 않는다(로그만 남김 — 관리자가 가져오기 화면에서 다시 올리면 이전됨)
+  const legacyPoints = typeof member.legacy_points === 'number' && member.legacy_points > 0 ? Math.floor(member.legacy_points) : 0
+  if (legacyPoints > 0) {
+    const { error: pointErr } = await admin.rpc('grant_legacy_points', { p_user_id: userId, p_amount: legacyPoints })
+    if (pointErr) console.error('[legacy-claim/complete] 적립금 이전 실패 — user:', userId, pointErr.message)
   }
 
   // 이전 서비스 관리자 메모 — 고객 프로필이 아니라 서버 전용 메모 테이블에 보관(CMS 전용). 실패해도 고객 인증은 막지 않는다(로그만 남김)
