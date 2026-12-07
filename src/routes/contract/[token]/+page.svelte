@@ -347,6 +347,7 @@
     SUBSCRIPTION_ONLY:      '구독자 전용 쿠폰입니다. 쿠폰이 적용되지 않았습니다.',
     ORDER_CONTEXT_REQUIRED: '쿠폰을 적용할 수 없는 상태입니다. 고객센터에 문의해 주세요.',
     ALREADY_USED:           '이미 사용된 쿠폰입니다.',
+    COUPON_REVOKED:         '회수된 쿠폰이라 적용되지 않았습니다.',
     PER_USER_LIMIT_EXCEEDED: '이 쿠폰의 사용 가능 횟수를 모두 사용했습니다.',
     COUPON_EXPIRED:         '쿠폰 유효기간이 만료되었습니다.',
   }

@@ -3,6 +3,7 @@
   import type { SubmitFunction } from '@sveltejs/kit'
   import { invalidateAll } from '$app/navigation'
   import { csToast } from '$lib/utils/toast'
+  import { createDeleteSafetyToast } from '$lib/utils/deleteSafetyToast.svelte'
   import { formatKstDateDash } from '$lib/utils/kstDate'
   import CmsDatePicker from '$lib/components/cms/CmsDatePicker.svelte'
   import CustomerDocRows from '$lib/components/cms/CustomerDocRows.svelte'
@@ -97,12 +98,13 @@
     created_at: string
     used_at: string | null
     used_count: number | null
+    revoked_at: string | null
     coupons: { display_name: string | null; discount_type: string; discount_value: number | string } | null
   }
   /** 포인트이력 탭에 누적 표시하는 한 줄 — 포인트 거래 또는 쿠폰 발급·사용 */
   type PointHistoryItem =
     | { kind: 'point'; key: string; at: string; tx: PointTx }
-    | { kind: 'coupon'; key: string; at: string; event: 'issued' | 'used'; name: string; discount: string }
+    | { kind: 'coupon'; key: string; at: string; event: 'issued' | 'used'; name: string; discount: string; ucId: string; revocable: boolean; revokedAt: string | null }
 
   interface AuditEntry {
     id: string
@@ -224,10 +226,11 @@
   let subscriptionsLoaded = $state(false)
   let auditLoaded = $state(false)
   let rentalsLoaded = $state(false)
-  let points = $state<PointTx[]>([])
-  let loadingPoints = $state(false)
-  let pointsLoaded = $state(false)
-  let userCoupons = $state<UserCouponTx[]>([])
+  // 적립·소진 탭별로 50줄씩 이어 읽는다. po·co = 지금까지 받은 포인트 거래·쿠폰 줄 수
+  type HistoryPage = { items: PointHistoryItem[]; po: number; co: number; hasMore: boolean; loaded: boolean; loading: boolean; failed: boolean; partial: boolean }
+  // partial = 쿠폰 조회가 실패해 포인트만 임시로 보여 주는 중(다시 읽으면 처음부터 갈아 끼운다)
+  const emptyHistory = (): HistoryPage => ({ items: [], po: 0, co: 0, hasMore: false, loaded: false, loading: false, failed: false, partial: false })
+  let pointPages = $state<Record<'earn' | 'spend', HistoryPage>>({ earn: emptyHistory(), spend: emptyHistory() })
   // 익명 전환된 고객의 법정 보존 만료 도래 상태(패널 배너 배지) — 자동 삭제 없음, 관리자 확인용
   interface RetentionInfo { txn_state: string | null; txn_expires_at: string | null; chat_state: string | null; chat_expires_at: string | null }
   let retention = $state<RetentionInfo | null>(null)
@@ -350,8 +353,8 @@
     if (activeTab === 'subscription' && !subscriptionsLoaded && !loadingSubscriptions) {
       loadSubscriptions()
     }
-    if (activeTab === 'points' && !pointsLoaded && !loadingPoints) {
-      loadPoints()
+    if (activeTab === 'points' && !pointPages[pointSubTab].loaded && !pointPages[pointSubTab].loading) {
+      loadPoints(pointSubTab)
     }
     if (activeTab === 'score' && !auditLoaded && !loadingAudit) {
       loadAuditLog()
@@ -390,33 +393,80 @@
     }
   }
 
-  async function loadPoints() {
-    loadingPoints = true
+  function toHistoryItem(tab: 'earn' | 'spend', raw: { kind: 'point'; row: PointTx } | { kind: 'coupon'; row: UserCouponTx }): PointHistoryItem {
+    if (raw.kind === 'point') return { kind: 'point', key: `p-${raw.row.id}`, at: raw.row.created_at, tx: raw.row }
+    const uc = raw.row
+    const base = { kind: 'coupon' as const, name: uc.coupons?.display_name ?? '쿠폰', discount: couponDiscountText(uc.coupons), ucId: uc.id }
+    if (tab === 'spend') return { ...base, key: `cu-${uc.id}`, at: uc.used_at ?? uc.created_at, event: 'used', revocable: false, revokedAt: null }
+    const revocable = !uc.used_at && !uc.used_count && !uc.revoked_at
+    return { ...base, key: `ci-${uc.id}`, at: uc.created_at, event: 'issued', revocable, revokedAt: uc.revoked_at }
+  }
+
+  /** 그 탭의 다음 50줄 */
+  async function loadPoints(tab: 'earn' | 'spend') {
+    const page = pointPages[tab]
+    if (page.loading) return
+    page.loading = true
     try {
-      const res = await fetch(`/cms/customers/points?userId=${encodeURIComponent(row.user_id)}`)
-      if (res.ok) points = await res.json() as PointTx[]
-      // 쿠폰 발급·사용 이력도 같은 목록에 누적 — 실패해도 포인트 이력은 그대로 보여준다
-      const cres = await fetch(`/cms/customers/points?userId=${encodeURIComponent(row.user_id)}&kind=coupons`)
-      userCoupons = cres.ok ? (await cres.json() as UserCouponTx[]) : []
-      if (!cres.ok) csToast.warning('쿠폰 이력을 불러오지 못했어요.')
+      const res = await fetch(`/cms/customers/points?userId=${encodeURIComponent(row.user_id)}&tab=${tab}&po=${page.po}&co=${page.co}`)
+      if (!res.ok) throw new Error('history')
+      const body = await res.json() as { items: Parameters<typeof toHistoryItem>[1][]; po: number; co: number; hasMore: boolean; couponError?: boolean }
+      if (body.couponError) {
+        // 쿠폰이 빠진 채 이어 붙이면 날짜 순서가 깨진다 — 위치(po·co)를 옮기지 않고 다시 읽게 한다. 첫 쪽이면 포인트만 임시로 보여 준다
+        if (page.items.length === 0 || page.partial) {
+          page.items = body.items.map((raw) => toHistoryItem(tab, raw))
+          page.partial = true
+        }
+        page.failed = true
+        csToast.warning('쿠폰 이력을 불러오지 못했어요.')
+        return
+      }
+      if (page.partial) {
+        page.items = []
+        page.partial = false
+      }
+      // 그 사이 새로 발급돼 줄이 밀리면 같은 줄이 다시 올 수 있다 — 이미 있는 줄은 뺀다
+      const seen = new Set(page.items.map((i) => i.key))
+      page.items = [...page.items, ...body.items.map((raw) => toHistoryItem(tab, raw)).filter((i) => !seen.has(i.key))]
+      page.po = body.po
+      page.co = body.co
+      page.hasMore = body.hasMore
+      page.failed = false
     } catch {
-      userCoupons = []
-      csToast.warning('쿠폰 이력을 불러오지 못했어요.')
+      page.failed = true
+      csToast.warning('포인트·쿠폰 이력을 불러오지 못했어요.')
     } finally {
-      pointsLoaded = true
-      loadingPoints = false
+      page.loaded = true
+      page.loading = false
     }
+  }
+
+  /** 포인트가 바뀌는 작업 뒤 — 두 탭을 처음부터 다시 읽게 한다(보고 있는 탭은 $effect 가 바로 읽는다) */
+  function resetPointHistory() {
+    pointPages = { earn: emptyHistory(), spend: emptyHistory() }
+  }
+
+  /** 목록 끝이 보이면 다음 줄을 읽는다. 실패한 뒤에는 자동으로 되풀이하지 않는다 */
+  function loadMoreOnVisible(node: HTMLElement, tab: 'earn' | 'spend') {
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting) && !pointPages[tab].failed) loadPoints(tab)
+    })
+    observer.observe(node)
+    return { destroy: () => observer.disconnect() }
   }
 
   // 금액 입력폼 표준(uiux-index.md "🔴 금액 입력폼 표준") — IME 안전 + 천단위 콤마
   function isComposingEvent(e: Event): boolean {
     return 'isComposing' in e && Boolean((e as unknown as { isComposing?: boolean }).isComposing)
   }
-  function handleAmountInput(raw: string, isComposing = false): string {
-    if (isComposing) return grantAmount
-    const digits = raw.replace(/[^0-9]/g, '')
-    if (!digits) return ''
-    return parseInt(digits, 10).toLocaleString('ko-KR')
+  // current = 그 입력칸의 현재 값(한글 조합 중에는 그대로 둔다 — 다른 칸 값을 돌려주지 않는다).
+  // 칸에도 직접 써 넣는다 — 걸러진 결과가 이전 값과 같으면 화면이 다시 그려지지 않아 글자가 남는다.
+  function handleAmountInput(el: HTMLInputElement, current: string, isComposing = false): string {
+    if (isComposing) return current
+    const digits = el.value.replace(/[^0-9]/g, '')
+    el.value = digits ? parseInt(digits, 10).toLocaleString('ko-KR') : ''
+    return el.value
   }
 
   function couponDiscountText(c: UserCouponTx['coupons']): string {
@@ -427,24 +477,45 @@
     return `${v}% 할인`
   }
 
-  // 포인트 거래 + 쿠폰 발급·사용을 시간 역순으로 합친 목록
-  const pointHistory = $derived.by<PointHistoryItem[]>(() => {
-    const items: PointHistoryItem[] = points.map((tx) => ({ kind: 'point', key: `p-${tx.id}`, at: tx.created_at, tx }))
-    for (const uc of userCoupons) {
-      const name = uc.coupons?.display_name ?? '쿠폰'
-      const discount = couponDiscountText(uc.coupons)
-      items.push({ kind: 'coupon', key: `ci-${uc.id}`, at: uc.created_at, event: 'issued', name, discount })
-      if (uc.used_at) items.push({ kind: 'coupon', key: `cu-${uc.id}`, at: uc.used_at, event: 'used', name, discount })
-    }
-    return items.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+  // 미사용 발급 쿠폰 회수 — 삭제 안전 토스트(cms bds §0-10-B). 행은 지우지 않고 '회수됨'으로 남는다
+  const couponRevoke = createDeleteSafetyToast({
+    warningMessage: '한번 더 누르면 회수됩니다.',
+    successMessage: '쿠폰을 회수했습니다.',
+    errorMessage: '쿠폰을 회수하지 못했습니다.',
   })
-
-  const visiblePointHistory = $derived(
-    pointHistory.filter((item) => {
-      const isEarnSide = item.kind === 'point' ? item.tx.amount > 0 : item.event === 'issued'
-      return pointSubTab === 'earn' ? isEarnSide : !isEarnSide
+  async function revokeCoupon(userCouponId: string): Promise<boolean> {
+    const res = await fetch('/cms/customers/points', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userId: row.user_id, userCouponId }),
     })
-  )
+    // 세션 만료·권한 없음은 서버 게이트가 200 으로 돌려주므로 ok === true 일 때만 성공이다
+    const body = await res.json().catch(() => null) as { ok?: boolean; error?: unknown } | null
+    const rejected = !res.ok || body?.ok !== true
+    // 거절된 경우에도 그 한 장을 다시 읽는다 — 그 사이 사용·회수된 상태를 버튼에 반영.
+    // 이 확인이 실패해도 회수 결과(위 POST)는 바뀌지 않는다
+    let fresh: UserCouponTx | null = null
+    try {
+      const cres = await fetch(`/cms/customers/points?userId=${encodeURIComponent(row.user_id)}&couponId=${encodeURIComponent(userCouponId)}`)
+      const one = cres.ok ? (await cres.json() as UserCouponTx | null) : null
+      if (one?.id === userCouponId) fresh = one
+    } catch {
+      fresh = null
+    }
+    pointPages.earn.items = pointPages.earn.items.map((i) => {
+      if (i.kind !== 'coupon' || i.ucId !== userCouponId) return i
+      if (fresh) return toHistoryItem('earn', { kind: 'coupon', row: fresh })
+      return rejected ? i : { ...i, revocable: false, revokedAt: new Date().toISOString() }
+    })
+    // 그 사이 사용돼 거절됐을 수 있다 — 소진 탭은 다음에 열 때 처음부터 다시 읽는다
+    if (rejected) {
+      pointPages.spend = emptyHistory()
+      throw new Error(typeof body?.error === 'string' ? body.error : '다시 로그인한 뒤 시도해 주세요.')
+    }
+    return true
+  }
+
+  const currentHistory = $derived(pointPages[pointSubTab])
 
   function pointSourceLabel(tx: PointTx): string {
     if (tx.description) return tx.description
@@ -1697,8 +1768,7 @@
                 csToast.success('포인트가 등록되었습니다.')
                 grantAmount = ''
                 grantReason = ''
-                pointsLoaded = false
-                loadPoints()
+                resetPointHistory()
                 await invalidateAll()  // 기본정보 탭의 포인트 잔액(row.points) 갱신
               } else if (result.type === 'failure') {
                 csToast.error((result.data as { error?: string })?.error ?? '등록 실패')
@@ -1717,8 +1787,8 @@
               class="f-input grant-amount-input"
               aria-label="포인트"
               value={grantAmount}
-              oninput={(e) => grantAmount = handleAmountInput(e.currentTarget.value, isComposingEvent(e))}
-              oncompositionend={(e) => grantAmount = handleAmountInput(e.currentTarget.value)}
+              oninput={(e) => grantAmount = handleAmountInput(e.currentTarget, grantAmount, isComposingEvent(e))}
+              oncompositionend={(e) => grantAmount = handleAmountInput(e.currentTarget, grantAmount)}
               placeholder="포인트"
               required
             />
@@ -1744,18 +1814,17 @@
         </form>
       </div>
 
-      {#if loadingPoints}
-        <div class="loading-text">로딩 중...</div>
-      {:else}
         <div class="points-pills" role="tablist" aria-label="포인트·쿠폰 이력 분류">
           <button type="button" role="tab" aria-selected={pointSubTab === 'earn'} class="points-subtab" class:active={pointSubTab === 'earn'} onclick={() => (pointSubTab = 'earn')}>적립</button>
           <button type="button" role="tab" aria-selected={pointSubTab === 'spend'} class="points-subtab" class:active={pointSubTab === 'spend'} onclick={() => (pointSubTab = 'spend')}>소진</button>
         </div>
-        {#if visiblePointHistory.length === 0}
+        {#if !currentHistory.loaded}
+          <div class="loading-text">로딩 중...</div>
+        {:else if currentHistory.items.length === 0 && !currentHistory.hasMore && !currentHistory.failed}
           <div class="no-data">{pointSubTab === 'earn' ? '적립된 포인트·쿠폰 이력이 없습니다.' : '소진된 포인트·쿠폰 이력이 없습니다.'}</div>
         {:else}
         <div class="audit-list points-audit-list">
-          {#each visiblePointHistory as item (item.key)}
+          {#each currentHistory.items as item (item.key)}
             {#if item.kind === 'point'}
               {@const tx = item.tx}
               {@const isEarn = tx.amount > 0}
@@ -1771,17 +1840,43 @@
                 {/if}
               </div>
             {:else}
-              <div class="audit-row">
+              <div class="audit-row" class:audit-row--revoked={!!item.revokedAt}>
                 <span class="badge {item.event === 'issued' ? 'badge-info' : 'badge-error'}">{item.event === 'issued' ? '쿠폰 발급' : '쿠폰 사용'}</span>
                 <span class="audit-scores">{item.discount}</span>
                 <span class="audit-reason">{item.name}</span>
-                <span class="audit-date">{formatDateTime(item.at)}</span>
+                {#if item.revokedAt}
+                  <span class="badge badge-revoked">회수됨</span>
+                  <span class="audit-date">회수 {formatDateTime(item.revokedAt)}</span>
+                {/if}
+                <span class="audit-date">{item.revokedAt ? '발급 ' : ''}{formatDateTime(item.at)}</span>
+                {#if item.revocable}
+                  <button
+                    type="button"
+                    class="btn-revoke"
+                    class:btn-revoke--pending={couponRevoke.pendingKey === item.ucId}
+                    disabled={couponRevoke.busyKey !== null}
+                    onclick={() => couponRevoke.handleAction(item.ucId, () => revokeCoupon(item.ucId))}
+                  >{couponRevoke.busyKey === item.ucId ? '회수 중...' : couponRevoke.pendingKey === item.ucId ? '한번 더 누르면 회수' : '회수'}</button>
+                {/if}
               </div>
             {/if}
           {/each}
+          {#if currentHistory.failed}
+            <div class="loading-text">
+              {#if currentHistory.loading}
+                로딩 중...
+              {:else}
+                불러오지 못했어요.
+                <button type="button" class="sub-payment-toggle" onclick={() => loadPoints(pointSubTab)}>다시 시도</button>
+              {/if}
+            </div>
+          {:else if currentHistory.hasMore}
+            {#key `${pointSubTab}-${currentHistory.items.length}`}
+              <div class="loading-text" use:loadMoreOnVisible={pointSubTab}>{currentHistory.loading ? '로딩 중...' : ''}</div>
+            {/key}
+          {/if}
         </div>
         {/if}
-      {/if}
     {/if}
 
     <!-- 상품대여이력 탭 -->
@@ -1801,7 +1896,7 @@
                 manualLate = false; manualDamaged = false
                 rentalsLoaded = false
                 loadRentals()
-                pointsLoaded = false
+                resetPointHistory()
                 await invalidateAll()  // 기본정보 탭의 대여·연체·파손 횟수와 포인트 갱신
               } else if (result.type === 'failure') {
                 csToast.error((result.data as { error?: string })?.error ?? '등록 실패')
@@ -1821,13 +1916,17 @@
               aria-label="대여요금"
               placeholder="대여요금"
               value={manualFee}
-              oninput={(e) => manualFee = handleAmountInput(e.currentTarget.value, isComposingEvent(e))}
-              oncompositionend={(e) => manualFee = handleAmountInput(e.currentTarget.value)}
+              oninput={(e) => manualFee = handleAmountInput(e.currentTarget, manualFee, isComposingEvent(e))}
+              oncompositionend={(e) => manualFee = handleAmountInput(e.currentTarget, manualFee)}
             />
           </div>
           <div class="adjust-row">
-            <input type="date" name="start_date" class="f-input manual-date-input" aria-label="대여 시작일" bind:value={manualStart} required />
-            <input type="date" name="end_date" class="f-input manual-date-input" aria-label="반납일" min={manualStart || undefined} bind:value={manualEnd} required />
+            <div class="manual-date-input">
+              <CmsDatePicker bind:value={manualStart} name="start_date" placeholder="대여 시작일" disablePast={false} />
+            </div>
+            <div class="manual-date-input">
+              <CmsDatePicker bind:value={manualEnd} name="end_date" placeholder="반납일" disablePast={false} minDate={manualStart} />
+            </div>
             <input type="text" name="memo" class="f-input grant-reason-input" aria-label="메모" placeholder="메모" maxlength="500" bind:value={manualMemo} />
             <label class="manual-check"><input type="checkbox" name="is_late" bind:checked={manualLate} />연체</label>
             <label class="manual-check"><input type="checkbox" name="is_damaged" bind:checked={manualDamaged} />파손</label>
@@ -1864,7 +1963,7 @@
                           csToast.success('대여 이력이 삭제되었습니다.')
                           rentalsLoaded = false
                           loadRentals()
-                          pointsLoaded = false
+                          resetPointHistory()
                           await invalidateAll()
                         } else if (result.type === 'failure') {
                           csToast.error((result.data as { error?: string })?.error ?? '삭제 실패')
@@ -2449,6 +2548,20 @@
   .audit-delta.pos { color: var(--cs-success-light); }
   .audit-reason { flex: 1; color: var(--cs-text-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .audit-date { color: var(--cs-text-light); flex-shrink: 0; }
+  .audit-row.audit-row--revoked { background: var(--cs-red-xlight); }
+  .badge-revoked { background: var(--cs-lilac); color: var(--cs-text-mid); }
+  /* 쿠폰 회수 — 소형 실행 버튼(cms bds §0-10-F 아웃라인 없는 변형) */
+  .btn-revoke {
+    min-width: 78px; text-align: center; flex-shrink: 0;
+    font-size: 12px; font-weight: 700; line-height: 1.4; padding: 8px 14px;
+    border: none; border-radius: var(--cms-radius-sm);
+    background: var(--cs-lilac); color: var(--cs-text-mid);
+    cursor: pointer; white-space: nowrap; transition: background 0.15s, color 0.15s;
+  }
+  @media (hover: hover) { .btn-revoke:hover:not(:disabled) { background: var(--cs-text-mid); color: var(--cs-white); } }
+  .btn-revoke:active:not(:disabled) { background: var(--cs-text-mid); color: var(--cs-white); }
+  .btn-revoke--pending { background: var(--cs-red); color: var(--cs-white); }
+  .btn-revoke:disabled { opacity: 0.5; cursor: default; }
 
   /* 구독 */
   .subscription-notice { margin-top: 16px; margin-bottom: 4px; }
@@ -3104,6 +3217,7 @@
   /* 직접 입력 폼·카드(Migration #890) — 입력 줄은 포인트 탭(.adjust-row·.f-input·.grant-submit-btn) 재사용 */
   .manual-name-input { flex: 1; min-width: 120px; }
   .manual-date-input { width: 150px; flex-shrink: 0; }
+  .manual-date-input :global(.dp-trigger) { min-height: 44px; }
   .manual-check { display: inline-flex; align-items: center; gap: 4px; font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; cursor: pointer; }
   .rental-card--manual { cursor: default; }
   .rental-card--manual:hover { background: var(--cs-surface-gray); }

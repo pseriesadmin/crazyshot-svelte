@@ -41,3 +41,38 @@ export function isUserCouponExhausted(
   if (limit <= 0) return false
   return used >= limit
 }
+
+/** 유효기간이 지났는가 — '첫 확인일로부터 N일'은 first_viewed_at 기준(확인 전이면 미만료), 그 밖은 valid_until 기준(장바구니와 동일) */
+export function isCouponPeriodExpired(
+  coupon: { validity_type?: string | null; valid_days?: number | null; valid_until?: string | null },
+  firstViewedAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (coupon.validity_type === 'relative_days') {
+    if (!firstViewedAt || !coupon.valid_days) return false
+    return new Date(firstViewedAt).getTime() + coupon.valid_days * 86400_000 < nowMs
+  }
+  return !!coupon.valid_until && new Date(coupon.valid_until).getTime() < nowMs
+}
+
+export interface CouponListState {
+  status: 'usable' | 'used'
+  statusLabel: '사용가능' | '사용완료' | '기간만료'
+}
+
+/**
+ * 내 쿠폰 '보유 / 사용' 탭 분류(Stephen 확정, 2026-12-07). null = 어느 탭에도 안 보임.
+ *  - 횟수를 다 쓴 쿠폰 → 사용(사용완료), 기간과 무관
+ *  - 기간이 지났지만 한 번이라도 쓴 쿠폰 → 사용(기간만료)
+ *  - 한 번도 안 쓰고 기간이 지난 쿠폰 → 안 보임
+ *  - 그 밖 → 보유
+ */
+export function userCouponListState(
+  row: { used_at: string | null; used_count: number | null; first_viewed_at: string | null },
+  coupon: { per_user_limit?: number | null; validity_type?: string | null; valid_days?: number | null; valid_until?: string | null },
+  nowMs: number = Date.now(),
+): CouponListState | null {
+  if (isUserCouponExhausted(row.used_at, row.used_count, coupon.per_user_limit)) return { status: 'used', statusLabel: '사용완료' }
+  if (!isCouponPeriodExpired(coupon, row.first_viewed_at, nowMs)) return { status: 'usable', statusLabel: '사용가능' }
+  return userCouponUsedCount(row.used_at, row.used_count) > 0 ? { status: 'used', statusLabel: '기간만료' } : null
+}

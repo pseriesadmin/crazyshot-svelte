@@ -21,7 +21,7 @@ import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import type { UserCouponCard } from '$lib/server/account/loadUserCoupons'
-import { isUserCouponExhausted } from '$lib/utils/couponUsage'
+import { userCouponListState, type CouponListState } from '$lib/utils/couponUsage'
 import type { RequestHandler } from './$types'
 import { requireMenuAccessApi } from '$lib/server/requireMenuAccess'
 
@@ -64,6 +64,7 @@ export const GET: RequestHandler = async ({ locals, params }) => {
       'id, used_at, used_count, redeemed_code, first_viewed_at, coupons!inner(code, discount_type, discount_value, display_name, valid_until, min_purchase_amount, validity_type, valid_days, per_user_limit, is_active, deleted_at)',
     )
     .eq('user_id', userId)
+    .is('revoked_at', null)
     .eq('coupons.is_active', true)
     .is('coupons.deleted_at', null)
     .order('created_at', { ascending: false })
@@ -72,26 +73,16 @@ export const GET: RequestHandler = async ({ locals, params }) => {
 
   const coupons: UserCouponCard[] = ((data ?? []) as unknown as RawUserCouponRow[])
     .filter((row) => row.coupons !== null)
-    .filter((row) => {
-      // relative_days 만료 제외 — first_viewed_at + valid_days가 지난 쿠폰은 목록에서 뺀다
-      // (loadUserCoupons.ts·use_coupon RPC와 동일 판정)
-      const c = row.coupons as RawCoupon
-      if (c.validity_type === 'relative_days' && row.first_viewed_at && c.valid_days) {
-        const expiry = new Date(row.first_viewed_at).getTime() + c.valid_days * 86400_000
-        if (expiry < now) return false
-      }
-      return true
-    })
-    .map((row) => {
+    // '보유 / 사용' 분류는 고객 화면(loadUserCoupons.ts)과 같은 판정
+    .map((row) => ({ row, state: userCouponListState(row, row.coupons as RawCoupon, now) }))
+    .filter((entry): entry is { row: RawUserCouponRow; state: CouponListState } => entry.state !== null)
+    .map(({ row, state }) => {
       const c = row.coupons as RawCoupon
       const label =
         c.display_name ??
         (c.discount_type === 'fixed'
           ? `${c.discount_value.toLocaleString('ko-KR')}원 할인`
           : `${c.discount_value}% 할인`)
-
-      // 1인당 사용 횟수를 모두 쓴 경우에만 '사용 완료'(Migration 623) — loadUserCoupons.ts와 동일 판정
-      const status: UserCouponCard['status'] = isUserCouponExhausted(row.used_at, row.used_count, c.per_user_limit) ? 'used' : 'usable'
 
       // relative_days 모드는 절대 종료일(valid_until)이 없으므로 first_viewed_at + valid_days로
       // 역산해 표시한다(loadUserCoupons.ts와 동일) — 아직 첫 확인 전이면 null(상시로 표시).
@@ -106,8 +97,7 @@ export const GET: RequestHandler = async ({ locals, params }) => {
         label,
         minPurchaseAmount: c.min_purchase_amount ?? 0,
         validUntil: effectiveValidUntil,
-        status,
-        statusLabel: status === 'used' ? '사용완료' : '사용가능',
+        ...state,
         redeemedCode: row.redeemed_code,
       }
     })

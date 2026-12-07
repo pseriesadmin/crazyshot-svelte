@@ -3,7 +3,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '$lib/types/database'
 import { isCouponEligible, buildCouponEligibilityContext } from '$lib/server/coupons/couponEligibility'
-import { isUserCouponExhausted, userCouponUsedCount } from '$lib/utils/couponUsage'
+import { userCouponListState, userCouponUsedCount, type CouponListState } from '$lib/utils/couponUsage'
 
 export interface UserCouponCard {
   id: string
@@ -64,6 +64,7 @@ export async function loadUserCoupons(
       .from('user_coupons')
       .select('id, coupon_id, used_at, used_count, redeemed_code, first_viewed_at, coupons(code, discount_type, discount_value, display_name, valid_until, min_purchase_amount, min_rental_amount, min_rental_days, is_first_rental_only, is_student_only, is_subscription_only, is_walk_in_only, per_user_limit, type, applicable_categories, validity_type, valid_days)')
       .eq('user_id', userId)
+      .is('revoked_at', null)
       .order('created_at', { ascending: false }),
     // [4A] 사용자 컨텍스트 1회 조회 (주문 컨텍스트 없음 — coupon list 탭은 order 없음)
     buildCouponEligibilityContext(supabase, userId, null),
@@ -74,18 +75,11 @@ export async function loadUserCoupons(
 
   return rows
     .filter(row => row.coupons !== null)
-    .filter(row => {
-      // relative_days 만료 제외 — first_viewed_at + valid_days가 지난 쿠폰은 목록에서 뺀다
-      // (use_coupon RPC·장바구니 목록과 동일 판정, first_viewed_at이 NULL이면 카운트다운
-      // 미시작 상태라 무기한 유효 취급)
-      const c = row.coupons as RawCoupon
-      if (c.validity_type === 'relative_days' && row.first_viewed_at && c.valid_days) {
-        const expiry = new Date(row.first_viewed_at).getTime() + c.valid_days * 86400_000
-        if (expiry < now) return false
-      }
-      return true
-    })
-    .filter(row => {
+    .map(row => ({ row, state: userCouponListState(row, row.coupons as RawCoupon, now) }))
+    // '사용' 목록의 쿠폰은 기록이라 자격과 상관없이 남기고, '보유' 쿠폰만 자격을 거른다
+    .filter(({ row, state }) => {
+      if (!state) return false
+      if (state.status === 'used') return true
       // [4A] 자격조건 검증 — 미충족 쿠폰을 목록에서 제외
       // ORDER_CONTEXT_REQUIRED는 "주문 없이 판정 불가" = 일단 표시(용도에 맞는 상황에서 검증)
       // CATEGORY_NOT_APPLICABLE(cartCategories=null)도 카트 없이 판정 불가로 동일 처리
@@ -112,7 +106,7 @@ export async function loadUserCoupons(
         result.reason === 'ORDER_CONTEXT_REQUIRED' ||
         result.reason === 'CATEGORY_NOT_APPLICABLE'
     })
-    .map(row => {
+    .map(({ row, state }) => {
       const c = row.coupons as RawCoupon
       // [4A] Supabase NUMERIC(10,2)는 JS string으로 직렬화됨 → Number() 변환 필수
       const discountValue = Number(c.discount_value)
@@ -123,9 +117,6 @@ export async function loadUserCoupons(
           : c.discount_type === 'free_shipping'
             ? '무료배송'
             : `${discountValue}% 할인`)
-
-      // 1인당 사용 횟수를 모두 쓴 경우에만 '사용 완료' — 0=무제한이거나 횟수가 남은 쿠폰은 계속 '사용 가능'(Migration 623)
-      const status: UserCouponCard['status'] = isUserCouponExhausted(row.used_at, row.used_count, c.per_user_limit) ? 'used' : 'usable'
 
       // relative_days 모드는 절대 종료일(valid_until)이 없으므로, 이미 "첫 확인"이 기록된
       // 경우(=이 화면을 여는 이 요청에서 막 마킹된 경우 포함) 실제 종료 시점을
@@ -142,8 +133,8 @@ export async function loadUserCoupons(
         label,
         minPurchaseAmount: c.min_purchase_amount ?? 0,
         validUntil: effectiveValidUntil,
-        status,
-        statusLabel: status === 'used' ? '사용완료' : '사용가능',
+        // 위 필터를 지난 행은 state 가 항상 있다
+        ...(state as CouponListState),
         redeemedCode: row.redeemed_code,
       }
     })
