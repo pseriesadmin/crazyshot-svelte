@@ -337,6 +337,7 @@
                   {:else}
                     <span class="badge-normal">정상</span>
                   {/if}
+                  {#if row.legacy_claimed_at}<span class="badge-legacy">레거시 회원</span>{/if}
                 </td>
                 <td class="col-hide">{formatDate(row.created_at)}</td>
               </tr>
@@ -643,6 +644,7 @@
 
   /* 상태 배지 */
   .badge-normal { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); font: var(--text-pc-script-12); background: rgba(16,185,129,0.12); color: var(--cs-success-light); }
+  .badge-legacy { display: inline-flex; align-items: center; padding: 2px 8px; margin-left: 4px; border-radius: var(--radius-sm); font: var(--text-pc-script-12); background: rgba(59,47,138,0.08); color: var(--cs-purple); white-space: nowrap; }
   .badge-danger { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); font: var(--text-pc-script-12); background: rgba(255,53,53,0.10); color: var(--cs-red-badge); }
   .badge-withdrawn { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); font: var(--text-pc-script-12); background: rgba(255,53,53,0.10); color: var(--cs-red-badge); }
 

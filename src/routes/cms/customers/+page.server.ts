@@ -327,6 +327,72 @@ export const actions: Actions = {
     return { ok: true, new_balance: result.new_balance }
   },
 
+  // 상품대여이력 직접 입력 — 참고용 이력(예약·재고 무관), 대여·연체·파손 횟수와 포인트에 반영(Migration #890, DB 함수가 포인트·횟수까지 한 번에 처리)
+  addManualRental: async ({ request, locals }) => {
+    const denied = await requireMenuAccessAction(locals, 'customers.list')
+    if (denied) return denied
+    const { session } = await locals.safeGetSession()
+    if (!session) return fail(403, { ok: false, error: '권한 없음' })
+    const cmsRole = await getCmsRoleForAction(locals)
+    if (!hasSettingsAccess(cmsRole ?? '')) return fail(403, { ok: false, error: '권한 없음' })
+    const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
+    if (!serviceRoleKey) return fail(500, { ok: false, error: '서버 설정 오류' })
+
+    const form = await request.formData()
+    const user_id = String(form.get('user_id') ?? '').trim()
+    const productName = String(form.get('product_name') ?? '').trim()
+    const startDate = String(form.get('start_date') ?? '').trim()
+    const endDate = String(form.get('end_date') ?? '').trim()
+    const fee = Number(String(form.get('rental_fee') ?? '').replace(/[^0-9]/g, '') || '0')
+    const memo = String(form.get('memo') ?? '').trim()
+    const isLate = form.get('is_late') === 'on'
+    const isDamaged = form.get('is_damaged') === 'on'
+
+    const validDate = (v: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v))
+    if (!/^[0-9a-f-]{36}$/i.test(user_id)) return fail(400, { ok: false, error: '사용자 ID 오류' })
+    if (!productName || productName.length > 100) return fail(400, { ok: false, error: '상품명을 1~100자로 입력하세요.' })
+    if (!validDate(startDate) || !validDate(endDate)) return fail(400, { ok: false, error: '대여 시작일과 반납일을 입력하세요.' })
+    if (endDate < startDate) return fail(400, { ok: false, error: '반납일은 시작일 이후여야 합니다.' })
+    if (!Number.isFinite(fee) || fee < 0 || fee > 100_000_000) return fail(400, { ok: false, error: '대여요금은 1억원 이하로 입력하세요.' })
+    if (memo.length > 500) return fail(400, { ok: false, error: '메모는 500자 이하로 입력하세요.' })
+
+    const admin = createClient(getSupabaseUrl(), serviceRoleKey)
+    const { data, error } = await admin.rpc('cms_add_manual_rental_history', {
+      p_user_id: user_id, p_product_name: productName, p_start_date: startDate, p_end_date: endDate,
+      p_rental_fee: fee, p_is_late: isLate, p_is_damaged: isDamaged, p_memo: memo || null, p_admin_id: session.user.id,
+    })
+    const result = data as { ok?: boolean; error?: string; points?: number } | null
+    if (error || !result?.ok) {
+      if (error) console.error('[cms/customers addManualRental] RPC 실패:', error.message)
+      return fail(400, { ok: false, error: result?.error === 'USER_NOT_FOUND' ? '고객을 찾을 수 없습니다.' : '등록 실패' })
+    }
+    return { ok: true, points: result.points ?? 0 }
+  },
+
+  deleteManualRental: async ({ request, locals }) => {
+    const denied = await requireMenuAccessAction(locals, 'customers.list')
+    if (denied) return denied
+    const { session } = await locals.safeGetSession()
+    if (!session) return fail(403, { ok: false, error: '권한 없음' })
+    const cmsRole = await getCmsRoleForAction(locals)
+    if (!hasSettingsAccess(cmsRole ?? '')) return fail(403, { ok: false, error: '권한 없음' })
+    const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
+    if (!serviceRoleKey) return fail(500, { ok: false, error: '서버 설정 오류' })
+
+    const form = await request.formData()
+    const id = Number(String(form.get('id') ?? ''))
+    if (!Number.isInteger(id) || id <= 0) return fail(400, { ok: false, error: '기록 ID 오류' })
+
+    const admin = createClient(getSupabaseUrl(), serviceRoleKey)
+    const { data, error } = await admin.rpc('cms_delete_manual_rental_history', { p_id: id, p_admin_id: session.user.id })
+    const result = data as { ok?: boolean; error?: string } | null
+    if (error || !result?.ok) {
+      if (error) console.error('[cms/customers deleteManualRental] RPC 실패:', error.message)
+      return fail(400, { ok: false, error: '삭제 실패' })
+    }
+    return { ok: true }
+  },
+
   deleteCustomer: async ({ request, locals }) => {
     const denied = await requireMenuAccessAction(locals, 'customers.list')
     if (denied) return denied
