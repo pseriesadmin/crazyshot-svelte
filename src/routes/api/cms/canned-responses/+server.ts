@@ -7,6 +7,7 @@ import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { json } from '@sveltejs/kit'
+import { GUEST_REPLY_FLAGS } from '$lib/utils/guestReplyFlags'
 import type { RequestHandler } from './$types'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { normalizeKeywords } from '$lib/server/normalizeKeywords'
@@ -29,6 +30,8 @@ export interface CannedResponse {
   cta_label?: string | null
   cta_url?: string | null
   pending_review?: boolean
+  guest_first_reply?: boolean
+  guest_off_hours_reply?: boolean
   content_blocks?: unknown[] | null
 }
 
@@ -46,7 +49,7 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 
   let query = admin
     .from('canned_responses')
-    .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review, content_blocks')
+    .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review, content_blocks, guest_first_reply, guest_off_hours_reply')
     .order('usage_count', { ascending: false })
     .order('title', { ascending: true })
 
@@ -123,7 +126,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       // pending_review 미지정 — 관리자가 직접 작성한 단건 등록은 DB 기본값(false)대로
       // 즉시 신뢰 가능(검토 대기 아님). CSV 일괄등록(bulk-import)만 true로 명시 삽입.
     })
-    .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review, content_blocks')
+    .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review, content_blocks, guest_first_reply, guest_off_hours_reply')
     .single()
 
   if (error) {
@@ -133,5 +136,14 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     return json({ error: error.message }, { status: 500 })
   }
 
-  return json(data, { status: 201 })
+  // 우선 자동 발송 지정(조건마다 단독 1개) — 교체는 DB 함수가 원자 처리
+  const flags: Record<string, boolean> = {}
+  for (const { field, rpc, label } of GUEST_REPLY_FLAGS) {
+    if (body[field] !== true) continue
+    const { error: flagErr } = await admin.rpc(rpc, { p_id: (data as { id: string }).id, p_on: true })
+    if (flagErr) return json({ error: `답변은 저장했지만 ${label} 지정에 실패했습니다.` }, { status: 500 })
+    flags[field] = true
+  }
+
+  return json({ ...(data as Record<string, unknown>), ...flags }, { status: 201 })
 }

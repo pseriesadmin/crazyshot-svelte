@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { slide } from 'svelte/transition'
+  import { prefersReducedMotion } from 'svelte/motion'
   import LinkifiedText from './LinkifiedText.svelte'
   import { isChatMessageDeletable } from '$lib/utils/chatMessageDelete'
+  import { isChatSmsEligible } from '$lib/utils/chatSmsEligible'
   // PRD.1.7 — MessageBubble: 텍스트·이미지·파일·액션카드 버블
   // Figma: user(left, white) / admin·ai(right, lilac)
 
@@ -22,16 +25,35 @@
     /** 1차 클릭으로 무장된 상태(삭제 안전 토스트) — 아이콘이 경고색 유지 */
     adminDeleteArmed?: boolean
     adminDeleteBusy?: boolean
+    /** 관리자 화면 전용: 이 답변을 문자로 보내기(1차 클릭 번호 확인 → 2차 클릭 발송) */
+    onsms?: (messageId: string) => void
+    smsSent?: boolean
+    smsArmed?: boolean
+    smsBusy?: boolean
+    smsPhoneInput?: string | null
+    onsmsphone?: (value: string) => void
+    onsmssubmit?: (messageId: string) => void
+    onsmscancel?: () => void
     /** COUPON_GIFT_CARD 승인·거절 콜백 — AdminChatPanel에서 주입 */
     oncouponapprove?: (messageId: string, reject: boolean) => void
     /** 관리자 CTA 레이어 모달 오픈 요청 — AdminChatPanel 최상위에서 렌더링하기 위해 위로 전달 */
     onctamodal?: (info: CtaModalRequest) => void
   }
 
-  let { message, isOwn = false, isAdmin = false, onaction, ondelete, onresend, onbookmark, onadmindelete, adminDeleteArmed = false, adminDeleteBusy = false, oncouponapprove, onctamodal }: Props = $props()
+  let { message, isOwn = false, isAdmin = false, onaction, ondelete, onresend, onbookmark, onadmindelete, adminDeleteArmed = false, adminDeleteBusy = false, onsms, smsSent = false, smsArmed = false, smsBusy = false, smsPhoneInput = null, onsmsphone, onsmssubmit, onsmscancel, oncouponapprove, onctamodal }: Props = $props()
 
   // 관리자 발송 취소(대화카드 삭제) 가능 여부 — 서버·DB도 같은 규칙으로 다시 검증한다(고객 발신·결제/계약/쿠폰 카드는 불가)
   let canAdminDelete = $derived(isAdmin && !!onadmindelete && isChatMessageDeletable(message))
+
+  // 문자 보내기 대상 여부 — 서버도 같은 규칙으로 다시 검증한다
+  // 번호 레이어가 '문자 보내기' 버튼을 덮으므로, 바깥을 누르면 닫는다
+  function closeOnOutsidePress(node: HTMLElement) {
+    const onDown = (e: PointerEvent) => { if (!node.contains(e.target as Node)) onsmscancel?.() }
+    document.addEventListener('pointerdown', onDown, true)
+    return { destroy: () => document.removeEventListener('pointerdown', onDown, true) }
+  }
+
+  let canSms = $derived(isAdmin && !!onsms && !message.send_failed && isChatSmsEligible(message))
 
   // GSD-12: 북마크 로컬 상태 — {#each messages as message (message.id)} 키로 인스턴스가 1:1 고정되므로
   // $state(prop) 초기화가 안전함 (재마운트 문제 없음 — MessageList.svelte keyed each 검증 완료)
@@ -289,6 +311,35 @@
         <p class="bubble-text"><LinkifiedText text={message.content} /></p>
       {/if}
       <div class="bubble-status">
+        {#if canSms}
+          {#if smsSent}
+            <span class="sms-sent">문자 발송됨</span>
+          {:else}
+            <button type="button" class="sms-btn" class:sms-btn--armed={smsArmed} disabled={smsBusy} onclick={() => onsms?.(message.id)}>
+              {smsBusy ? '발송 중...' : smsArmed && smsPhoneInput === null ? '한 번 더 누르면 발송' : '문자 보내기'}
+            </button>
+            {#if smsPhoneInput !== null}
+              <div class="sms-phone-row" use:closeOnOutsidePress in:slide={{ axis: 'x', duration: prefersReducedMotion.current ? 0 : 220 }}>
+                <input
+                  class="sms-phone-input"
+                  type="tel"
+                  inputmode="tel"
+                  maxlength="20"
+                  aria-label="받는 휴대폰 번호"
+                  placeholder="휴대폰 번호"
+                  value={smsPhoneInput}
+                  oninput={(e) => onsmsphone?.(e.currentTarget.value)}
+                  onkeydown={(e) => {
+                    if (e.isComposing) return
+                    if (e.key === 'Enter') { e.preventDefault(); onsmssubmit?.(message.id) }
+                    else if (e.key === 'Escape') onsmscancel?.()
+                  }}
+                />
+                <button type="button" class="sms-btn sms-btn--send" disabled={smsBusy || !smsPhoneInput.trim()} onclick={() => onsmssubmit?.(message.id)}>보내기</button>
+              </div>
+            {/if}
+          {/if}
+        {/if}
         {#if message.send_failed}
           <span class="send-failed-text">전송되지 않았어요</span>
           <button type="button" class="resend-btn" onclick={() => onresend?.(message.id)}>다시 보내기</button>
@@ -490,11 +541,69 @@
 
   /* ── 버블 상태 행 ── */
   .bubble-status {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
     width: 100%;
+  }
+  /* 문자 보내기 — cms-uiux.md §0-10-C 초소형 라운드 버튼형 */
+  .sms-btn {
+    margin-right: auto;
+    flex-shrink: 0;
+    padding: 5px 10px;
+    border: none;
+    border-radius: var(--radius-full);
+    background: var(--cs-purple-op10);
+    color: var(--cs-text-mid);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  @media (hover: hover) {
+    .sms-btn:hover:not(:disabled) { background: var(--cs-text-mid); color: var(--cs-white); }
+  }
+  .sms-btn:active:not(:disabled), .sms-btn--armed { background: var(--cs-text-mid); color: var(--cs-white); }
+  .sms-btn:disabled { cursor: default; opacity: 0.6; }
+  /* 비회원 받는 번호 칸 — '문자 보내기' 버튼을 덮는 레이어. 버튼 자리에서 오른쪽으로 펼치고 사라질 때는 즉시. 바깥을 누르거나 Esc 로 닫는다 */
+  .sms-phone-row {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    transform: translateY(-50%);
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px;
+    border-radius: var(--radius-md);
+    background: var(--cs-white);
+    box-shadow: 0 4px 16px rgba(16, 11, 50, 0.16);
+    white-space: nowrap;
+  }
+  .sms-phone-input {
+    width: 120px;
+    flex-shrink: 0;
+    padding: 6px 10px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: var(--cs-surface-gray);
+    color: var(--cs-text);
+    font: var(--text-pc-script-12);
+  }
+  .sms-phone-input:focus { outline: 2px solid var(--cs-focus-ring); outline-offset: -2px; }
+  /* 터치 기기(현장앱): 입력 글자가 16px 미만이면 iOS가 화면을 확대한다 */
+  @media (pointer: coarse) {
+    .sms-phone-input { width: 150px; font-size: 16px; }
+  }
+  .sms-sent {
+    margin-right: auto;
+    font: 600 11px/16px 'Noto Sans KR', sans-serif;
+    color: var(--cs-text-mid);
+    white-space: nowrap;
   }
   .bubble-time {
     font: 400 12px/16px 'Noto Sans KR', sans-serif;

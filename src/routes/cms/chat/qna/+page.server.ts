@@ -82,7 +82,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const [itemsResult, autoReplyResult, candidatesResult, replyCandidatesResult, zeroResultResult, autoExcludedResult] = await Promise.all([
     admin
       .from('canned_responses')
-      .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review')
+      .select('id, title, content, category, help_category, shortcut, match_keywords, usage_count, created_at, image_url, cta_label, cta_url, pending_review, guest_first_reply, guest_off_hours_reply')
       .order('usage_count', { ascending: false })
       .order('title', { ascending: true }),
     admin

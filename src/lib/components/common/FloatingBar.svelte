@@ -1,7 +1,9 @@
 <script lang="ts">
 	import FloatingButton from '$lib/components/chat/FloatingButton.svelte'
 	import ChatBottomSheet from '$lib/components/chat/ChatBottomSheet.svelte'
-	import { chatStore, toggleChat } from '$lib/stores/chat.svelte'
+	import { chatStore, openChat, toggleChat } from '$lib/stores/chat.svelte'
+	import { authState } from '$lib/stores/auth'
+	import { wantsChatOpen, withoutChatOpenParam } from '$lib/utils/chatOpenLink'
 	import { page } from '$app/state'
 	import { goto, preloadData } from '$app/navigation'
 
@@ -123,6 +125,13 @@
 		e.stopPropagation()
 		void goAfterExpand('/products/search')
 	}
+
+	// 문자 속 링크(?chat=open)로 들어오면 채팅창을 연다(2026-12-07). 로그인 확인이 끝나기 전에 열면 회원이 게스트로 열린다.
+	$effect(() => {
+		if ($authState.loading || !wantsChatOpen(page.url)) return
+		openChat()
+		void goto(withoutChatOpenParam(page.url), { replaceState: true, noScroll: true, keepFocus: true })
+	})
 
 	function handleChatClose() {
 		if (chatStore.isOpen) toggleChat()

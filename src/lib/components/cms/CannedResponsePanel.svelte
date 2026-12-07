@@ -28,6 +28,10 @@
     cta_label: string | null
     cta_url: string | null
     pending_review?: boolean
+    /** 비회원 첫 문의 시 먼저 보내기(전체 중 1개) */
+    guest_first_reply?: boolean
+    /** 비회원 영업시간 외 응답(전체 중 1개) */
+    guest_off_hours_reply?: boolean
     /** 서식 본문(공통 문서 편집기). null/없음 = 순수 텍스트만 있는 기존 답변 */
     content_blocks?: ContentBlock[] | null
   }
@@ -69,6 +73,8 @@
   let localImageUrl  = $state('')
   let localCtaLabel  = $state('')
   let localCtaUrl    = $state('')
+  let localGuestFirst = $state(false)
+  let localGuestOffHours = $state(false)
 
   // item 변경 시 로컬 상태 동기화
   $effect(() => {
@@ -87,6 +93,8 @@
     localImageUrl  = item?.image_url  ?? ''
     localCtaLabel  = item?.cta_label  ?? ''
     localCtaUrl    = item?.cta_url    ?? ''
+    localGuestFirst = item?.guest_first_reply ?? false
+    localGuestOffHours = item?.guest_off_hours_reply ?? false
   })
 
   // ── 고객 매칭 키워드 (단축키와 분리 — IME-safe, CmsContentEditor 키워드 패턴 참고) ──
@@ -160,6 +168,8 @@
         image_url: localImageUrl.trim() || null,
         cta_label: localCtaLabel.trim() || null,
         cta_url:   localCtaUrl.trim() || null,
+        guest_first_reply: localGuestFirst,
+        guest_off_hours_reply: localGuestOffHours,
       }
       const res = await fetch(url, {
         method,
@@ -246,6 +256,27 @@
             onclick={() => localCategory = cat.value}
           >{cat.label}</button>
         {/each}
+      </div>
+    </div>
+
+    <!-- 우선 자동 발송 조건 — 조건마다 전체 빠른답변 중 1개만 지정(다른 답변에서 켜면 이전 지정은 해제) -->
+    <div class="field">
+      <span class="field-label">우선 자동 발송</span>
+      <div class="cat-pills">
+        <button
+          type="button"
+          class="cat-pill"
+          class:active={localGuestFirst}
+          aria-pressed={localGuestFirst}
+          onclick={() => localGuestFirst = !localGuestFirst}
+        >비회원 첫 문의</button>
+        <button
+          type="button"
+          class="cat-pill"
+          class:active={localGuestOffHours}
+          aria-pressed={localGuestOffHours}
+          onclick={() => localGuestOffHours = !localGuestOffHours}
+        >비회원 영업시간 외 응답</button>
       </div>
     </div>
 
