@@ -1,8 +1,9 @@
-// chatSms.ts — 상담 답변 문자 보내기 (2026-12-07, Migration #896). 서버 전용(service_role 클라이언트).
+// chatSms.ts — 상담 답변 문자 보내기 (2026-12-07, Migration #896·#899). 서버 전용(service_role 클라이언트).
 // 본문은 화면이 보낸 값이 아니라 DB의 메시지 원문을 쓴다. 회원은 등록 번호로만 보내며 화면에서 확인한 번호와 다르면 거절한다.
 // 비회원은 관리자가 번호 칸에 넣은 휴대폰 번호로 보낸다(대화에 남긴 번호를 미리 채움). 메시지당 1회는 chat_sms_logs 고유 제약이 보장한다.
 // 발송 결과는 고객과 공유하는 chat_messages 에 넣지 않는다(service-operations §17).
 
+import { createHmac } from 'node:crypto'
 import { dev } from '$app/environment'
 import { env } from '$env/dynamic/private'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -15,6 +16,9 @@ import { CHAT_OPEN_URL } from '$lib/utils/chatOpenLink'
 // 하루(최근 24시간) 발송 한도 — 상담 권한 계정이 도용돼도 임의 번호로 무한 발송되지 않게(2026-12-07 Stephen 확정)
 const DAILY_LIMIT_PER_ADMIN = 50
 const DAILY_LIMIT_PER_CUSTOMER = 5
+// 받는 번호별·전체 한도(2026-12-07 보강) — 대화나 직원 계정을 바꿔가며 보내는 것을 막는다
+const DAILY_LIMIT_PER_NUMBER = 5
+const DAILY_LIMIT_TOTAL = 200
 
 export type ChatSmsError = { ok: false; status: number; error: string }
 /** editable=비회원 — 관리자가 받는 번호를 직접 넣는다. phone 은 대화에서 찾은 번호(없으면 '') */
@@ -26,6 +30,10 @@ const fail = (status: number, error: string): ChatSmsError => ({ ok: false, stat
 
 const maskPhone = (digits: string): string => '*'.repeat(Math.max(digits.length - 4, 0)) + digits.slice(-4)
 const maskDigits = (text: string): string => text.replace(/\d{7,}/g, (m) => maskPhone(m)).slice(0, 500)
+
+// 번호 원문 대신 남기는 식별값(받는 번호별 한도·발송 이력 확인용). 휴대폰 번호는 후보가 적어 서버 비밀키를 섞는다.
+// 키를 교체하면 번호별 한도가 최대 24시간 새로 시작되고, 이전 기록은 번호로 대조할 수 없다.
+const hashPhone = (digits: string, key: string): string => createHmac('sha256', key).update(`chat-sms:${digits}`).digest('hex')
 
 interface MessageRow {
   session_id: string
@@ -99,21 +107,27 @@ function parseEnteredPhone(raw: string): string | null {
 }
 
 // 기록을 먼저 남긴 뒤 센다 — 동시에 여러 건을 눌러도 한도를 넘겨 나가지 않는다(방금 넣은 행 포함)
-async function checkDailyLimit(admin: SupabaseClient, adminId: string, userId: string): Promise<ChatSmsError | null> {
+async function checkDailyLimit(
+  admin: SupabaseClient,
+  by: { adminId: string; userId: string; phoneHash: string },
+): Promise<ChatSmsError | null> {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-  const count = (column: 'admin_id' | 'user_id', value: string) =>
-    admin
-      .from('chat_sms_logs')
-      .select('id', { count: 'exact', head: true })
-      .eq(column, value)
-      .in('status', ['pending', 'sent'])
-      .gte('created_at', since)
-  const [byAdmin, byCustomer] = await Promise.all([count('admin_id', adminId), count('user_id', userId)])
-  if (byAdmin.error || byCustomer.error || byAdmin.count === null || byCustomer.count === null) {
-    return fail(500, '발송 한도를 확인하지 못해 보내지 않았습니다.')
+  const count = (match?: [column: 'admin_id' | 'user_id' | 'phone_hash', value: string]) => {
+    const query = admin.from('chat_sms_logs').select('id', { count: 'exact', head: true })
+    return (match ? query.eq(match[0], match[1]) : query).in('status', ['pending', 'sent']).gte('created_at', since)
   }
-  if (byCustomer.count > DAILY_LIMIT_PER_CUSTOMER) return fail(429, `이 고객에게는 하루 ${DAILY_LIMIT_PER_CUSTOMER}건까지 보낼 수 있습니다.`)
-  if (byAdmin.count > DAILY_LIMIT_PER_ADMIN) return fail(429, `문자는 하루 ${DAILY_LIMIT_PER_ADMIN}건까지 보낼 수 있습니다.`)
+  const results = await Promise.all([
+    count(['user_id', by.userId]),
+    count(['phone_hash', by.phoneHash]),
+    count(['admin_id', by.adminId]),
+    count(),
+  ])
+  if (results.some((r) => r.error || r.count === null)) return fail(500, '발송 한도를 확인하지 못해 보내지 않았습니다.')
+  const [byCustomer, byNumber, byAdmin, total] = results.map((r) => r.count as number)
+  if (byCustomer > DAILY_LIMIT_PER_CUSTOMER) return fail(429, `이 고객에게는 하루 ${DAILY_LIMIT_PER_CUSTOMER}건까지 보낼 수 있습니다.`)
+  if (byNumber > DAILY_LIMIT_PER_NUMBER) return fail(429, `이 번호에는 하루 ${DAILY_LIMIT_PER_NUMBER}건까지 보낼 수 있습니다.`)
+  if (byAdmin > DAILY_LIMIT_PER_ADMIN) return fail(429, `문자는 하루 ${DAILY_LIMIT_PER_ADMIN}건까지 보낼 수 있습니다.`)
+  if (total > DAILY_LIMIT_TOTAL) return fail(429, `상담 문자는 전체 하루 ${DAILY_LIMIT_TOTAL}건까지 보낼 수 있습니다.`)
   return null
 }
 
@@ -139,6 +153,9 @@ export async function sendChatReplySms(
   // sendSms 는 설정이 없으면 조용히 건너뛰므로, '보냄'으로 기록되지 않게 먼저 확인한다
   if (!env.SOLAPI_API_KEY || !env.SOLAPI_API_SECRET || !env.SMS_SENDER_PHONE) return fail(503, '문자 발송 설정이 없습니다.')
 
+  const hashKey = env.SUPABASE_SERVICE_ROLE_KEY
+  if (!hashKey) return fail(503, '문자 발송 설정이 없습니다.')
+  const phoneHash = hashPhone(to, hashKey)
   const { data: logRow, error: logErr } = await admin
     .from('chat_sms_logs')
     .insert({
@@ -147,6 +164,8 @@ export async function sendChatReplySms(
       user_id: target.userId,
       admin_id: input.adminId,
       phone_masked: maskPhone(to),
+      phone_hash: phoneHash,
+      body: text,
       status: 'pending',
     })
     .select('id')
@@ -155,7 +174,7 @@ export async function sendChatReplySms(
   if (logErr || !logRow) return fail(500, '발송 기록을 남기지 못해 보내지 않았습니다.')
   const logId = (logRow as { id: number }).id
 
-  const limited = await checkDailyLimit(admin, input.adminId, target.userId)
+  const limited = await checkDailyLimit(admin, { adminId: input.adminId, userId: target.userId, phoneHash })
   if (limited) {
     // failed 로 돌려야 한도에 세지 않고, 나중에 다시 보낼 수 있다
     const { error } = await admin.from('chat_sms_logs').update({ status: 'failed', error_message: limited.error }).eq('id', logId)

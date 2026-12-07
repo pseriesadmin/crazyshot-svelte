@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 
 /**
@@ -47,6 +48,8 @@ interface Opts {
   /** 최근 24시간 발송 수(방금 넣은 행 포함) */
   adminCount?: number
   customerCount?: number
+  numberCount?: number
+  totalCount?: number
   countError?: boolean
 }
 
@@ -70,7 +73,10 @@ function makeAdmin(o: Opts) {
       for (const m of ['select', 'order', 'limit']) chain[m] = vi.fn(() => chain)
       chain.in = vi.fn((col: string, values: string[]) => { calls.push(`in:${col}:${values.join(',')}`); return chain })
       chain.gte = vi.fn((col: string, value: string) => { calls.push(`gte:${col}:${Math.round((Date.now() - Date.parse(value)) / 3_600_000)}h`); return chain })
-      chain.eq = vi.fn((col: string) => { if (col === 'admin_id' || col === 'user_id') by = col; return chain })
+      chain.eq = vi.fn((col: string, value: string) => {
+        if (col === 'admin_id' || col === 'user_id' || col === 'phone_hash') { by = col; calls.push(`eq:${col}:${value}`) }
+        return chain
+      })
       chain.insert = vi.fn((row: Record<string, unknown>) => { op = 'insert'; calls.push('insert'); logs.push(row); return chain })
       chain.update = vi.fn((row: Record<string, unknown>) => { op = 'update'; updates.push(row); return chain })
       const result = () => {
@@ -78,7 +84,8 @@ function makeAdmin(o: Opts) {
           if (op === 'insert') return o.insertError ? { data: null, error: o.insertError } : { data: { id: 7 }, error: null }
           if (op === 'select') {
             if (o.countError) return { count: null, error: { message: 'boom' } }
-            return { count: by === 'admin_id' ? (o.adminCount ?? 1) : (o.customerCount ?? 1), error: null }
+            const counts: Record<string, number | undefined> = { admin_id: o.adminCount, user_id: o.customerCount, phone_hash: o.numberCount, '': o.totalCount }
+            return { count: counts[by] ?? 1, error: null }
           }
           return { data: null, error: null }
         }
@@ -132,7 +139,7 @@ describe('getChatSmsTarget', () => {
 describe('sendChatReplySms', () => {
   beforeEach(() => {
     isDev = false
-    Object.assign(env, { SOLAPI_API_KEY: 'k', SOLAPI_API_SECRET: 's', SMS_SENDER_PHONE: '0200000000' })
+    Object.assign(env, { SOLAPI_API_KEY: 'k', SOLAPI_API_SECRET: 's', SMS_SENDER_PHONE: '0200000000', SUPABASE_SERVICE_ROLE_KEY: 'server-key' })
     sendSms.mockReset().mockResolvedValue(undefined)
   })
 
@@ -186,13 +193,16 @@ describe('sendChatReplySms', () => {
     expect(sendSms).not.toHaveBeenCalled()
     expect(t.logs).toHaveLength(0)
   })
-  it('하루 한도의 마지막 건(직원 50·고객 5)까지는 발송', async () => {
-    expect(await sendChatReplySms(makeAdmin({ adminCount: 50, customerCount: 5 }).admin, INPUT)).toEqual({ ok: true })
+  it('하루 한도의 마지막 건(직원 50·고객 5·받는 번호 5·전체 200)까지는 발송', async () => {
+    const t = makeAdmin({ adminCount: 50, customerCount: 5, numberCount: 5, totalCount: 200 })
+    expect(await sendChatReplySms(t.admin, INPUT)).toEqual({ ok: true })
     expect(sendSms).toHaveBeenCalledTimes(1)
   })
   it.each([
     ['직원 1명당 50건', { adminCount: 51 }],
     ['고객 1명당 5건', { customerCount: 6 }],
+    ['받는 번호 1개당 5건(대화·직원이 달라도)', { numberCount: 6 }],
+    ['전체 200건', { totalCount: 201 }],
   ])('%s 초과는 발송하지 않고 기록을 failed 로 돌린다', async (_n, counts) => {
     const t = makeAdmin(counts)
     expect(await sendChatReplySms(t.admin, INPUT)).toMatchObject({ ok: false, status: 429 })
@@ -203,8 +213,44 @@ describe('sendChatReplySms', () => {
     const t = makeAdmin({})
     await sendChatReplySms(t.admin, INPUT)
     expect(t.calls[0]).toBe('insert')
-    expect(t.calls.filter((c) => c === 'in:status:pending,sent')).toHaveLength(2)
-    expect(t.calls.filter((c) => c === 'gte:created_at:24h')).toHaveLength(2)
+    expect(t.calls.filter((c) => c === 'in:status:pending,sent')).toHaveLength(4)
+    expect(t.calls.filter((c) => c === 'gte:created_at:24h')).toHaveLength(4)
+  })
+  it('보낸 내용과 받는 번호 식별값을 기록한다(번호 원문은 남기지 않음)', async () => {
+    const t = makeAdmin({})
+    await sendChatReplySms(t.admin, INPUT)
+    expect(t.logs[0]).toMatchObject({ body: sendSms.mock.calls[0][1], phone_hash: expect.stringMatching(/^[0-9a-f]{64}$/) })
+    expect(JSON.stringify(t.logs[0])).not.toContain('01012345678')
+  })
+  it('한도는 이 직원·이 고객·이번 받는 번호의 값으로 센다', async () => {
+    const t = makeAdmin({})
+    await sendChatReplySms(t.admin, INPUT)
+    expect(t.calls).toEqual(expect.arrayContaining(['eq:admin_id:a1', 'eq:user_id:u1', `eq:phone_hash:${t.logs[0].phone_hash}`]))
+  })
+  it('번호 식별값은 서버 비밀키 없이는 만들 수 없다(대입으로 번호를 알아낼 수 없게)', async () => {
+    const a = makeAdmin({})
+    await sendChatReplySms(a.admin, INPUT)
+    expect(a.logs[0].phone_hash).not.toBe(createHash('sha256').update('chat-sms:01012345678').digest('hex'))
+    env.SUPABASE_SERVICE_ROLE_KEY = 'other-key'
+    const b = makeAdmin({})
+    await sendChatReplySms(b.admin, INPUT)
+    expect(b.logs[0].phone_hash).not.toBe(a.logs[0].phone_hash)
+  })
+  it('서버 비밀키가 없으면 보내지 않는다', async () => {
+    env.SUPABASE_SERVICE_ROLE_KEY = ''
+    const t = makeAdmin({})
+    expect(await sendChatReplySms(t.admin, INPUT)).toMatchObject({ ok: false, status: 503 })
+    expect(sendSms).not.toHaveBeenCalled()
+    expect(t.logs).toHaveLength(0)
+  })
+  it('같은 번호는 입력 형식이 달라도 식별값이 같다', async () => {
+    const hashOf = async (typed: string) => {
+      const t = makeAdmin({ texts: ['안녕하세요'] })
+      await sendChatReplySms(t.admin, { ...INPUT, confirmPhone: typed })
+      return t.logs[0].phone_hash
+    }
+    expect(await hashOf('+82 10-5555-6666')).toBe(await hashOf('01055556666'))
+    expect(await hashOf('010-5555-6667')).not.toBe(await hashOf('01055556666'))
   })
   it('대화를 완전 삭제해도 발송 기록은 남는다(한도 초기화 방지)', () => {
     const dir = 'supabase/migrations'
