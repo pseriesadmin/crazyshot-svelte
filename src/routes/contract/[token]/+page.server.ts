@@ -269,7 +269,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
             is_first_rental_only, is_student_only, is_subscription_only, is_walk_in_only,
             per_user_limit, applicable_categories
           )`)
-        .eq('user_id', reservation.user_id),
+        .eq('user_id', reservation.user_id)
+        .is('revoked_at', null),
       // 사용한 쿠폰도 함께 가져와 1인당 사용 횟수(per_user_limit) 소진 여부를 아래에서 판정한다 (Migration 623)
     ])
 

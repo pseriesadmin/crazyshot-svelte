@@ -84,6 +84,13 @@ export const POST: RequestHandler = async ({ locals, request }) => {
         { status: 400 },
       )
     }
+    // 화면을 연 뒤 관리자가 회수한 쿠폰(Migration 892) — 새로고침하면 목록에서 빠진다
+    if (errMessage.includes('COUPON_REVOKED')) {
+      return json(
+        { error: '회수된 쿠폰이 있어 쿠폰 선택을 모두 해제했어요. 사용할 쿠폰을 다시 고르고 금액을 확인한 뒤 신청해 주세요.', code: 'COUPON_REVOKED' },
+        { status: 400 },
+      )
+    }
     // "배송 대여 불가" 옵션이 담긴 상품을 배송형 방식으로 신청(Migration 769) — 요청 거부(400)
     if (errMessage.includes('OPTION_DELIVERY_DISABLED')) {
       return json(

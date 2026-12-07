@@ -3898,6 +3898,12 @@
                 csToast.error(rejected.error ?? '함께 사용할 수 없는 쿠폰이 포함되어 있습니다.')
                 return
               }
+              if (rejected?.code === 'COUPON_REVOKED') {
+                // 회수된 쿠폰은 목록에서 사라져 직접 해제할 수 없다 — 선택을 비우고 다시 확인하게 한다
+                otSelectedCouponIds = new Set()
+                csToast.error(rejected.error ?? '회수된 쿠폰이 포함되어 있습니다.')
+                return
+              }
               if (rejected?.code === 'OPTION_DELIVERY_DISABLED') {
                 csToast.error(rejected.error ?? '배송 대여가 불가능한 옵션상품이 포함되어 있어 배송 방식으로 신청할 수 없습니다.')
                 return

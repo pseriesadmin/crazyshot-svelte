@@ -221,7 +221,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
           per_user_limit, applicable_categories, max_discount_amount, allow_with_points,
           applies_to_rental, applies_to_sale
         )`)
-      .eq('user_id', session.user.id),
+      .eq('user_id', session.user.id)
+      .is('revoked_at', null),
     // 사용한 쿠폰도 함께 가져와 1인당 사용 횟수(per_user_limit) 소진 여부를 아래에서 판정한다
     // (Migration 623 — 0=무제한이면 한 번 썼어도 계속 노출, N이면 N번 쓴 뒤 제외)
 

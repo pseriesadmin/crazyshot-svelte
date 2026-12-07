@@ -111,7 +111,7 @@
             .eq('user_id', uid).in('status', NOTICE_RENTAL_STATUSES)
             .order('submitted_at', { ascending: false }).limit(30),
           // 최신 발급분부터 50장 — 정렬 없이 limit 만 걸면 보유 쿠폰이 50장을 넘을 때 새 쿠폰이 빠지거나 조회마다 다른 50장이 와서 감지가 어긋난다
-          supabase.from('user_coupons').select('id').eq('user_id', uid).is('used_at', null)
+          supabase.from('user_coupons').select('id').eq('user_id', uid).is('used_at', null).is('revoked_at', null)
             .order('created_at', { ascending: false }).limit(50),
         ])
         if (cancelled || rentalRes.error || couponRes.error) return

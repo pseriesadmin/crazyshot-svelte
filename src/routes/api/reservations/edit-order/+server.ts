@@ -44,6 +44,10 @@ export const POST: RequestHandler = async ({ locals, request }) => {
       p_selected_points: input.selectedPoints,
     } as never)
     if (error) {
+      // 화면을 연 뒤 관리자가 회수한 쿠폰(Migration 892)
+      if ((error as { message?: string }).message?.includes('COUPON_REVOKED')) {
+        return json({ error: '회수된 쿠폰이 포함되어 있어요. 화면을 새로고침해 주세요.' }, { status: 400 })
+      }
       console.error('[reservations/edit-order] RPC 오류:', (error as { code?: string }).code ?? 'unknown')
       return json({ error: EDIT_ORDER_GENERIC_FAILURE.error }, { status: 500 })
     }

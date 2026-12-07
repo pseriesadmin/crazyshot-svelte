@@ -82,10 +82,12 @@
     goto(`/cms/customers?${params.toString()}`, { replaceState: true, noScroll: true })
   }
 
-  // invalidateAll() 후 data.customers가 갱신되면 selectedRow도 최신 데이터로 동기화
+  // invalidateAll() 후 갱신된 데이터로 selectedRow도 동기화. 선택 고객이 목록 현재 쪽에 없으면
+  // (딥링크·다른 쪽) 서버가 id 로 따로 읽어온 selectedCustomer 를 쓴다.
   $effect(() => {
     if (selectedUserId) {
       const updated = data.customers.find(c => c.user_id === selectedUserId)
+        ?? (data.selectedCustomer?.user_id === selectedUserId ? data.selectedCustomer : null)
       if (updated) selectedRow = updated
     }
   })
@@ -113,6 +115,8 @@
     if (searchInput.trim()) params.set('search', searchInput.trim())
     if (data.classifications.length > 0) params.set('classification', data.classifications.join(','))
     if (data.bl) params.set('bl', data.bl)
+    // 패널은 열린 채 남으므로 선택 고객도 주소에 둔다 — 검색 결과에 없어도 서버가 따로 읽어 패널이 갱신된다
+    if (selectedUserId) params.set('selected', selectedUserId)
     params.delete('page')
     goto(`/cms/customers?${params.toString()}`, { replaceState: true })
   }
