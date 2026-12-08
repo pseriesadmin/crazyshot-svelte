@@ -12,11 +12,13 @@
     path: string
     image?: string | null
     type?: string
+    /** 상품 분류 화면일 때만 */
+    category?: string | null
   }
 
-  let { title, description, path, image = null, type = 'website' }: Props = $props()
+  let { title, description, path, image = null, type = 'website', category = null }: Props = $props()
 
-  const tags = $derived(buildSeoTags({ title, description, path, image, type }))
+  const tags = $derived(buildSeoTags({ title, description, path, image, type, category }))
 </script>
 
 <svelte:head>

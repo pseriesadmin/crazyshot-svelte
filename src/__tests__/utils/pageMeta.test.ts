@@ -139,9 +139,10 @@ describe('페이지별 title·description 배선 (소스 고정)', () => {
     expect(count(home, /<title>/g)).toBe(1)
     expect(home).toContain('name="description" content={HOME_META_DESCRIPTION}')
   })
-  it('상품 전체보기: title 1개 + description(PRODUCTS_META_DESCRIPTION)', () => {
+  it('상품 전체보기: title 1개 + description(분류에 따라 buildProductListMeta, 전체는 PRODUCTS_META_DESCRIPTION)', () => {
     expect(count(products, /<title>/g)).toBe(1)
-    expect(products).toContain('name="description" content={PRODUCTS_META_DESCRIPTION}')
+    expect(products).toContain('buildProductListMeta(')
+    expect(products).toContain('name="description" content={seoMeta.description}')
   })
   it('상품상세: title 1개 + 상품별 description(buildProductMetaDescription)', () => {
     expect(count(detail, /<title>/g)).toBe(1)

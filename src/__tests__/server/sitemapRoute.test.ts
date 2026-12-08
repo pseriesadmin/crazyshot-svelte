@@ -3,22 +3,37 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // GET /sitemap.xml (2026-10-28) — 고정 공개 페이지 + 노출 중인 부모 상품. DB 조회가 실패해도 고정 페이지는 내려준다(fail-soft).
 
 type Row = { id: string; slug: string | null; updated_at: string | null }
-const result: { data: Row[] | null; error: { message: string } | null } = { data: [], error: null }
+type Result<T> = { data: T[] | null; error: { message: string } | null }
+const result: Result<Row> = { data: [], error: null }
+const posts: Result<{ id: string; created_at: string | null }> = { data: [], error: null }
+const themes: Result<{ id: string }> = { data: [], error: null }
+const groups: { id: string; name: string }[] = []
+const stocked: string[] = [] // 공개 상품이 있는 분류
 const calls: string[] = []
 
-function chain() {
+function chain(table: string, res: unknown) {
+  const tag = table === 'products' ? '' : `${table}.`
+  let category: string | null = null
   const q = {
-    select: (c: string) => { calls.push(`select:${c}`); return q },
-    is: (c: string, v: unknown) => { calls.push(`is:${c}=${String(v)}`); return q },
-    eq: (c: string, v: unknown) => { calls.push(`eq:${c}=${String(v)}`); return q },
+    select: (c: string) => { calls.push(`${tag}select:${c}`); return q },
+    is: (c: string, v: unknown) => { calls.push(`${tag}is:${c}=${String(v)}`); return q },
+    eq: (c: string, v: unknown) => { calls.push(`${tag}eq:${c}=${String(v)}`); return q },
+    ilike: (_c: string, v: string) => { category = v; return q },
     order: () => q,
-    limit: () => Promise.resolve(result),
+    limit: () => Promise.resolve(category === null ? res : { data: stocked.includes(category) ? [{ id: 'x' }] : [], error: null }),
   }
   return q
 }
 
 vi.mock('$lib/services/supabase', () => ({
-  supabase: { from: (t: string) => { calls.push(`from:${t}`); return chain() } },
+  supabase: {
+    from: (t: string) => { calls.push(`from:${t}`); return chain(t, t === 'products' ? result : posts) },
+    rpc: (n: string) => { calls.push(`rpc:${n}`); return Promise.resolve(themes) },
+  },
+}))
+
+vi.mock('$lib/server/productCategorySettings', () => ({
+  getCategoryGroups: () => Promise.resolve(groups),
 }))
 
 import { GET } from '../../routes/sitemap.xml/+server'
@@ -31,6 +46,12 @@ beforeEach(() => {
   calls.length = 0
   result.data = []
   result.error = null
+  posts.data = []
+  posts.error = null
+  themes.data = []
+  themes.error = null
+  groups.length = 0
+  stocked.length = 0
 })
 
 describe('/sitemap.xml', () => {
@@ -75,5 +96,38 @@ describe('/sitemap.xml', () => {
     const xml = await res.text()
     expect(xml).toContain('<loc>https://crazyshot.kr/</loc>')
     expect(xml).not.toContain('/products/')
+  })
+
+  it('공개 상품이 있는 분류만 분류 주소로 넣고, 추천패키지 분류는 뺀다', async () => {
+    stocked.push('CAMERA', 'PACK')
+    groups.push({ id: 'CAMERA', name: '카메라' }, { id: 'DRONE', name: '드론' }, { id: 'PACK', name: '추천패키지' })
+    const xml = await (await call()).text()
+    expect(xml).toContain('<loc>https://crazyshot.kr/products?category=CAMERA</loc>')
+    expect(xml).not.toContain('category=DRONE')
+    expect(xml).not.toContain('category=PACK')
+  })
+
+  it('크레이지로그는 발행·공개 글만 조회해 넣는다', async () => {
+    posts.data = [{ id: 'p1', created_at: '2026-11-01T00:00:00Z' }]
+    const xml = await (await call()).text()
+    expect(calls).toContain('user_posts.eq:status=published')
+    expect(calls).toContain('user_posts.eq:is_public=true')
+    expect(xml).toContain('<loc>https://crazyshot.kr/crazylog/view/p1</loc>')
+  })
+
+  it('하입팩 테마 주소를 넣는다', async () => {
+    themes.data = [{ id: 't1' }]
+    const xml = await (await call()).text()
+    expect(xml).toContain('<loc>https://crazyshot.kr/hype-pack/theme/t1</loc>')
+  })
+
+  it('글·테마 조회가 실패해도 상품과 고정 페이지는 내려준다', async () => {
+    result.data = [{ id: 'a1', slug: 'x', updated_at: null }]
+    posts.error = { message: 'boom' }
+    themes.error = { message: 'boom' }
+    const xml = await (await call()).text()
+    expect(xml).toContain('<loc>https://crazyshot.kr/products/x</loc>')
+    expect(xml).not.toContain('/crazylog/view/')
+    expect(xml).not.toContain('/hype-pack/theme/')
   })
 })

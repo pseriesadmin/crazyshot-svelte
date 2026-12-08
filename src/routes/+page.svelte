@@ -592,7 +592,7 @@
 </script>
 
 <SeoHead title={HOME_PAGE_TITLE} description={HOME_META_DESCRIPTION} path="/" />
-<JsonLd data={buildHomeJsonLd({ description: HOME_META_DESCRIPTION })} />
+<JsonLd data={buildHomeJsonLd({ description: HOME_META_DESCRIPTION, company: data.serviceInfo })} />
 
 <svelte:head>
   <title>{HOME_PAGE_TITLE}</title>

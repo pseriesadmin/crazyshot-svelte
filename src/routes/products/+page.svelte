@@ -4,7 +4,7 @@
   import { resolveWished } from '$lib/stores/wishState.svelte'
   import { untrack } from 'svelte'
   import { goto, preloadData } from '$app/navigation'
-  import { PRODUCTS_META_DESCRIPTION, PRODUCTS_PAGE_TITLE } from '$lib/utils/pageMeta'
+  import { buildProductListMeta } from '$lib/utils/pageMeta'
   import SeoHead from '$lib/components/common/SeoHead.svelte'
   import { truncateKeywordLabel } from '$lib/utils/keywordDisplay'
   import { fly, fade } from 'svelte/transition'
@@ -107,6 +107,14 @@
 
   // 활성 카테고리 — URL ?category= 파라미터 기준 (SSR 데이터 반영, 없으면 'all')
   let activeCategory = $derived(data.urlCategory ?? 'all')
+
+  // 검색 정보 — 메뉴에 있는 분류는 고유 제목·설명·정식 주소를 갖고, 그 밖의 값은 전체 목록으로 모은다
+  let seoCategory = $derived(
+    data.categories.find((c) => c.id.toLowerCase() === activeCategory.toLowerCase()) ?? null
+  )
+  let seoMeta = $derived(buildProductListMeta(
+    seoCategory ? (displayCats.find((c) => c.id === seoCategory.id)?.name ?? seoCategory.name) : null
+  ))
 
   // 카테고리 이동 즉시 반응: 누르는 순간 선택 표시·목록 제목을 바꾸고 목록을 흐리게 한다(서버 데이터는 뒤따라 도착, 약 0.5초).
   // pendingCategory는 click '이후'에만 바꾼다 — 터치 중에 화면을 바꾸면 iOS Safari가 click을 취소한다(아래 lastPointerType 주석).
@@ -435,11 +443,11 @@
   }
 </script>
 
-<SeoHead title={PRODUCTS_PAGE_TITLE} description={PRODUCTS_META_DESCRIPTION} path="/products" />
+<SeoHead title={seoMeta.title} description={seoMeta.description} path="/products" category={seoCategory?.id ?? null} />
 
 <svelte:head>
-  <title>{PRODUCTS_PAGE_TITLE}</title>
-  <meta name="description" content={PRODUCTS_META_DESCRIPTION} />
+  <title>{seoMeta.title}</title>
+  <meta name="description" content={seoMeta.description} />
 </svelte:head>
 
 <div class="products-page">
