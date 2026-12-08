@@ -140,6 +140,34 @@ describe('buildSitemapXml', () => {
 
 describe('static/robots.txt', () => {
   const robots = read('static/robots.txt')
+  // RFC 9309 묶음 해석: 연속한 User-agent 줄(주석 무시)이 뒤따르는 규칙을 공유한다. 빈 줄로 끊는 해석기도 있어 빈 줄도 경계로 본다
+  const groups = (() => {
+    const out: { agents: string[]; rules: string[] }[] = []
+    let cur: { agents: string[]; rules: string[] } | null = null
+    for (const raw of robots.split('\n')) {
+      const l = raw.trim()
+      if (l.startsWith('#')) continue
+      if (!l) { cur = null; continue }
+      const ua = l.match(/^User-agent:\s*(\S+)$/i)
+      if (ua) {
+        if (!cur || cur.rules.length > 0) { cur = { agents: [], rules: [] }; out.push(cur) }
+        cur.agents.push(ua[1])
+      } else if (cur && /^(Allow|Disallow):/i.test(l)) cur.rules.push(l)
+    }
+    return out
+  })()
+
+  it('AI 검색·학습 크롤러를 이름으로 적되 * 와 같은 묶음이라 비공개 경로 차단이 똑같이 적용된다', () => {
+    expect(groups).toHaveLength(1)
+    expect(groups[0].agents).toEqual(expect.arrayContaining([
+      '*', 'OAI-SearchBot', 'ChatGPT-User', 'GPTBot', 'Claude-SearchBot', 'Claude-User', 'ClaudeBot',
+      'PerplexityBot', 'Perplexity-User', 'Google-Extended', 'Applebot-Extended', 'meta-externalagent',
+    ]))
+    expect(groups[0].rules).toEqual(expect.arrayContaining(['Disallow: /cms/', 'Disallow: /api/', 'Disallow: /account/', 'Disallow: /cart']))
+  })
+  it('AI 안내 문서(llms.txt)는 차단하지 않는다', () => {
+    expect(robots).not.toMatch(/^Disallow:\s*\/llms/m)
+  })
   it('모든 크롤러(AI 검색 포함)에게 공개 페이지는 허용 — 전체 차단(Disallow: /)이 아니다', () => {
     expect(robots).toMatch(/^User-agent: \*$/m)
     expect(robots).not.toMatch(/^Disallow:\s*\/\s*$/m)

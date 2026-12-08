@@ -1,6 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation'
   import { page } from '$app/stores'
+  import { CRAZYLOG_LIST_PAGE_TITLE, CRAZYLOG_LIST_META_DESCRIPTION } from '$lib/utils/pageMeta'
+  import SeoHead from '$lib/components/common/SeoHead.svelte'
   import type { PageData } from './$types'
   import SubGnb from '$lib/components/common/SubGnb.svelte'
   import { tabScroller } from '$lib/utils/tabScroller'
@@ -194,8 +196,11 @@
   }
 </script>
 
+<SeoHead title={CRAZYLOG_LIST_PAGE_TITLE} description={CRAZYLOG_LIST_META_DESCRIPTION} path="/crazylog/list" />
+
 <svelte:head>
-  <title>크레이지로그 목록 — CRAZYSHOT</title>
+  <title>{CRAZYLOG_LIST_PAGE_TITLE}</title>
+  <meta name="description" content={CRAZYLOG_LIST_META_DESCRIPTION} />
 </svelte:head>
 
 <!-- ══════════════════════════════════════════════════════════════

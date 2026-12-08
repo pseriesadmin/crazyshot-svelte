@@ -2,6 +2,8 @@
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import CrazylogBannerModal from '$lib/components/crazylog/admin/CrazylogBannerModal.svelte'
   import CrazylogKeywordModal from '$lib/components/crazylog/admin/CrazylogKeywordModal.svelte'
+  import { CRAZYLOG_PAGE_TITLE, CRAZYLOG_META_DESCRIPTION } from '$lib/utils/pageMeta'
+  import SeoHead from '$lib/components/common/SeoHead.svelte'
   import type { PageData } from './$types'
   import { revealOnScroll } from '$lib/actions/revealOnScroll'
   import { goto } from '$app/navigation'
@@ -110,8 +112,11 @@
 
 </script>
 
+<SeoHead title={CRAZYLOG_PAGE_TITLE} description={CRAZYLOG_META_DESCRIPTION} path="/crazylog" />
+
 <svelte:head>
-  <title>크레이지로그 — CRAZYSHOT</title>
+  <title>{CRAZYLOG_PAGE_TITLE}</title>
+  <meta name="description" content={CRAZYLOG_META_DESCRIPTION} />
 </svelte:head>
 
 <!-- ═══════════════════════════════════════

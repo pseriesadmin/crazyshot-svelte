@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { buildPageTitle } from '$lib/utils/pageMeta'
+  import { buildPageTitle, buildPostMetaDescription } from '$lib/utils/pageMeta'
+  import JsonLd from '$lib/components/common/JsonLd.svelte'
+  import { buildArticleJsonLd, buildBreadcrumbJsonLd } from '$lib/utils/jsonLd'
   import { createDeleteSafetyToast } from '$lib/utils/deleteSafetyToast.svelte'
   import DeleteIconButton from '$lib/components/common/DeleteIconButton.svelte'
   import { supabase } from '$lib/services/supabase'
   import { csToast } from '$lib/utils/toast'
   import type { SupabaseClient } from '@supabase/supabase-js'
+  import SeoHead from '$lib/components/common/SeoHead.svelte'
   import type { PageData } from './$types'
   import CrazylogWriteCard from '$lib/components/common/CrazylogWriteCard.svelte'
   import SubGnb from '$lib/components/common/SubGnb.svelte'
@@ -258,8 +261,38 @@
   })
 </script>
 
+<!-- 구조화 데이터는 공개 발행 글에만 — 비공개·임시저장 글 제목이 검색용 데이터로 새지 않게 한다 -->
+{#if post && data.postStatus === 'published' && post.isPublic}
+  <SeoHead
+    title={buildPageTitle(post.title, '크레이지로그')}
+    description={buildPostMetaDescription(post.title, post.contentBlocks)}
+    path={`/crazylog/view/${data.postId}`}
+    image={post.thumbnailUrl}
+    type="article"
+  />
+  <JsonLd
+    data={[
+      buildArticleJsonLd({
+        title: post.title,
+        path: `/crazylog/view/${data.postId}`,
+        image: post.thumbnailUrl,
+        datePublished: post.createdAt,
+        keywords: post.keywords,
+      }),
+      buildBreadcrumbJsonLd([
+        { name: '홈', path: '/' },
+        { name: '크레이지로그', path: '/crazylog' },
+        { name: post.title, path: `/crazylog/view/${data.postId}` },
+      ]),
+    ]}
+  />
+{/if}
+
 <svelte:head>
   <title>{buildPageTitle(post?.title, '크레이지로그')}</title>
+  {#if post && data.postStatus === 'published' && post.isPublic}
+    <meta name="description" content={buildPostMetaDescription(post.title, post.contentBlocks)} />
+  {/if}
   <style>
     body.crazylog-view .gnb-mobile-wrap { display: none !important; }
     @media (max-width: 1023px) {

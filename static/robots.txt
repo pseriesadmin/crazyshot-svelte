@@ -1,6 +1,21 @@
 # crazyshot.kr — 공개 페이지(홈·상품·하입팩·크레이지로그·멤버십·도움말)는 검색엔진과 AI 검색 크롤러 모두에게 허용한다.
 # 로그인·장바구니·결제·마이페이지·계약·CMS·API 등 비공개·거래·내부 경로는 모든 크롤러에게 차단한다.
 User-agent: *
+# AI 검색·답변(우리 페이지를 찾아 인용·링크하는 크롤러) — 2026-12-02
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+# AI 학습·활용(허용 유지 — 거부하려면 해당 줄을 이 묶음에서 빼고 별도 묶음에 Disallow: / 를 둔다)
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: meta-externalagent
+# 위 User-agent 줄과 아래 규칙은 한 묶음이다 — 사이에 빈 줄을 넣지 않는다.
+# 이름을 따로 적은 크롤러는 별도 묶음이 있으면 * 규칙을 무시하므로, 한 묶음으로 두어 비공개 경로 차단이 똑같이 적용되게 한다.
 Disallow: /cms/
 Disallow: /api/
 Disallow: /account/
@@ -21,5 +36,7 @@ Disallow: /products/search$
 Disallow: /products/search?
 Disallow: /products/search/
 Disallow: /crazylog/new
+
+# AI 답변용 안내 문서: https://crazyshot.kr/llms.txt (전문 https://crazyshot.kr/llms-full.txt)
 
 Sitemap: https://crazyshot.kr/sitemap.xml
