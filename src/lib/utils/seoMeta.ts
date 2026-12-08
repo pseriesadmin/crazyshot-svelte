@@ -44,10 +44,25 @@ export function buildCanonicalUrl(path: string): string {
   return `${SITE_ORIGIN}${encoded === '' ? '/' : encoded}`
 }
 
+/** 상품 분류 화면 경로 — 분류 값이 없거나 'all'이면 전체 목록 */
+export const PRODUCT_LIST_PATH = '/products'
+
+/**
+ * 분류별 상품 목록의 정식 주소. canonical은 원래 쿼리를 버리므로, 정식 주소에 남겨야 하는 분류만 여기서 붙인다
+ * (그 밖의 seed 등 쿼리는 계속 버린다).
+ */
+export function buildCategoryCanonicalUrl(category: string | null | undefined): string {
+  const id = (category ?? '').trim()
+  const base = buildCanonicalUrl(PRODUCT_LIST_PATH)
+  return !id || id === 'all' ? base : `${base}?category=${encodeURIComponent(id)}`
+}
+
 export interface SeoTagsInput {
   title: string
   description: string
   path: string
+  /** 상품 분류 화면일 때만 — 정식 주소가 /products?category=분류 가 된다(path는 무시) */
+  category?: string | null
   /** 공유 카드 이미지 — 없거나 안전하지 않으면 기본 앱 로고 */
   image?: string | null
   type?: string
@@ -60,7 +75,7 @@ export interface SeoTags {
 }
 
 export function buildSeoTags(input: SeoTagsInput): SeoTags {
-  const canonical = buildCanonicalUrl(input.path)
+  const canonical = input.category ? buildCategoryCanonicalUrl(input.category) : buildCanonicalUrl(input.path)
   const own = toAbsoluteUrl(input.image)
   const image = own ?? DEFAULT_OG_IMAGE
   return {
@@ -97,6 +112,8 @@ export function isNoindexPath(pathname: string): boolean {
 
 export interface SitemapEntry {
   path: string
+  /** 상품 분류 화면 항목 */
+  category?: string | null
   lastmod?: string | null
 }
 
@@ -118,7 +135,7 @@ export function buildSitemapXml(entries: readonly SitemapEntry[]): string {
   const urls: string[] = []
   for (const e of entries) {
     if (urls.length >= SITEMAP_MAX_URLS) break
-    const loc = buildCanonicalUrl(e.path)
+    const loc = e.category ? buildCategoryCanonicalUrl(e.category) : buildCanonicalUrl(e.path)
     if (seen.has(loc)) continue
     seen.add(loc)
     const lastmod = toLastmod(e.lastmod)

@@ -19,6 +19,16 @@ export const HOME_META_DESCRIPTION =
 export const PRODUCTS_META_DESCRIPTION =
   '크레이지샷에서 대여할 수 있는 카메라·렌즈·조명·드론·액션캠 등 촬영장비 전체 목록. 원하는 장비를 골라 비대면으로 예약하세요.'
 
+/** 상품 전체·분류 목록의 제목과 설명 — 분류 이름이 없으면 전체 목록 값 */
+export function buildProductListMeta(categoryName: string | null | undefined): { title: string; description: string } {
+  const name = (categoryName ?? '').trim()
+  if (!name) return { title: PRODUCTS_PAGE_TITLE, description: PRODUCTS_META_DESCRIPTION }
+  return {
+    title: `${name} 상품 목록 — ${SITE_NAME}`,
+    description: `크레이지샷 ${name} 상품 목록. 원하는 장비를 골라 온라인으로 예약하세요.`,
+  }
+}
+
 /** 상품 정보를 아직 못 읽었을 때(이름 없음) */
 export const PRODUCT_FALLBACK_DESCRIPTION =
   '크레이지샷에서 촬영장비를 비대면으로 대여하세요. 상품 상세 정보와 대여 요금을 확인할 수 있습니다.'

@@ -39,8 +39,20 @@ function positive(n: number | null | undefined): n is number {
 const ORG_ID = `${SITE_ORIGIN}/#organization`
 const WEBSITE_ID = `${SITE_ORIGIN}/#website`
 
+/** 홈에 넣는 회사 정보 — 하단 표기와 같은 '서비스 기본 정보' 값 중 공개해도 되는 것만(대표자·이메일 등은 받지 않는다) */
+export interface CompanyJsonLdInput {
+  company_name?: string | null
+  biz_address?: string | null
+  cs_phone?: string | null
+  business_hours?: string | null
+}
+
 /** 홈 — 브랜드(Organization)와 사이트(WebSite). sameAs에는 확인된 공식 채널 주소만 넘긴다 */
-export function buildHomeJsonLd(opts: { description: string; sameAs?: readonly string[] }): JsonLdNode {
+export function buildHomeJsonLd(opts: {
+  description: string
+  sameAs?: readonly string[]
+  company?: CompanyJsonLdInput | null
+}): JsonLdNode {
   const sameAs = (opts.sameAs ?? []).map((u) => toAbsoluteUrl(u)).filter((u): u is string => !!u && u.startsWith('https://'))
   const organization: JsonLdNode = {
     '@type': 'Organization',
@@ -52,6 +64,19 @@ export function buildHomeJsonLd(opts: { description: string; sameAs?: readonly s
     description: clean(opts.description, 300),
   }
   if (sameAs.length > 0) organization.sameAs = sameAs
+
+  const legalName = clean(opts.company?.company_name, 100)
+  if (legalName) organization.legalName = legalName
+  const address = clean(opts.company?.biz_address, 200)
+  if (address) organization.address = { '@type': 'PostalAddress', streetAddress: address, addressCountry: 'KR' }
+  const phone = clean(opts.company?.cs_phone, 40)
+  if (phone) {
+    organization.telephone = phone
+    const contact: JsonLdNode = { '@type': 'ContactPoint', contactType: 'customer service', telephone: phone }
+    const hours = clean(opts.company?.business_hours, 200)
+    if (hours) contact.description = hours
+    organization.contactPoint = contact
+  }
   return {
     '@context': 'https://schema.org',
     '@graph': [
