@@ -6,6 +6,8 @@
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import MembersHeroBannerModal from '$lib/components/members/admin/MembersHeroBannerModal.svelte'
   import MembersBenefitsPhotosModal from '$lib/components/members/admin/MembersBenefitsPhotosModal.svelte'
+  import { MEMBERS_PAGE_TITLE, MEMBERS_META_DESCRIPTION } from '$lib/utils/pageMeta'
+  import SeoHead from '$lib/components/common/SeoHead.svelte'
   import type { PageData } from './$types'
 
   interface Props { data: PageData }
@@ -26,9 +28,11 @@
   }
 </script>
 
+<SeoHead title={MEMBERS_PAGE_TITLE} description={MEMBERS_META_DESCRIPTION} path="/members" />
+
 <svelte:head>
-  <title>Members — CrazyShot</title>
-  <meta name="description" content="CrazyShot 멤버십 — 촬영장비 구독 서비스. Easy, Pop, Crazy 플랜으로 나에게 맞는 혜택을 누리세요." />
+  <title>{MEMBERS_PAGE_TITLE}</title>
+  <meta name="description" content={MEMBERS_META_DESCRIPTION} />
 </svelte:head>
 
 <div class="members-page">

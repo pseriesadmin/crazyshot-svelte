@@ -4,7 +4,11 @@
   import { HELP_CATEGORIES } from '$lib/constants/helpCategories'
   import { HELP_HERO_DEFAULT_TITLE, HELP_HERO_DEFAULT_SUB } from '$lib/constants/helpHero'
   import { imageBlockStyle } from '$lib/types/content-editor'
+  import JsonLd from '$lib/components/common/JsonLd.svelte'
+  import { buildFaqJsonLd } from '$lib/utils/jsonLd'
   import '$lib/styles/rich-content.css'
+  import { HELP_PAGE_TITLE, HELP_META_DESCRIPTION } from '$lib/utils/pageMeta'
+  import SeoHead from '$lib/components/common/SeoHead.svelte'
   import type { PageData } from './$types'
 
   let { data }: { data: PageData } = $props()
@@ -69,9 +73,13 @@
   }
 </script>
 
+<JsonLd data={buildFaqJsonLd(faqItems.map((f) => ({ question: f.title, answer: f.content })))} />
+
+<SeoHead title={HELP_PAGE_TITLE} description={HELP_META_DESCRIPTION} path="/help" />
+
 <svelte:head>
-  <title>Help Center | CRAZYSHOT</title>
-  <meta name="description" content="크레이지샷 렌탈 FAQ — 예약, 배송, 장비 관리, 멤버십 자주 묻는 질문" />
+  <title>{HELP_PAGE_TITLE}</title>
+  <meta name="description" content={HELP_META_DESCRIPTION} />
 </svelte:head>
 
 <!-- ── Page Root ─────────────────────────────────────────────────── -->
