@@ -47,6 +47,100 @@
     '<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:16px;background:#fff}</style>' + html
   )
 
+  // ── 미리보기 폭 전환 ──
+  let device = $state<'pc' | 'mobile'>('pc')
+
+  // ── 실행 취소 / 다시 실행 (편집 상태 스냅샷) ──
+  const HISTORY_MAX = 50
+  let history = $state<string[]>([])
+  let hIdx = $state(-1)
+  let applying = false
+  const snapshot = $derived(JSON.stringify({ use, slides }))
+  $effect(() => {
+    const snap = snapshot
+    if (applying) return
+    if (history[hIdx] === snap) return
+    const next = history.slice(0, hIdx + 1)
+    next.push(snap)
+    if (next.length > HISTORY_MAX) next.shift()
+    history = next
+    hIdx = next.length - 1
+  })
+  function applySnapshot(raw: string): void {
+    const d = JSON.parse(raw) as { use: UsageBlock; slides: SlideItem[] }
+    applying = true
+    use = d.use
+    slides = d.slides
+    slideIdx = Math.min(slideIdx, Math.max(0, d.slides.length - 1))
+    queueMicrotask(() => { applying = false })
+  }
+  function undo(): void {
+    if (hIdx <= 0) return
+    hIdx -= 1
+    applySnapshot(history[hIdx])
+  }
+  function redo(): void {
+    if (hIdx >= history.length - 1) return
+    hIdx += 1
+    applySnapshot(history[hIdx])
+  }
+  function onKey(e: KeyboardEvent): void {
+    const t = e.target as HTMLElement | null
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return
+    e.preventDefault()
+    if (e.shiftKey) redo()
+    else undo()
+  }
+
+  // ── 항목 복제 ──
+  function dupUseItem(i: number): void {
+    use.items.splice(i + 1, 0, clone(use.items[i]))
+  }
+  function dupSlide(): void {
+    slides.splice(slideIdx + 1, 0, clone(slide))
+    slideIdx += 1
+  }
+
+  // ── JSON 불러오기 ──
+  function isRec(v: unknown): v is Record<string, unknown> {
+    return typeof v === 'object' && v !== null
+  }
+  async function importJson(e: Event): Promise<void> {
+    const input = e.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    try {
+      const d: unknown = JSON.parse(await file.text())
+      if (!isRec(d)) throw new Error('shape')
+      if (d.block_type === 'use-pictogram' && Array.isArray(d.items)) {
+        use = { ...newUse(0), ...(d as unknown as UsageBlock) }
+        mode = 'use'
+      } else if (typeof d.block_type === 'string' && d.block_type.startsWith('slide-') && Array.isArray(d.slides) && d.slides.length > 0) {
+        slides = d.slides as SlideItem[]
+        slideIdx = 0
+        const k = d.block_type.slice(6)
+        mode = k === 'B' || k === 'C' ? k : 'A'
+      } else {
+        throw new Error('type')
+      }
+      csToast.success('JSON을 불러왔어요.')
+    } catch {
+      csToast.error('이 에디터에서 저장한 JSON 파일이 아니에요.')
+    }
+  }
+
+  // ── 상품설명(content_blocks) 연동: HtmlBlock 형식으로 복사 ──
+  async function copyContentBlock(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify([{ type: 'html', content: html }], null, 2))
+      csToast.success('상품설명 HTML 블록(JSON)을 복사했어요.')
+    } catch {
+      csToast.error('복사에 실패했어요. 브라우저 권한을 확인해 주세요.')
+    }
+  }
+
   function loadPreset(i: number): void {
     presetIdx = i
     use = newUse(i)
@@ -93,10 +187,18 @@
   }
 </script>
 
+<svelte:window onkeydown={onKey} />
+
 <div class="page-wrap">
   <div class="page-header">
     <h1 class="page-title">상세에디터 · 용도·추천 블록</h1>
     <p class="page-sub">상품 상세페이지에 넣을 용도 픽토그램과 장비추천 슬라이드를 편집하고 HTML로 내보냅니다. (저장 기능 없음)</p>
+  </div>
+
+  <div class="toolbar">
+    <button type="button" class="btn-sm" disabled={hIdx <= 0} onclick={undo}>↶ 실행 취소</button>
+    <button type="button" class="btn-sm" disabled={hIdx >= history.length - 1} onclick={redo}>↷ 다시 실행</button>
+    <label class="btn-sm file-btn">JSON 불러오기<input type="file" accept="application/json,.json" onchange={importJson} hidden /></label>
   </div>
 
   <div class="mode-tabs" role="tablist">
@@ -158,6 +260,7 @@
               <input class="f-input" bind:value={it.desc} placeholder="한 줄 설명" aria-label="한 줄 설명" />
               <button type="button" class="btn-sm" onclick={() => move(use.items, i, -1)} aria-label="위로">↑</button>
               <button type="button" class="btn-sm" onclick={() => move(use.items, i, 1)} aria-label="아래로">↓</button>
+              <button type="button" class="btn-sm" onclick={() => dupUseItem(i)}>복제</button>
               <button type="button" class="btn-sm" onclick={() => use.items.splice(i, 1)}>삭제</button>
             </div>
           {/each}
@@ -169,6 +272,7 @@
             <button type="button" class="mode-pill sm" class:on={slideIdx === i} onclick={() => (slideIdx = i)}>{i + 1}</button>
           {/each}
           <button type="button" class="btn-sm" onclick={addSlide}>+ 슬라이드</button>
+          <button type="button" class="btn-sm" onclick={dupSlide}>현재 복제</button>
           <button type="button" class="btn-sm" onclick={removeSlide}>현재 삭제</button>
           <button type="button" class="btn-sm" onclick={() => { move(slides, slideIdx, -1); slideIdx = Math.max(0, slideIdx - 1) }}>←</button>
           <button type="button" class="btn-sm" onclick={() => { move(slides, slideIdx, 1); slideIdx = Math.min(slides.length - 1, slideIdx + 1) }}>→</button>
@@ -212,12 +316,15 @@
       <div class="pv-head">
         <span class="field-label">미리보기</span>
         <div class="pv-actions">
+          <button type="button" class="mode-pill sm" class:on={device === 'pc'} onclick={() => (device = 'pc')}>PC</button>
+          <button type="button" class="mode-pill sm" class:on={device === 'mobile'} onclick={() => (device = 'mobile')}>모바일</button>
           <button type="button" class="btn-sm" onclick={downloadJson}>JSON 저장</button>
+          <button type="button" class="btn-sm" onclick={copyContentBlock}>상품설명 블록 복사</button>
           <button type="button" class="btn-primary" onclick={copyHtml}>HTML 복사</button>
         </div>
       </div>
       {#key mode}
-        <iframe class="frame" title="블록 미리보기" {srcdoc} sandbox="allow-scripts"></iframe>
+        <iframe class="frame" class:mobile={device === 'mobile'} title="블록 미리보기" {srcdoc} sandbox="allow-scripts"></iframe>
       {/key}
     </section>
   </div>
@@ -243,7 +350,10 @@
   .rule { font: var(--text-pc-script-12); color: var(--cs-text-mid); margin: 0 0 10px; }
   .warn { font: var(--text-pc-script-12); color: var(--cs-error); margin: 0 0 10px; }
   .items { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
-  .item { display: grid; grid-template-columns: 36px 130px 1fr 1fr auto auto auto; gap: 6px; align-items: center; }
+  .toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
+  .file-btn { display: inline-flex; align-items: center; cursor: pointer; }
+  .btn-sm:disabled { opacity: 0.5; cursor: default; }
+  .item { display: grid; grid-template-columns: 36px 130px 1fr 1fr auto auto auto auto; gap: 6px; align-items: center; }
   .pv { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; }
   .pv :global(svg) { width: 28px; height: 28px; }
   .btn-sm { padding: 8px 14px; min-width: 0; background: var(--cs-surface-gray); color: var(--cs-text-mid); border: 1px solid var(--cs-text-mid); border-radius: var(--cms-radius-sm); font: var(--text-pc-script-12); font-weight: 700; cursor: pointer; }
@@ -256,5 +366,6 @@
   .pv-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   .pv-head .field-label { margin: 0; }
   .pv-actions { display: flex; gap: 8px; align-items: center; }
+  .frame.mobile { width: 390px; display: block; margin: 0 auto; }
   .frame { width: 100%; height: 640px; border: 1px solid var(--cs-lilac); border-radius: var(--radius-sm); background: var(--cs-white); }
 </style>
