@@ -8,12 +8,12 @@
 export const SITE_NAME = 'CRAZYSHOT'
 
 /** 홈·상품 전체보기 제목 — <title>과 공유 카드(og:title)가 같은 값을 쓴다 */
-export const HOME_PAGE_TITLE = 'CRAZYSHOT — 비대면 AI 검수 렌탈 플랫폼'
+export const HOME_PAGE_TITLE = '크레이지샷(CRAZYSHOT) — 카메라·촬영장비 비대면 렌탈'
 export const PRODUCTS_PAGE_TITLE = '상품 전체보기 — CRAZYSHOT'
 
 /** 홈 — 서비스 소개 */
 export const HOME_META_DESCRIPTION =
-  '카메라·렌즈·조명·드론·액션캠 등 촬영장비를 비대면으로 대여하는 크레이지샷. AI 검수와 간편한 예약·반납으로 완전 비대면 렌탈을 경험하세요.'
+  '카메라·렌즈·조명·드론·액션캠 대여는 크레이지샷. 온라인으로 예약하고 택배·퀵·무인보관함·방문 중 원하는 방법으로 받고 반납하세요. 구독 멤버십도 제공합니다.'
 
 /** 상품 전체보기 */
 export const PRODUCTS_META_DESCRIPTION =
