@@ -94,7 +94,7 @@ describe('모바일 대여목록 — 스크롤 추가 불러오기(?count=)', ()
 })
 
 describe('모바일 대여목록 — 조회 실패는 "건 없음"과 구분한다', () => {
-  beforeEach(() => rpc.mockReset())
+  beforeEach(() => { rpc.mockReset() })
 
   it('목록 조회 오류면 loadError 를 알린다', async () => {
     rpc.mockResolvedValue({ data: null, error: { message: 'boom' } })
@@ -106,5 +106,23 @@ describe('모바일 대여목록 — 조회 실패는 "건 없음"과 구분한�
   it('정상 조회(0건 포함)는 loadError 가 아니다', async () => {
     rpc.mockResolvedValue({ data: [], error: null })
     expect((await run('') as unknown as { loadError: boolean }).loadError).toBe(false)
+  })
+})
+
+describe('모바일 대여목록 — 주문 1건 = 카드 1장', () => {
+  beforeEach(() => { rpc.mockReset() })
+
+  it('목록과 링크 조회 모두 주문 단위로 묶어 받는다', async () => {
+    rpc.mockImplementation(async (_fn: string, args: Record<string, unknown>) =>
+      ({ data: args.p_reservation_id ? [linked] : [listRow], error: null }))
+    await run('?selected=9')
+    expect(rpc.mock.calls.map(([, a]) => a.p_group_by_order)).toEqual([true, true])
+  })
+
+  it('링크가 같은 주문의 다른 상품을 가리키면 대표 카드를 펼치고 두 번 넣지 않는다', async () => {
+    rpc.mockResolvedValue({ data: [listRow], error: null }) // 형제 id 5 로 조회해도 대표 행 1 이 온다
+    const r = await run('?selected=5')
+    expect(r.rentals.map((x) => x.reservation_id)).toEqual([1])
+    expect(r.selectedId).toBe(1)
   })
 })

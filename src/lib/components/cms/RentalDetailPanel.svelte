@@ -1947,6 +1947,12 @@
     airport:       '공항 수령',
   }
 
+  // 주문정보 탭의 수령·반납 배지 — 대여정보 탭과 같은 이름·배송형 기준을 쓴다
+  function methodInfo(method: string | null | undefined, point: string | null | undefined): { label: string; needsAddress: boolean } | null {
+    if (!method) return null
+    return { label: `${PICKUP_LABELS[method] ?? method}${point ? ` (${point})` : ''}`, needsAddress: ADDRESS_METHODS.has(method) }
+  }
+
   const PAYMENT_METHOD_LABELS: Record<string, string> = {
     card:              '신용카드',
     virtualAccount:    '가상계좌',
@@ -2788,7 +2794,16 @@
   <div class="panel-body">
 
     {#if activeTab === 'order'}
-      {#key row.reservation_id}<RentalOrderItems reservationId={row.reservation_id} contractId={row.contract_id} />{/key}
+      {#key row.reservation_id}
+        <RentalOrderItems
+          reservationId={row.reservation_id}
+          contractId={row.contract_id}
+          userId={row.user_id}
+          account={row.customer_email}
+          pickup={methodInfo(row.pickup_method, row.pickup_point_name)}
+          dropoff={methodInfo(row.return_method, row.return_point_name)}
+        />
+      {/key}
     {/if}
 
     <!-- ─── Tab 1: 예약정보 ─── -->

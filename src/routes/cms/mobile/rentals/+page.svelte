@@ -92,14 +92,14 @@
   // 스캔한 상품이 이 카드(주문 1건)의 어느 상품인지 찾는다 — 대표 상품이 아니면 같은 주문의 다른 상품(형제 예약)까지 확인한다
   async function findCardUnit(row: RentalListRow, scannedId: string): Promise<CardUnit | null> {
     if (isProductMatch(scannedId, row)) {
-      return { reservationId: row.reservation_id, status: row.status, pickupMethod: row.pickup_method ?? null, returnMethod: row.return_method ?? null }
+      return { reservationId: row.reservation_id, status: row.own_status ?? row.status, pickupMethod: row.pickup_method ?? null, returnMethod: row.return_method ?? null }
     }
     if ((row.order_item_count ?? 1) <= 1) return null
     try {
       const res = await fetch(`/api/cms/reservations/${row.reservation_id}/rental-siblings`)
       if (!res.ok) return null
-      const d = (await res.json()) as { siblings?: Array<{ reservationId: number; status: string; pickupMethod: string | null; returnMethod: string | null; productCode: string | null }> }
-      const hit = (d.siblings ?? []).find((sb) => isProductMatch(scannedId, { product_id: '', product_code: sb.productCode }))
+      const d = (await res.json()) as { siblings?: Array<{ reservationId: number; status: string; pickupMethod: string | null; returnMethod: string | null; productId?: string | null; productCode: string | null }> }
+      const hit = (d.siblings ?? []).find((sb) => isProductMatch(scannedId, { product_id: sb.productId ?? '', product_code: sb.productCode }))
       return hit ? { reservationId: hit.reservationId, status: hit.status, pickupMethod: hit.pickupMethod, returnMethod: hit.returnMethod } : null
     } catch {
       return null
@@ -349,6 +349,10 @@
                   class="status-badge"
                   style="background:{STATUS_STYLE[row.status]?.bg ?? '#F6F6F6'}; color:{STATUS_STYLE[row.status]?.color ?? 'var(--cs-text-mid)'}"
                 >{STATUS_LABEL[row.status] ?? row.status}</span>
+                {#if row.status_mixed}
+                  <!-- 같은 주문의 상품들이 서로 다른 단계(상태는 가장 덜 진행된 단계) — PC 와 같은 표기 -->
+                  <span class="status-badge" style="background:rgba(14,165,233,0.12);color:var(--cs-info)">일부 진행</span>
+                {/if}
               </div>
               <span class="rental-card-chevron" class:rotated={expandedReservationId === row.reservation_id}>
                 <ChevronIcon direction="down" />
@@ -363,6 +367,9 @@
               <div class="rental-card-product-row">
                 <div class="rental-card-product">
                   <span class="rental-card-product-name">{row.product_name}</span>
+                  {#if (row.order_item_count ?? 1) > 1}
+                    <span class="rental-card-product-more">외 {row.order_item_count - 1}건</span>
+                  {/if}
                   <span class="rental-card-product-meta">{row.product_category}</span>
                 </div>
                 <button
@@ -667,6 +674,7 @@
     white-space: nowrap;
   }
 
+  .rental-card-product-more { font-size: 12px; font-weight: 700; color: var(--cs-text-mid); }
   .rental-card-product-meta {
     font-size: 12px;
     color: var(--cs-text-mid);

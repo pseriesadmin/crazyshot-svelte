@@ -47,6 +47,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     p_page:             1,
     p_per_page:         limit,
     p_include_statuses: view ? [...DUE_VIEWS[view].statuses] : RENTAL_STATUSES,
+    p_group_by_order:   true, // 주문 1건 = 카드 1장(PC 대여현황과 같은 대표 행)
     ...(view ? { p_sort: DUE_VIEWS[view].sort } : {}),
   })
 
@@ -58,15 +59,19 @@ export const load: PageServerLoad = async ({ parent, url }) => {
 
   // 알림 링크(?selected=)로 연 예약이 이 목록에 없으면(신청대기·취소처럼 목록 대상이 아닌 상태 포함) 그 1건만 가져와 맨 위에 붙인다
   const selectedParam = url.searchParams.get('selected') ?? ''
-  const selectedId = /^[1-9]\d*$/.test(selectedParam) ? Number(selectedParam) : null
+  let selectedId = /^[1-9]\d*$/.test(selectedParam) ? Number(selectedParam) : null
   if (selectedId != null && !rentals.some((r) => r.reservation_id === selectedId)) {
     const { data: one, error: oneError } = await admin.rpc('get_rental_list', {
       p_status: null, p_search: null, p_date_from: null, p_date_to: null, p_page: 1, p_per_page: 1,
-      p_reservation_id: selectedId,
+      p_reservation_id: selectedId, p_group_by_order: true,
     })
     if (oneError) console.error('[cms/mobile/rentals] 링크 예약 조회 실패:', oneError.message)
     const linked = (one as RentalListRow[] | null)?.[0]
-    if (linked) rentals.unshift(linked)
+    // 같은 주문의 다른 상품을 가리키는 링크는 대표 행으로 온다 — 이미 있으면 그 카드를 펼친다
+    if (linked) {
+      selectedId = linked.reservation_id
+      if (!rentals.some((r) => r.reservation_id === linked.reservation_id)) rentals.unshift(linked)
+    }
   }
   await attachRentalDaysLabel(admin, rentals)
 
