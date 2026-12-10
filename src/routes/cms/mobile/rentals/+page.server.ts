@@ -16,6 +16,16 @@ export type { RentalListRow }
 // 데스크톱 파일은 변경하지 않으므로 동일 상수를 이 파일에도 유지한다.
 const RENTAL_STATUSES = ['confirmed', 'shipped', 'in_use', 'return_requested', 'returned', 'completed', 'damage_claimed']
 
+// 목록 상단 [수령]·[반납] 버튼(?view=) — 앞으로 처리할 건만 남기고 예정일시 순(지난 건이 맨 위). 정렬 키는 PC 대여현황과 같은 get_rental_list p_sort
+const DUE_VIEWS = {
+  pickup: { statuses: ['confirmed'], sort: 'pickup_asc' },
+  return: { statuses: ['in_use', 'return_requested'], sort: 'delay_return_asc' },
+} as const
+
+// 스크롤 추가 불러오기 — ?count= 만큼 처음부터 다시 읽는다(상태 변경 뒤 새로고침에도 본 만큼 유지)
+const PAGE_SIZE = 30
+const MAX_COUNT = 600
+
 export const load: PageServerLoad = async ({ parent, url }) => {
   const { cmsRole } = await parent()
   if (!cmsRole) throw redirect(303, '/cms/login')
@@ -23,26 +33,45 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const admin  = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
   const status = url.searchParams.get('status') ?? ''
   const search = url.searchParams.get('search') ?? ''
-  const page   = parseInt(url.searchParams.get('page') ?? '1', 10)
+  const countParam = Number(url.searchParams.get('count'))
+  const limit = Number.isInteger(countParam) ? Math.min(Math.max(countParam, PAGE_SIZE), MAX_COUNT) : PAGE_SIZE
+
+  const viewParam = url.searchParams.get('view')
+  const view = viewParam === 'pickup' || viewParam === 'return' ? viewParam : null
 
   const { data: rows, error } = await admin.rpc('get_rental_list', {
     p_status:           status   || null,
     p_search:           search   || null,
     p_date_from:        null,
     p_date_to:          null,
-    p_page:             page,
-    p_per_page:         30,
-    p_include_statuses: RENTAL_STATUSES,
+    p_page:             1,
+    p_per_page:         limit,
+    p_include_statuses: view ? [...DUE_VIEWS[view].statuses] : RENTAL_STATUSES,
+    ...(view ? { p_sort: DUE_VIEWS[view].sort } : {}),
   })
 
   if (error) console.error('[cms/mobile/rentals] get_rental_list error:', error.message)
 
   const rentals: RentalListRow[] = rows ?? []
-  await attachRentalDaysLabel(admin, rentals)
   const totalCount = rentals[0]?.total_count ?? 0
-  const totalPages = Math.max(1, Math.ceil(totalCount / 30))
+  const hasMore = totalCount > limit && limit < MAX_COUNT
 
-  return { rentals, totalCount, totalPages, status, search, page, cmsRole }
+  // 알림 링크(?selected=)로 연 예약이 이 목록에 없으면(신청대기·취소처럼 목록 대상이 아닌 상태 포함) 그 1건만 가져와 맨 위에 붙인다
+  const selectedParam = url.searchParams.get('selected') ?? ''
+  const selectedId = /^[1-9]\d*$/.test(selectedParam) ? Number(selectedParam) : null
+  if (selectedId != null && !rentals.some((r) => r.reservation_id === selectedId)) {
+    const { data: one, error: oneError } = await admin.rpc('get_rental_list', {
+      p_status: null, p_search: null, p_date_from: null, p_date_to: null, p_page: 1, p_per_page: 1,
+      p_reservation_id: selectedId,
+    })
+    if (oneError) console.error('[cms/mobile/rentals] 링크 예약 조회 실패:', oneError.message)
+    const linked = (one as RentalListRow[] | null)?.[0]
+    if (linked) rentals.unshift(linked)
+  }
+  await attachRentalDaysLabel(admin, rentals)
+
+  // 조회 실패를 '0건'으로 보이지 않게 화면에 따로 알린다
+  return { rentals, totalCount, status, search, cmsRole, selectedId, view, limit, hasMore, loadError: !!error }
 }
 
 export const actions: Actions = {

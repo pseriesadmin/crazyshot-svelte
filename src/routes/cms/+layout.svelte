@@ -12,6 +12,8 @@
   import { createCmsChatInbox } from '$lib/utils/cmsChatInbox.svelte'
   import { playChatChime } from '$lib/utils/chatChime'
   import { withTitleBadge } from '$lib/utils/chatInbox'
+  import { isStandaloneDisplayMode } from '$lib/utils/iosPwa'
+  import { mobileAppRedirectPath, isPhoneScreen } from '$lib/utils/cmsMobileApp'
   import type { LayoutData } from './$types'
 
   interface Props {
@@ -34,6 +36,13 @@
   }
   beforeNavigate((nav) => {
     if (nav.willUnload || (nav.to && nav.to.url.origin !== window.location.origin)) return
+    // 모바일 대여목록의 수령·반납 보기 전환·스크롤 추가 불러오기는 목록 영역에 자체 로딩을 보인다 — 전체 화면 오버레이를 켜지 않는다
+    if (
+      nav.from?.url.pathname === '/cms/mobile/rentals' &&
+      nav.to?.url.pathname === '/cms/mobile/rentals' &&
+      (nav.from.url.searchParams.get('view') !== nav.to.url.searchParams.get('view') ||
+        nav.from.url.searchParams.get('count') !== nav.to.url.searchParams.get('count'))
+    ) return
     isNavigating = true
     clearNavTimer()
     navTimer = setTimeout(() => {
@@ -43,6 +52,12 @@
   })
   afterNavigate(() => { clearNavTimer(); isNavigating = false })
   onDestroy(clearNavTimer) // 레이아웃이 사라질 때(예: 로그인 화면 이동) 남은 타이머 정리
+
+  // 휴대폰에 설치한 앱(홈 화면 추가)은 PC 해상도 화면 대신 현장앱 화면으로 보낸다
+  $effect(() => {
+    const target = mobileAppRedirectPath(page.url.pathname, page.url.search)
+    if (target && isStandaloneDisplayMode() && isPhoneScreen()) void goto(target, { replaceState: true })
+  })
 
   // 소화면 접속 시 토스트 안내 (레이아웃 차단 없음)
   let mobileToastShown = false

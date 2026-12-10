@@ -272,9 +272,19 @@
   // 모바일: 아바타 영역을 누르고 있는 동안 true(터치 호버) — 이니셜 자리에 '보기' 표시
   let identityPressed = $state(false)
   // 모바일: 대화창이 열려 있는지·목록으로 돌아가는 동작을 서브 GNB(모바일 레이아웃)에 알린다
+  // 모바일 화면이라도 태블릿 폭이면 목록과 대화창을 나란히 둔다(아래 CSS의 744px 과 같은 값)
+  let splitView = $state(false)
   $effect(() => {
     if (!mobile) return
-    mobileChatNav.inSession = !!selectedSession
+    const mq = window.matchMedia('(min-width: 744px)')
+    const sync = () => { splitView = mq.matches }
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  })
+  $effect(() => {
+    if (!mobile) return
+    mobileChatNav.inSession = !!selectedSession && !splitView
     mobileChatNav.back = () => { selectedSessionId = null }
     return () => { mobileChatNav.inSession = false; mobileChatNav.back = null }
   })
@@ -2754,6 +2764,11 @@
   }
   .admin-panel.mobile .info-resizer,
   .admin-panel.mobile .compose-resizer { display: none; }
+  /* 태블릿(아이패드 미니 744px 이상): 왼쪽 세션 목록 + 오른쪽 대화창 */
+  @media (min-width: 744px) {
+    .admin-panel.mobile .m-hide { display: flex; }
+    .admin-panel.mobile .sessions-pane { flex: 0 0 320px; margin-right: 0; }
+  }
   .admin-panel.mobile .chat-header { padding: 12px; flex-direction: column; align-items: stretch; gap: 8px; }
   .admin-panel.mobile .chat-identity { padding: 8px 12px; }
   .admin-panel.mobile .chat-identity--tap { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }

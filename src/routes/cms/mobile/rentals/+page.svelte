@@ -1,12 +1,16 @@
 <script lang="ts">
-  import { goto, invalidateAll } from '$app/navigation'
+  import { goto, preloadData, invalidateAll } from '$app/navigation'
+  import { page } from '$app/state'
+  import { tick } from 'svelte'
   import { csToast } from '$lib/utils/toast'
   import RentalDetailPanel from '$lib/components/cms/RentalDetailPanel.svelte'
   import QrScannerOverlay from '$lib/components/common/QrScannerOverlay.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { extractProductId, extractMemberCode, identifyQrPayload, isProductMatch } from '$lib/utils/qrProductId'
   import { nextStatus } from '$lib/utils/rentalTransition'
+  import { hasSettingsAccess } from '$lib/utils/cmsPermissions'
   import { scrollPeek } from '$lib/utils/scrollPeek'
+  import CustomerChatButton from '$lib/components/cms/CustomerChatButton.svelte'
   import MobileChatFab from '$lib/components/cms/MobileChatFab.svelte'
   import CmsHelpBubble from '$lib/components/cms/CmsHelpBubble.svelte'
   import FabCountBadge from '$lib/components/cms/FabCountBadge.svelte'
@@ -19,6 +23,12 @@
 
   // 대여 라이프사이클 전용 — 데스크톱 /cms/rentals/+page.svelte와 동일 라벨/색상 (pending/hold 미포함)
   const STATUS_LABEL: Record<string, string> = {
+    // 알림 링크로 연 목록 밖 상태(예약 단계·취소)
+    draft:            '임시예약',
+    pending:          '접수',
+    hold:             '신청대기',
+    cancelled:        '취소',
+    expired:          '만료',
     confirmed:        '계약완료',
     shipped:          '반출중',
     in_use:           '대여중',
@@ -44,6 +54,16 @@
   function toggleCard(id: number): void {
     expandedReservationId = expandedReservationId === id ? null : id
   }
+
+  // 알림 링크(?selected=)로 들어오면 그 예약 카드를 펼쳐 보여 준다 — 같은 링크에서는 한 번만(닫은 카드를 새로고침이 다시 열지 않게)
+  let openedLinkId: number | null = null
+  $effect(() => {
+    const id = data.selectedId
+    if (id == null || id === openedLinkId) return
+    openedLinkId = id
+    expandedReservationId = id
+    void tick().then(() => document.querySelector(`[data-reservation-id="${id}"]`)?.scrollIntoView({ block: 'start' }))
+  })
 
   // 카드 QR 아이콘 스캔 — 일치 검증 후 이동
   let qrOverlayOpen = $state(false)
@@ -118,8 +138,9 @@
   }
 
   function formatPeriod(row: RentalListRow): string {
-    const start = row.rental_start?.slice(0, 10) ?? ''
-    const end = row.rental_end?.slice(0, 10) ?? ''
+    // 수령·반납 시간은 저장돼 있을 때만 날짜 뒤에 붙인다(대여정보 탭과 같은 표기)
+    const start = [row.rental_start?.slice(0, 10), row.pickup_time].filter(Boolean).join(' ')
+    const end = [row.rental_end?.slice(0, 10), row.return_time].filter(Boolean).join(' ')
     const days = row.rental_days_label ? ` (${row.rental_days_label})` : ''
     return `${start} ~ ${end}${days}`
   }
@@ -159,19 +180,108 @@
     todayLabel = `${g('year')}.${g('month')}.${g('day')} (${g('weekday')})`
   })
 
-  const SORT_MODES = ['신청일 최신순', '대여 시작일 빠른순', '대여 시작일 늦은순'] as const
+  // [수령]·[반납] — 서버가 다시 불러온다(?view=). 다시 누르면 전체 목록
+  const DUE_BUTTONS = [
+    { view: 'pickup', label: '수령' },
+    { view: 'return', label: '반납' },
+  ] as const
+  // 누른 즉시 버튼을 바꾸고 목록 자리에 로딩을 보인다 — undefined = 불러오는 중 아님
+  let pendingView = $state<'pickup' | 'return' | null | undefined>(undefined)
+  let switchSeq = 0
+  const switching = $derived(pendingView !== undefined)
+  const activeView = $derived(pendingView === undefined ? data.view : pendingView)
+
+  // 먼저 받아 보고 성공했을 때만 옮긴다 — 실패하면 보던 목록·주소가 그대로 남는다(통신 끊김 포함). 받은 결과는 goto 가 그대로 쓴다
+  const LOAD_FAIL = '목록을 불러오지 못했습니다.'
+  async function canLoad(href: string): Promise<boolean> {
+    try {
+      const r = await preloadData(href)
+      // 통신이 끊기면 preloadData 는 실패 대신 지금 화면의 data 를 그대로 돌려준다 — 새로 받은 것이 아니면 실패
+      return r.type === 'redirect' || (r.status === 200 && r.data !== page.data && !r.data.loadError)
+    } catch {
+      return false
+    }
+  }
+
+  // 처리 뒤 새로고침 등으로 조회가 실패해도 직전에 받은 목록을 보인다
+  let lastGood: RentalListRow[] = []
+  const listRows = $derived.by(() => {
+    if (!data.loadError) lastGood = data.rentals
+    return lastGood
+  })
+  $effect(() => { if (data.loadError) csToast.error(LOAD_FAIL) })
+
+  async function selectView(view: 'pickup' | 'return'): Promise<void> {
+    const next = activeView === view ? null : view
+    const seq = ++switchSeq
+    pendingView = next
+    const href = next ? `/cms/mobile/rentals?view=${next}` : '/cms/mobile/rentals'
+    try {
+      const ok = await canLoad(href)
+      if (seq !== switchSeq) return
+      if (!ok) { csToast.error(LOAD_FAIL); return }
+      sortMode = 0
+      await goto(href, { replaceState: true, noScroll: true })
+    } catch {
+      csToast.error(LOAD_FAIL)
+    } finally {
+      if (seq === switchSeq) pendingView = undefined // 연달아 누르면 마지막 요청이 끝날 때까지 로딩 유지
+    }
+  }
+
+  // 목록 끝이 가까워지면 30건을 더 불러온다
+  let loadingMore = $state(false)
+  let moreSentinel = $state<HTMLDivElement | null>(null)
+  async function loadMore(): Promise<void> {
+    if (loadingMore || switching || !data.hasMore) return
+    loadingMore = true
+    const url = new URL(window.location.href)
+    url.searchParams.set('count', String(data.limit + 30))
+    const href = `${url.pathname}${url.search}`
+    try {
+      const ok = await canLoad(href)
+      if (switching) return // 불러오는 사이 보기를 바꿨으면 버린다
+      if (!ok) { csToast.error('목록을 더 불러오지 못했습니다.'); return }
+      await goto(href, { replaceState: true, noScroll: true, keepFocus: true })
+    } catch {
+      csToast.error('목록을 더 불러오지 못했습니다.')
+    } finally {
+      loadingMore = false
+    }
+  }
+  $effect(() => {
+    const el = moreSentinel
+    if (!el) return
+    void data.limit // 불러온 뒤에도 끝이 보이면 이어서 불러오도록 다시 관찰한다
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) void loadMore()
+    }, { rootMargin: '0px 0px 300px 0px' })
+    observer.observe(el)
+    return () => observer.disconnect()
+  })
+
+  // 첫 순서(0)는 서버가 내려준 순서 — 보기마다 이름이 다르다
+  const SORT_MODES = $derived([
+    data.view === 'pickup' ? '수령 예정일순' : data.view === 'return' ? '반납 예정일순' : '신청일 최신순',
+    '대여 시작일 빠른순',
+    '대여 시작일 늦은순',
+  ])
   let sortMode = $state(0)
   function toggleSort(): void { sortMode = (sortMode + 1) % SORT_MODES.length }
   const sortedRentals = $derived.by(() => {
-    if (sortMode === 0) return data.rentals
+    if (sortMode === 0) return listRows
     const dir = sortMode === 1 ? 1 : -1
-    return [...data.rentals].sort((a, b) => (a.rental_start ?? '').localeCompare(b.rental_start ?? '') * dir)
+    return [...listRows].sort((a, b) => (a.rental_start ?? '').localeCompare(b.rental_start ?? '') * dir)
   })
 </script>
 
 <div class="mob-rentals-page">
   <!-- 제목·뒤로가기는 모바일 레이아웃의 공통 서브 GNB가 담당한다 -->
   <div class="list-toolbar">
+    <div class="toolbar-actions">
+    {#each DUE_BUTTONS as b (b.view)}
+      <button type="button" class="due-btn" class:active={activeView === b.view} aria-pressed={activeView === b.view} onclick={() => selectView(b.view)}>{b.label}</button>
+    {/each}
     <CmsHelpBubble text={SORT_MODES[sortMode]}>
       <button type="button" class="toolbar-btn" onclick={toggleSort} aria-label={`정렬 — 현재 ${SORT_MODES[sortMode]}, 누르면 다음 정렬`} title="정렬">
         <svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30" fill="none" aria-hidden="true">
@@ -182,20 +292,41 @@
         </svg>
       </button>
     </CmsHelpBubble>
+    </div>
     {#if todayLabel}<span class="today-label">{todayLabel}</span>{/if}
   </div>
 
-  {#if data.rentals.length === 0}
-    <div class="no-data">표시할 대여 건이 없습니다.</div>
+  {#if switching}
+    <!-- 카드 모양 스켈레톤 — 실제 카드와 같은 자리·크기 -->
+    <div class="rental-card-list" role="status" aria-label="목록 불러오는 중">
+      {#each [1, 2, 3] as n (n)}
+        <div class="rental-card skeleton-card" aria-hidden="true">
+          <div class="rental-card-header"><span class="skel skel-badge"></span></div>
+          <div class="rental-card-body">
+            <div class="rental-card-customer-row"><span class="skel skel-avatar"></span><span class="skel skel-name"></span></div>
+            <div class="rental-card-product-row">
+              <div class="rental-card-product"><span class="skel skel-title"></span><span class="skel skel-meta"></span></div>
+              <span class="skel skel-qr"></span>
+            </div>
+            <span class="skel skel-period"></span>
+            <span class="skel skel-code"></span>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {:else if listRows.length === 0}
+    <div class="no-data">{data.loadError ? LOAD_FAIL : '표시할 대여 건이 없습니다.'}</div>
   {:else}
     <ul class="rental-card-list" role="list">
       {#each sortedRentals as row (row.reservation_id)}
         <li>
-          <div class="rental-card" class:expanded={expandedReservationId === row.reservation_id}>
+          <div class="rental-card" class:expanded={expandedReservationId === row.reservation_id} data-reservation-id={row.reservation_id}>
+            <!-- 카드 요약 어디를 눌러도 열기/닫기. 키보드는 머리 버튼이 담당(그 클릭이 여기로 올라온다). QR 버튼은 자체에서 전파를 막는다 -->
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <div class="rental-card-summary" onclick={() => toggleCard(row.reservation_id)}>
             <button
               type="button"
               class="rental-card-header"
-              onclick={() => toggleCard(row.reservation_id)}
               ontouchstart={() => {}}
               aria-expanded={expandedReservationId === row.reservation_id}
             >
@@ -204,7 +335,6 @@
                   class="status-badge"
                   style="background:{STATUS_STYLE[row.status]?.bg ?? '#F6F6F6'}; color:{STATUS_STYLE[row.status]?.color ?? 'var(--cs-text-mid)'}"
                 >{STATUS_LABEL[row.status] ?? row.status}</span>
-                <span class="rental-card-customer">{row.customer_name}</span>
               </div>
               <span class="rental-card-chevron" class:rotated={expandedReservationId === row.reservation_id}>
                 <ChevronIcon direction="down" />
@@ -212,6 +342,10 @@
             </button>
 
             <div class="rental-card-body">
+              <div class="rental-card-customer-row">
+                {#if row.user_id}<CustomerChatButton userId={row.user_id} size={28} basePath="/cms/mobile/chat" />{/if}
+                <span class="rental-card-customer">{row.customer_name || '이름 미등록'}</span>
+              </div>
               <div class="rental-card-product-row">
                 <div class="rental-card-product">
                   <span class="rental-card-product-name">{row.product_name}</span>
@@ -238,6 +372,7 @@
                 <p class="rental-card-code">{row.reservation_code}</p>
               {/if}
             </div>
+            </div>
 
             {#if expandedReservationId === row.reservation_id}
               <div class="rental-card-detail-wrap">
@@ -252,6 +387,7 @@
                   inspectionRole={data.cmsRole}
                   hiddenTabs={['payment', 'contract']}
                   largeTabs={true}
+                  showOrderTab={hasSettingsAccess(data.cmsRole ?? '')}
                   hideCustomerLink={true}
                 />
               </div>
@@ -260,6 +396,11 @@
         </li>
       {/each}
     </ul>
+    {#if data.hasMore}
+      <div class="load-more" bind:this={moreSentinel}>
+        {#if loadingMore}<span class="skel skel-more" role="status" aria-label="목록 더 불러오는 중"></span>{/if}
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -329,6 +470,24 @@
     font-family: var(--font-en-d-din), var(--font-kr); /* 숫자 전용 폰트 */
     color: var(--cs-text-mid);
   }
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .due-btn {
+    height: 30px;
+    padding: 0 14px;
+    border: none;
+    border-radius: var(--radius-xl);
+    background: rgba(59,47,138,0.08);
+    color: var(--cs-purple);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .due-btn.active { background: var(--cs-purple); color: var(--cs-white); }
   .toolbar-btn {
     display: flex;
     align-items: center;
@@ -351,11 +510,20 @@
 
   .rental-card-list {
     list-style: none;
-    margin: 24px 0 0;
+    margin: 36px 0 0;
     padding: 0 16px 40px;
     display: flex;
     flex-direction: column;
     gap: 36px;
+  }
+  /* 태블릿(아이패드 미니 744px 이상)은 2열 — 한 카드를 펼쳐도 옆 카드는 늘어나지 않는다 */
+  @media (min-width: 744px) {
+    .rental-card-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+      column-gap: 16px;
+    }
   }
 
   .rental-card {
@@ -365,7 +533,37 @@
     overflow: hidden;
     transition: border-color 0.12s;
   }
-  .rental-card.expanded { border-color: var(--cs-purple); }
+  .rental-card.expanded { border-width: 2px; border-color: var(--cs-purple); }
+  /* 링크로 펼친 카드가 상단 고정 GNB 에 가리지 않게 */
+  .rental-card { scroll-margin-top: 90px; }
+
+  .rental-card-summary { cursor: pointer; }
+
+  /* 로딩 스켈레톤 — 맥박 모션은 상품상세 스켈레톤과 같은 값 */
+  .skeleton-card { pointer-events: none; }
+  .skel {
+    display: block;
+    border-radius: var(--radius-sm);
+    background: var(--cs-lilac);
+    animation: skel-pulse 1.5s ease-in-out infinite;
+  }
+  .load-more { min-height: 1px; padding: 0 16px 40px; }
+  .skel-more { height: 120px; border-radius: var(--radius-lg); background: var(--cs-white); }
+  .skel-badge { width: 56px; height: 24px; border-radius: var(--radius-full); }
+  .skel-avatar { width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0; }
+  .skel-name { width: 96px; height: 16px; }
+  .skel-title { width: 200px; height: 16px; }
+  .skel-meta { width: 64px; height: 13px; margin-top: 8px; }
+  .skel-qr { width: 50px; height: 50px; flex-shrink: 0; }
+  .skel-period { width: 230px; max-width: 100%; height: 14px; margin-top: 12px; }
+  .skel-code { width: 100px; height: 12px; margin-top: 10px; }
+  @keyframes skel-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .skel { animation: none; }
+  }
 
   .rental-card-header {
     width: 100%;
@@ -422,6 +620,14 @@
 
   .rental-card-body {
     padding: 10px 16px 16px;
+  }
+
+  .rental-card-customer-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-bottom: 8px;
   }
 
   .rental-card-product-row {

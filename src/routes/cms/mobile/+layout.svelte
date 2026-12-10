@@ -84,7 +84,8 @@
   async function logout(): Promise<void> {
     await unregisterCurrentPushToken()
     await supabase.auth.signOut()
-    goto('/cms/login')
+    // 다시 로그인하면 PC 관리자 화면이 아니라 현장앱으로 돌아오게 한다
+    goto('/cms/login?returnTo=/cms/mobile')
   }
 </script>
 

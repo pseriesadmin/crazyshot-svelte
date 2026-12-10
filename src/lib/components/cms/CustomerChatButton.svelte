@@ -7,8 +7,10 @@
   interface Props {
     userId: string
     size?: number
+    /** 이동할 상담 화면 — 현장앱은 '/cms/mobile/chat' */
+    basePath?: string
   }
-  let { userId, size = 36 }: Props = $props()
+  let { userId, size = 36, basePath = '/cms/chat' }: Props = $props()
   let opening = $state(false)
 
   async function open(e: MouseEvent): Promise<void> {
@@ -23,7 +25,7 @@
         return
       }
       // 지금 화면에서 바로 이동한다 — 다른 탭의 채팅 화면에 넘기면 누른 화면은 그대로라 반응이 없는 것처럼 보였다(2026-12-10)
-      await goto(`/cms/chat?session=${body.sessionId}`)
+      await goto(`${basePath}?session=${body.sessionId}`)
     } catch {
       csToast.error('상담 채팅을 열지 못했습니다.')
     } finally {
