@@ -450,6 +450,20 @@
     return `left:${left}px;width:${width}px;top:${BAR_TOP}px;height:${BAR_H}px;background:${period}${s.bg};color:${s.color};`
   }
 
+  // 주문 1건 = 막대 1개. 조회 구간마다 주문의 대표 예약이 달라질 수 있어, 같은 주문의 이전 대표 막대를 지우고 넣는다
+  function putRow(row: RentalListRow): void {
+    if (row.order_id != null) {
+      for (const [id, r] of rowsMap) if (r.order_id === row.order_id && id !== row.reservation_id) rowsMap.delete(id)
+    }
+    rowsMap.set(row.reservation_id, row)
+  }
+
+  // 묶음 주문 표기 — 대여 목록과 같은 '대표 상품명 외 N건'
+  function productLabel(row: RentalListRow): string {
+    const count = row.order_item_count ?? 1
+    return count > 1 ? `${row.product_name} 외 ${count - 1}건` : row.product_name
+  }
+
   // ── 무한스크롤 — 청크 로드 ───────────────────────────────────────────────
   // 서버 응답: { rows, truncated } — truncated 는 건수 상한(페이지 3장)에도 다 못 받았다는 표시
   async function fetchWindow(from: string, to: string): Promise<{ rows: RentalListRow[]; truncated: boolean } | null> {
@@ -476,7 +490,7 @@
       const prevLeft  = ganttEl?.scrollLeft ?? 0
       const prevWidth = ganttEl?.scrollWidth ?? 0
 
-      for (const r of got.rows) rowsMap.set(r.reservation_id, r)
+      for (const r of got.rows) putRow(r)
 
       if (direction === 'future') {
         loadedTo = to
@@ -520,7 +534,7 @@
         .map((r) => r.reservation_id)
       for (const id of staleIds) rowsMap.delete(id)
     }
-    for (const r of got.rows) rowsMap.set(r.reservation_id, r)
+    for (const r of got.rows) putRow(r)
   }
 
   // ── 스크롤 핸들러 (RAF 쓰로틀 + isLoadingMore 중복 방지) ─────────────────
@@ -666,7 +680,7 @@
                 style={barStyle}
                 data-reservation-code={row.reservation_code ?? ''}
                 onclick={(e) => { tip = null; openDetail(row, e) }}
-                aria-label="{row.reservation_code ?? ''} {row.product_name} {row.customer_name || '이름없음'} {statusLabel} {periodText(row)}{overdue ? ' 반납 연체' : ''}"
+                aria-label="{row.reservation_code ?? ''} {productLabel(row)} {row.customer_name || '이름없음'} {statusLabel} {periodText(row)}{overdue ? ' 반납 연체' : ''}"
                 onpointerenter={(e) => showTip(row, e.clientX, e.clientY)}
                 onpointerleave={() => { tip = null }}
                 onfocus={(e) => showTipForFocus(row, e)}
@@ -675,7 +689,7 @@
                 {#if overdue}<span class="gantt-bar-overdue-dot" aria-hidden="true"></span>{/if}
                 {#if showBadge}<span class="gantt-bar-badge">{statusLabel}</span>{/if}
                 <span class="gantt-bar-text">
-                  <span class="gantt-bar-product">{row.product_name}</span>
+                  <span class="gantt-bar-product">{productLabel(row)}</span>
                   <span class="gantt-bar-sub">{zoomed ? `${periodText(row)} · ` : ''}{showBadge ? (row.customer_name || '이름없음') : `${row.customer_name || '이름없음'} · ${statusLabel}`}</span>
                 </span>
               </button>
@@ -706,7 +720,7 @@
 
 {#if tip}
   <div class="gantt-tip" role="tooltip" style="left:{tip.x}px;{tip.up ? 'bottom' : 'top'}:{tip.y}px;width:{TIP_W}px">
-    <strong>{tip.row.product_name}</strong>
+    <strong>{productLabel(tip.row)}</strong>
     <span>예약 {tip.row.reservation_code ?? '-'}{tip.row.product_code ? ` · 품번 ${tip.row.product_code}` : ''}</span>
     <span>{tip.row.customer_name || '이름없음'} · {STATUS_LABEL[tip.row.status] ?? tip.row.status}{isOverdue(tip.row) ? ' · 반납 연체' : ''}</span>
     <span>수령 {formatMoment(tip.row.rental_start, tip.row.pickup_time)}</span>
