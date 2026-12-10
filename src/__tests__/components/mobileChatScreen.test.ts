@@ -25,4 +25,11 @@ describe('모바일 현장앱 상담채팅', () => {
     expect(read('src/routes/cms/+layout.svelte')).toContain("'/cms/mobile/chat'")
     expect(read('src/routes/cms/chat/+page.server.ts')).toContain('/cms/mobile/chat')
   })
+  it('태블릿(744px 이상)에서는 목록과 대화창을 나란히 보이고 서브 GNB의 목록 버튼은 두지 않는다', () => {
+    const v = read('src/lib/components/chat/AdminChatPanel.svelte')
+    const tablet = v.slice(v.indexOf('@media (min-width: 744px)'))
+    expect(tablet).toContain('.admin-panel.mobile .m-hide { display: flex; }')
+    expect(v).toContain("window.matchMedia('(min-width: 744px)')")
+    expect(v).toContain('mobileChatNav.inSession = !!selectedSession && !splitView')
+  })
 })

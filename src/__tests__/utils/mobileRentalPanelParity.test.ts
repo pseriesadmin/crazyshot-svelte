@@ -58,8 +58,9 @@ describe('모바일 대여현황 패널 — 탭 메뉴', () => {
     expect(panel).toContain('[...hiddenTabs, ...PARTNER_HIDDEN_TABS]')
   })
 
-  it('숨긴 탭이 초기 탭으로 지정돼도 첫 렌더부터 대여정보로 시작한다(첫 프레임에 숨긴 탭이 그려지지 않음)', () => {
-    expect(panel).toMatch(/function startTab\(\)[^{]*\{\s*return initialTab && !effectiveHiddenTabs\.includes\(initialTab\) \? initialTab : 'rental'\s*\}/)
+  it('숨긴 탭이 초기 탭으로 지정돼도 첫 렌더부터 숨기지 않은 기본 탭으로 시작한다(주문정보 탭이 있으면 주문정보, 없으면 대여정보)', () => {
+    expect(panel).toMatch(/if \(initialTab && !effectiveHiddenTabs\.includes\(initialTab\)\) return initialTab/)
+    expect(panel).toMatch(/return showOrderTab \? 'order' : 'rental'/)
     expect(panel).toMatch(/let activeTab\s+= \$state<[^>]*>\(startTab\(\)\)/)
   })
 

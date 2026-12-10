@@ -8,6 +8,7 @@
   import { page } from '$app/state'
   import { csToast } from '$lib/utils/toast'
   import CustomerChatButton from '$lib/components/cms/CustomerChatButton.svelte'
+  import RentalOrderItems from '$lib/components/cms/RentalOrderItems.svelte'
   import { slide } from 'svelte/transition'
   import { RETURN_CHECKLIST_ITEMS } from '$lib/utils/returnNotice'
   import { sanitizeLockerInput, legsFromSelection, selectionFromLegs } from '$lib/utils/lockerFields'
@@ -193,8 +194,11 @@
     hideInspectionApprove?: boolean
     /** 헤더에 대여 고객 상담 채팅 바로가기를 보인다 — 홈 간트·대여 목록 상세(2026-12-10) */
     showChatButton?: boolean
+    /** 모바일 대여현황 전용 — '대여정보' 왼쪽에 상품 대여 항목만 보여 주는 '주문정보' 탭을 둔다 */
+    showOrderTab?: boolean
   }
-  let { row, onclose, onrefresh, stepFilter, isRentalView = false, hideChangeCancelButtons = false, enableQrVerify = false, cmsRole = null, lockerViewRole = null, lockerEditRole = null, inspectionRole = null, hiddenTabs = [], largeTabs = false, hideCustomerLink = false, initialTab, onstatuschange, canChangeOrCancelReservation = true, hideInspectionApprove = false, oncancelled, oninspectionchange, oncancelstate, oncontractsent, showChatButton = false }: Props = $props()
+  let { row, onclose, onrefresh, stepFilter, isRentalView = false, hideChangeCancelButtons = false, enableQrVerify = false, cmsRole = null, lockerViewRole = null, lockerEditRole = null, inspectionRole = null, hiddenTabs = [], largeTabs = false, hideCustomerLink = false, initialTab, onstatuschange, canChangeOrCancelReservation = true, hideInspectionApprove = false, oncancelled, oninspectionchange, oncancelstate, oncontractsent, showChatButton = false, showOrderTab = false }: Props = $props()
+
 
   // RSV-B-B3: 이 derived는 "환불 처리" + "보관함 비밀번호" 두 기능 모두의 권한 게이트이므로
   // canManagePaymentAndLocker 대신 실제 역할을 반영한 이름으로 변경.
@@ -310,10 +314,12 @@
   }
 
   // 최초 마운트 시 활성 탭 — 숨긴 탭(hiddenTabs)이 initialTab 으로 지정돼도 첫 렌더부터 대여정보로 시작한다(sp3 MINOR-1)
-  function startTab(): 'rental' | 'customer' | 'payment' | 'contract' | 'inspection' | 'sms' {
-    return initialTab && !effectiveHiddenTabs.includes(initialTab) ? initialTab : 'rental'
+  function startTab(): 'order' | 'rental' | 'customer' | 'payment' | 'contract' | 'inspection' | 'sms' {
+    if (initialTab && !effectiveHiddenTabs.includes(initialTab)) return initialTab
+    // '주문정보' 탭이 있는 화면(모바일 대여현황)은 그 탭으로 연다
+    return showOrderTab ? 'order' : 'rental'
   }
-  let activeTab   = $state<'rental' | 'customer' | 'payment' | 'contract' | 'inspection' | 'sms'>(startTab())
+  let activeTab   = $state<'order' | 'rental' | 'customer' | 'payment' | 'contract' | 'inspection' | 'sms'>(startTab())
   // 숨긴 탭(hiddenTabs, 모바일 대여현황)은 어떤 경로로도 열리지 않는다 — 초기 탭이나 코드가 숨긴 탭을 가리키면 대여정보로 돌린다
   $effect(() => {
     if (effectiveHiddenTabs.includes(activeTab)) activeTab = 'rental'
@@ -2760,6 +2766,7 @@
   <!-- 탭 -->
   <div class="panel-tabs" class:panel-tabs--large={largeTabs} role="tablist">
     {#each [
+      ...(showOrderTab ? [{ id: 'order', label: '주문정보' }] : []),
       { id: 'rental',   label: '대여정보' },
       { id: 'customer', label: '고객정보' },
       { id: 'payment',  label: '결제정보' },
@@ -2779,6 +2786,10 @@
 
   <!-- 탭 바디 -->
   <div class="panel-body">
+
+    {#if activeTab === 'order'}
+      {#key row.reservation_id}<RentalOrderItems reservationId={row.reservation_id} contractId={row.contract_id} />{/key}
+    {/if}
 
     <!-- ─── Tab 1: 예약정보 ─── -->
     {#if activeTab === 'rental'}
@@ -4766,6 +4777,7 @@
   }
   /* 모바일 대여현황 전용(largeTabs) — 탭 글자 한 사이즈 크게(12→14px) + 볼드(--text-pc-body-14) */
   .panel-tabs--large .tab { font: var(--text-pc-body-14); font-weight: 700; }
+  .panel-tabs--large .tab { padding-inline: 2px; } /* 탭이 하나 늘어(주문정보) 좌우 여백을 줄인다 */
   /* 탭 수량 배지 — 단계 칩 숫자 배지(rentals/+page.svelte .chip-count)·상품 패널 탭 배지와 같은 스타일: 18px 알약·descript-10·red-xlight 면/red 글자 */
   .tab-count-badge {
     display: inline-flex; align-items: center; justify-content: center;
