@@ -1029,7 +1029,7 @@ export const actions: Actions = {
       if (updateError) return fail(500, { error: '수정에 실패했습니다.' })
 
       // §C-2: 기본정보 저장 시 이중언어 병기 패턴 학습 훅 (fire-and-forget)
-      registerCrossLingualCandidatesFromParts([name, brand, caption]).catch(() => {})
+      registerCrossLingualCandidatesFromParts([name, brand, caption], { autoConfirm: true }).catch(() => {})
     }
 
     if (sectionType === 'slug') {
@@ -1287,7 +1287,7 @@ export const actions: Actions = {
 
       // §C-2: 상품설명 저장 시 이중언어 병기 패턴 학습 훅 (fire-and-forget)
       // blocksStr는 Tiptap JSON 원문 — 문자열에 포함된 "한글(영문)" 패턴도 추출 대상
-      registerCrossLingualCandidatesFromParts([keywords.join(' '), blocksStr]).catch(() => {})
+      registerCrossLingualCandidatesFromParts([keywords.join(' '), blocksStr], { autoConfirm: true }).catch(() => {})
     }
 
     if (sectionType === 'manuals') {
@@ -1429,7 +1429,7 @@ export const actions: Actions = {
     }
 
     // 검색 인덱스 대상 필드(name/brand/category/product_caption/content_blocks/slug)를 변경한 경우 즉시 무효화
-    if (['basic', 'slug', 'content'].includes(sectionType ?? '')) {
+    if (['basic', 'slug', 'content', 'specs', 'components'].includes(sectionType ?? '')) {
       invalidateProductSearchCache()
     }
     return { success: true, sectionType }

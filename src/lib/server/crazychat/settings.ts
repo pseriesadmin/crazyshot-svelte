@@ -7,7 +7,7 @@
 //   · 기존 자동답변(auto_reply_settings.enabled·observe_mode)은 이 설정과 무관하게 그대로 동작한다.
 // 저장소: crazychat_settings(서버 전용·RLS 정책 없음, Migration 662). 공개 읽기가 열려 있는 auto_reply_settings와 분리한 이유다.
 
-export type CrazychatFeature = 'query' | 'action' | 'recommend' | 'aiFallback'
+export type CrazychatFeature = 'query' | 'action' | 'spec' | 'recommend' | 'aiFallback'
 export type FeatureMode = 'off' | 'observe' | 'on'
 
 export interface FeatureFlags {
@@ -19,6 +19,8 @@ export interface CrazychatSettings {
   agentEnabled: boolean
   query: FeatureFlags
   action: FeatureFlags
+  /** 상품 사양 질문 답변(등록 사양 그대로) */
+  spec: FeatureFlags
   /** 상품 추천 대화카드(검색 기반, 대여 상품만) */
   recommend: FeatureFlags
   aiFallback: FeatureFlags
@@ -35,9 +37,10 @@ export const HUMAN_ONLY_TOPICS: readonly string[] = Object.freeze([
   'damage', 'cs', 'lost', 'refund', 'cancel', 'legal', 'payment_error', 'personal_info',
 ])
 
-const FEATURE_KEY: Record<CrazychatFeature, 'query' | 'action' | 'recommend' | 'aiFallback'> = {
+const FEATURE_KEY: Record<CrazychatFeature, 'query' | 'action' | 'spec' | 'recommend' | 'aiFallback'> = {
   query: 'query',
   action: 'action',
+  spec: 'spec',
   recommend: 'recommend',
   aiFallback: 'aiFallback',
 }
@@ -49,6 +52,7 @@ export const ALL_OFF: CrazychatSettings = Object.freeze({
   agentEnabled: false,
   query: OFF_FLAGS,
   action: OFF_FLAGS,
+  spec: OFF_FLAGS,
   recommend: OFF_FLAGS,
   aiFallback: OFF_FLAGS,
   aiAllowedCategories: Object.freeze<string[]>([]),
@@ -81,6 +85,7 @@ export function parseCrazychatSettings(row: unknown): CrazychatSettings {
     agentEnabled: isOn(r.agent_enabled),
     query: { enabled: isOn(r.query_enabled), observe: isOn(r.query_observe) },
     action: { enabled: isOn(r.action_enabled), observe: isOn(r.action_observe) },
+    spec: { enabled: isOn(r.spec_enabled), observe: isOn(r.spec_observe) },
     recommend: { enabled: isOn(r.recommend_enabled), observe: isOn(r.recommend_observe) },
     aiFallback: { enabled: isOn(r.ai_fallback_enabled), observe: isOn(r.ai_fallback_observe) },
     aiAllowedCategories: parseCategories(r.ai_allowed_categories),
@@ -142,7 +147,12 @@ async function loadAiAllowedFromCategories(admin: SettingsReader): Promise<strin
 export async function loadCrazychatSettings(admin: SettingsReader): Promise<CrazychatSettings> {
   const BASE_COLS = 'agent_enabled, query_enabled, query_observe, action_enabled, action_observe, ai_fallback_enabled, ai_fallback_observe, ai_allowed_categories'
   try {
-    let { data, error } = await admin.from('crazychat_settings').select(`${BASE_COLS}, recommend_enabled, recommend_observe`).limit(1).maybeSingle()
+    const RECOMMEND_COLS = `${BASE_COLS}, recommend_enabled, recommend_observe`
+    let { data, error } = await admin.from('crazychat_settings').select(`${RECOMMEND_COLS}, spec_enabled, spec_observe`).limit(1).maybeSingle()
+    if (error) {
+      // 사양 답변 컬럼(Migration 904)이 아직 없는 DB에서는 사양 답변만 꺼짐
+      ;({ data, error } = await admin.from('crazychat_settings').select(RECOMMEND_COLS).limit(1).maybeSingle())
+    }
     if (error) {
       // 추천형 컬럼(Migration 669)이 아직 없는 DB에서도 조회·접수·AI는 계속 동작하도록 기본 컬럼만으로 한 번 더 읽는다(추천형은 꺼짐)
       ;({ data, error } = await admin.from('crazychat_settings').select(BASE_COLS).limit(1).maybeSingle())

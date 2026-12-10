@@ -4,8 +4,7 @@
  * find_search_reformulation_pairs RPC(migration 253)가 추출한 "원 검색 0건 → 재검색 성공" 쌍을
  * synonym_group_members에 query_reformulation 출처로 등록합니다.
  *
- * weight=1: cross_lingual_pattern(weight=2)보다 신뢰도가 낮은 행동 신호이므로
- *   더 보수적인 승격 속도 적용 — promote_threshold(기본 3)회 관찰 후 자동 승격.
+ * 승인제(2026-12-10): 행동 신호는 자동 확정하지 않는다 — 후보로만 등록하고 관리자가 확정한다.
  *
  * ⚠️ 이 파일은 서버 전용 ($env/static/private 사용). 클라이언트 번들 포함 금지.
  * ⚠️ registerCrossLingualCandidates(§C)와 달리 scanReformulationCandidates는
@@ -16,10 +15,11 @@
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
-import { SYNONYM_PROMOTE_THRESHOLD } from './synonymLearning'
+import { SYNONYM_APPROVAL_ONLY_THRESHOLD } from './synonymLearning'
 
 // 스캔 파라미터 — TASK.md §G 오탐 방지 장치 6·1번과 일치
-const REFORMULATION_LOOKBACK_DAYS = 30
+// 2026-12-10: 같은 사건을 날마다 다시 세지 않도록 하루치만 읽는다(예약 작업과 동일, Migration 903)
+const REFORMULATION_LOOKBACK_DAYS = 1
 const REFORMULATION_WINDOW_SECONDS = 120
 
 /** find_search_reformulation_pairs RPC 반환 행 타입 */
@@ -49,10 +49,9 @@ export interface ReformulationScanResult {
  *   2. 각 (original_query, reformulated_query) 쌍에 대해:
  *      a. original_query를 canonical term으로 동의어 그룹 찾기/생성
  *      b. reformulated_query를 weight=1로 upsert (source='query_reformulation')
- *         → promote_threshold 도달 시 자동 confirmed 승격
+ *         → 후보(candidate)로만 남는다
  *
- * ⚠️ 동일 페어가 여러 세션에서 반복 관찰될 때마다 occurrence_count가 누적됩니다.
- *    이것이 행동 신호로서 신뢰도를 쌓는 방식입니다.
+ * ⚠️ occurrence_count는 관리자가 후보를 판단할 때 참고하는 관찰 횟수일 뿐입니다.
  *
  * 에러 전파: 개별 페어 처리 실패는 skippedPairs로 집계하되 스캔 자체는 계속합니다.
  *   RPC 자체 실패(DB 연결 오류 등)는 throw해 호출부(관리자 API)에서 500으로 응답합니다.
@@ -103,7 +102,7 @@ export async function scanReformulationCandidates(): Promise<ReformulationScanRe
       await admin.rpc('upsert_synonym_member', {
         p_group_id: groupId,
         p_term: reformulated_query,
-        p_threshold: SYNONYM_PROMOTE_THRESHOLD,
+        p_threshold: SYNONYM_APPROVAL_ONLY_THRESHOLD,
         p_source: 'query_reformulation',
       })
 

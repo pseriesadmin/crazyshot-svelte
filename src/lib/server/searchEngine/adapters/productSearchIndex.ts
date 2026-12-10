@@ -43,6 +43,7 @@ import {
   type ReviewsTextEntry,
 } from './productSearchDocs'
 import { loadNlsearchParams } from './nlsearchParams'
+import { buildSpecProducts, type SpecProduct } from './specKnowledge'
 import { resolveProductIndexConfig } from './nlsearchParamsSchema'
 
 // 기존 import 경로 호환: 순수 로직은 productSearchDocs.ts로 옮겼지만 이 파일에서도 같은 이름으로 내보낸다
@@ -59,6 +60,8 @@ export type ProductSearchProvider = NaturalSearchProvider<ProductDoc> & {
   searchWithCategoryIntent: (query: string, opts?: SearchOptions) => SearchResult<ProductDoc>[]
   /** B-4: 색인된 문서 전체(의미 점수 그림자 계산용 — 읽기 전용) */
   docs: readonly ProductDoc[]
+  /** 상품별 사양·구성품 "항목-값" 목록(크레이지챗 사양 답변·조건 추천용) */
+  specProducts: readonly SpecProduct[]
 }
 
 // ── 모듈 스코프 캐시 (TTL 60초) ──────────────────────────────────────────────
@@ -175,8 +178,9 @@ function withCategoryIntent(
   index: NaturalSearchProvider<ProductDoc>,
   labels: ReadonlyMap<string, string[]>,
   docs: readonly ProductDoc[],
+  specProducts: readonly SpecProduct[] = [],
 ): ProductSearchProvider {
-  return Object.assign(index, { searchWithCategoryIntent: createCategoryIntentSearch(index, labels), docs })
+  return Object.assign(index, { searchWithCategoryIntent: createCategoryIntentSearch(index, labels), docs, specProducts })
 }
 
 // ── L-1: 인덱스 빌드 통계 (정기 점검 cron이 읽음 — 숫자만, 상품명·후기 문구 없음) ──
@@ -275,7 +279,8 @@ async function buildProductSearchIndex(includeOptionOnly: boolean): Promise<Prod
     categoryLabels,
   })
 
-  const built = withCategoryIntent(createIndex<ProductDoc>(indexConfig, docs), categoryLabels, docs)
+  const specProducts = buildSpecProducts(data as Record<string, unknown>[])
+  const built = withCategoryIntent(createIndex<ProductDoc>(indexConfig, docs), categoryLabels, docs, specProducts)
   if (includeOptionOnly) {
     // CMS 색인은 별도 캐시에만 두고, 고객 색인 캐시·점검 통계는 건드리지 않는다
     cachedCmsIndex = built

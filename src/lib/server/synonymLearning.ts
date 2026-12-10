@@ -28,6 +28,10 @@ import { koreanTokenize, koreanProcessTerm } from './searchEngine/core/koreanTok
 // DB RPC upsert_synonym_member의 p_threshold DEFAULT 값과 반드시 일치해야 합니다.
 export const SYNONYM_PROMOTE_THRESHOLD = 3
 
+// 승인제 기준값(2026-12-10): 이 값으로 upsert하면 관찰이 아무리 쌓여도 자동 확정되지 않고 후보로 남는다.
+// 고객 행동·채팅에서 나온 신호에 쓴다 — 확정은 CMS 채팅 QnA "동의어 후보"에서 관리자가 한다.
+export const SYNONYM_APPROVAL_ONLY_THRESHOLD = 1000000
+
 // ── 타입 재수출 ───────────────────────────────────────────────────────────────
 export type { SynonymGroupData }
 

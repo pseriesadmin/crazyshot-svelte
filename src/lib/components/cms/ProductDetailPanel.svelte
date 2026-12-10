@@ -23,6 +23,7 @@
   import ProductManualsEditor from '$lib/components/cms/ProductManualsEditor.svelte'
   import { normalizeManualFiles, type ProductManualFile } from '$lib/utils/productManuals'
   import { productSearchOrFilter } from '$lib/utils/similarNameSuggest'
+  import { fetchSuggestedProductIds, orderByIds } from '$lib/utils/cmsPickerSearch'
   import { buildProductQrPayload, renderQrToCanvas, downloadQrWithLabel } from '$lib/utils/qrIssue'
   import { normalizeKeyValueList, serializeKeyValueList } from '$lib/utils/keyValueList'
   import type { SimilarNameItem } from '$lib/types/cms-similar-name'
@@ -1532,14 +1533,16 @@
     if (!kw) return
     optionSearching = true
     showOptionModal = true
-    const { data, error: err } = await supabase
+    // 자동완성과 같은 검색(동의어·품번·키워드·검색엔진). API 실패 시에만 글자 일치 검색
+    const ids = await fetchSuggestedProductIds(kw)
+    const base = supabase
       .from('products')
       .select<string, ProductSearchRow>('id, name, stock_quantity, image_urls, price_rules(price, duration_type)')
-      .or(productSearchOrFilter(kw))
       .eq('is_active', true)
       .is('deleted_at', null)
       .is('parent_product_id', null)
-      .limit(20)
+    const { data: found, error: err } = await (ids ? base.in('id', ids) : base.or(productSearchOrFilter(kw))).limit(20)
+    const data = found && ids ? orderByIds(found, ids) : found
     optionSearching = false
     if (err) { csToast.error('상품 검색 중 오류가 발생했습니다.'); return }
     optionResults = (data ?? []).map((p) => ({
@@ -1733,14 +1736,16 @@
     if (!kw) return
     bundleSearching = true
     showBundleModal = true
-    const { data, error: err } = await supabase
+    // 자동완성과 같은 검색(동의어·품번·키워드·검색엔진). API 실패 시에만 글자 일치 검색
+    const ids = await fetchSuggestedProductIds(kw)
+    const base = supabase
       .from('products')
       .select<string, ProductSearchRow>('id, name, stock_quantity, image_urls, price_rules(price, duration_type)')
-      .or(productSearchOrFilter(kw))
       .eq('is_active', true)
       .is('deleted_at', null)
       .is('parent_product_id', null)
-      .limit(20)
+    const { data: found, error: err } = await (ids ? base.in('id', ids) : base.or(productSearchOrFilter(kw))).limit(20)
+    const data = found && ids ? orderByIds(found, ids) : found
     bundleSearching = false
     if (err) { csToast.error('상품 검색 중 오류가 발생했습니다.'); return }
     bundleResults = (data ?? []).map((p) => ({

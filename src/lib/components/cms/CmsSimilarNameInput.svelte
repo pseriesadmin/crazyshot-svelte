@@ -143,6 +143,17 @@
     return items
   }
 
+  /** 상품 검색 제안 API(자체 검색엔진 포함). 실패하면 빈 목록 — 기존 글자 일치 결과만 쓴다 */
+  async function fetchEngineItems(kw: string, signal: AbortSignal): Promise<SimilarNameItem[]> {
+    try {
+      const params = new URLSearchParams({ q: kw, limit: String(limit) })
+      const res = await fetch(`/api/cms/products/search-suggestions?${params}`, { signal })
+      return res.ok ? ((await res.json()) as SimilarNameItem[]) : []
+    } catch {
+      return []
+    }
+  }
+
   // RTN-2: signal 파라미터로 stale-response 감지 (signal.aborted 시 상태 업데이트 생략)
   async function fetchSuggestions(kw: string, signal: AbortSignal): Promise<void> {
     if (source === 'brand') {
@@ -161,7 +172,13 @@
         suggestOpen = false
         return
       }
-      suggestions = dedupeBrandRows((data ?? []) as { id: string; brand: string | null; category: string | null }[])
+      let brandRows = (data ?? []) as { id: string; brand: string | null; category: string | null }[]
+      // 글자가 맞는 브랜드가 없으면(예: '소니' ↔ 'Sony') 검색엔진·동의어로 찾은 상품의 브랜드를 제안
+      if (brandRows.length === 0) {
+        brandRows = (await fetchEngineItems(kw, signal)).map((r) => ({ id: r.id, brand: r.brand, category: r.category }))
+        if (signal.aborted) return
+      }
+      suggestions = dedupeBrandRows(brandRows)
       // 검색은 실행됐으므로(minChars 통과) 0건이어도 레이어를 열어 "검색 결과가 없습니다" 노출
       suggestOpen = true
       suggestIdx = -1
@@ -221,7 +238,15 @@
       suggestOpen = false
       return
     }
-    suggestions = (data ?? []) as SimilarNameItem[]
+    let nameItems = (data ?? []) as SimilarNameItem[]
+    // 글자 일치가 적으면 검색엔진(동의어·키워드)이 찾은 상품 이름을 뒤에 덧붙인다
+    if (nameItems.length <= 3) {
+      const seen = new Set(nameItems.map((r) => r.id))
+      const extra = (await fetchEngineItems(kw, signal)).filter((r) => !seen.has(r.id) && r.id !== excludeId)
+      if (signal.aborted) return
+      nameItems = [...nameItems, ...extra].slice(0, limit)
+    }
+    suggestions = nameItems
     // 검색은 실행됐으므로(minChars 통과) 0건이어도 레이어를 열어 "검색 결과가 없습니다" 노출
     suggestOpen = true
     suggestIdx = -1
