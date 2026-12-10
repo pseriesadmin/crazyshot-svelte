@@ -40,6 +40,12 @@ describe('모바일 대여목록 — 수령·반납 즉시 전환', () => {
     expect(page).toContain('if (href === page.url.pathname + page.url.search) return')
   })
 
+  it('묶인 카드는 PC 와 같이 "외 N건"·"일부 진행"을 보이고, QR 은 대표 상품 자신의 상태를 쓴다', () => {
+    expect(page).toContain('외 {row.order_item_count - 1}건')
+    expect(page).toContain('{#if row.status_mixed}')
+    expect(page).toContain('status: row.own_status ?? row.status')
+  })
+
   it('보기 전환 이동에는 전체 화면 로딩을 켜지 않는다', () => {
     const guard = layout.slice(layout.indexOf('beforeNavigate('), layout.indexOf('isNavigating = true'))
     expect(guard).toContain("'/cms/mobile/rentals'")

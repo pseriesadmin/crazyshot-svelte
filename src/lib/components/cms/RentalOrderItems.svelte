@@ -6,8 +6,51 @@
   import type { ContractLineItem } from '$lib/types/contract-module'
   import { normalizeContractSpecs, type ContractSpecRow } from '$lib/utils/contractSpecs'
 
-  interface Props { reservationId: number; contractId?: string | null }
-  let { reservationId, contractId = null }: Props = $props()
+  interface MethodInfo { label: string; needsAddress: boolean }
+  interface Props {
+    reservationId: number
+    contractId?: string | null
+    userId?: string | null
+    account?: string | null
+    pickup?: MethodInfo | null
+    dropoff?: MethodInfo | null
+  }
+  let { reservationId, contractId = null, userId = null, account = null, pickup = null, dropoff = null }: Props = $props()
+
+  // 회원코드·주소는 목록과 따로 받는다 — 실패해도 상품 목록은 보이고 값만 '-' 로 남는다
+  let memberCode = $state<string | null>(null)
+  let pickupAddress = $state<string | null>(null)
+  let returnAddress = $state<string | null>(null)
+
+  $effect(() => {
+    const uid = userId
+    memberCode = null
+    if (!uid) return
+    const controller = new AbortController()
+    fetch(`/api/cms/customers/${uid}/summary`, { signal: controller.signal })
+      .then(async (res) => {
+        if (res.ok) memberCode = ((await res.json()) as { member_code?: string | null } | null)?.member_code ?? null
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  })
+
+  $effect(() => {
+    const id = reservationId
+    pickupAddress = null
+    returnAddress = null
+    if (!pickup?.needsAddress && !dropoff?.needsAddress) return
+    const controller = new AbortController()
+    fetch(`/api/cms/reservations/${id}/request-notes`, { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) return
+        const d = (await res.json()) as { pickup_address?: string | null; return_address?: string | null }
+        pickupAddress = d.pickup_address ?? null
+        returnAddress = d.return_address ?? null
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  })
 
   let items = $state<ContractLineItem[]>([])
   let specs = $state<ContractSpecRow[]>([])
@@ -64,6 +107,20 @@
   })
 </script>
 
+<div class="order-head">
+  <p class="member">{account ?? '-'}<span class="member-code">{memberCode ?? '-'}</span></p>
+  <div class="methods">
+    {#if pickup}<span class="method-badge">수령 · {pickup.label}</span>{/if}
+    {#if dropoff}<span class="method-badge">반납 · {dropoff.label}</span>{/if}
+  </div>
+  {#if pickup?.needsAddress}
+    <p class="address"><span>수령 주소</span>{pickupAddress ?? '-'}</p>
+  {/if}
+  {#if dropoff?.needsAddress}
+    <p class="address"><span>반납 주소</span>{returnAddress ?? '-'}</p>
+  {/if}
+</div>
+
 {#if status === 'loading'}
   <p class="state">불러오는 중…</p>
 {:else if status === 'error'}
@@ -115,6 +172,22 @@
 {/if}
 
 <style>
+  .order-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+  .order-head p { margin: 0; overflow-wrap: anywhere; }
+  .member { display: flex; flex-wrap: wrap; gap: 2px 10px; font: var(--text-m-script-14B); color: var(--cs-text); }
+  .member-code { font-family: var(--font-en-d-din), var(--font-kr); color: var(--cs-text-mid); }
+  .methods { display: flex; flex-wrap: wrap; gap: 6px; }
+  .method-badge {
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    background: rgba(59, 47, 138, 0.08);
+    color: var(--cs-purple);
+    font: var(--text-m-script-12);
+    font-weight: 700;
+    line-height: 1.6;
+  }
+  .address { display: flex; gap: 10px; font: var(--text-m-script-14B); font-weight: 400; color: var(--cs-text); }
+  .address span { flex-shrink: 0; color: var(--cs-text-mid); font-weight: 700; }
   .order-items { width: 100%; border-collapse: collapse; table-layout: fixed; }
   th {
     padding: 8px 4px;

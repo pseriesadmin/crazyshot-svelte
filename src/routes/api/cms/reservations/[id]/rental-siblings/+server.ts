@@ -67,7 +67,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
   const { data: rows, error: rowsErr } = await admin
     .from('rental_reservations')
     .select(`
-      id, reservation_code, status, start_date, end_date, pickup_method, return_method,
+      id, product_id, reservation_code, status, start_date, end_date, pickup_method, return_method,
       payment_confirmed_at, tracking_number,
       products!rental_reservations_product_id_fkey(name, product_code, category, image_urls, parent_product_id)
     `)
@@ -88,6 +88,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     } | null
     return {
       reservationId:     r.id as number,
+      productId:         r.product_id as string | null, // 옛 방식 QR(/qr/product/{id}) 매칭용
       reservationCode:   r.reservation_code as string | null,
       status:            r.status as string,
       rentalStart:       r.start_date as string | null,
