@@ -5,8 +5,9 @@ import { readFileSync } from 'node:fs'
 describe('홈 간트 상세 카드 헤더', () => {
   const gantt = readFileSync('src/lib/components/cms/dashboard/CmsDashboardGantt.svelte', 'utf8')
   const panel = readFileSync('src/lib/components/cms/RentalDetailPanel.svelte', 'utf8')
-  it('간트 오버레이 안에서만 .panel-label·.panel-status 를 숨긴다', () => {
-    expect(gantt).toMatch(/\.gantt-detail-overlay :global\(\.panel-label\),\s*\.gantt-detail-overlay :global\(\.panel-status\)\s*\{\s*display:\s*none;/)
+  it('상세 팝오버 안에서만 .panel-label·.panel-status 를 숨긴다', () => {
+    const popover = readFileSync('src/lib/components/cms/RentalDetailPopover.svelte', 'utf8')
+    expect(popover).toMatch(/\.gantt-detail-overlay :global\(\.panel-label\),\s*\.gantt-detail-overlay :global\(\.panel-status\)\s*\{\s*display:\s*none;/)
   })
   it('공용 패널 자체는 라벨·배지를 계속 그린다(예약대여현황 등 다른 화면 무영향)', () => {
     expect(panel).toContain('<span class="panel-label">대여</span>')
@@ -36,9 +37,9 @@ describe('홈 간트 월 헤더 높이', () => {
 
 describe('홈 간트 막대 안쪽 여백', () => {
   const gantt = readFileSync('src/lib/components/cms/dashboard/CmsDashboardGantt.svelte', 'utf8')
-  it('막대 안쪽 여백은 위아래 4px·좌우 12px 이고 box-sizing 이 border-box 로 고정돼 폭·높이가 늘어나지 않는다', () => {
+  it('막대 안쪽 여백은 위아래 8px·좌우 12px 이고 box-sizing 이 border-box 로 고정돼 폭·높이가 늘어나지 않는다', () => {
     const rule = /\.gantt-bar \{([^}]*)\}/.exec(gantt)?.[1] ?? ''
-    expect(rule).toMatch(/padding:\s*4px 12px/)
+    expect(rule).toMatch(/padding:\s*8px 12px/)
     expect(rule).toMatch(/box-sizing:\s*border-box/)
   })
 })

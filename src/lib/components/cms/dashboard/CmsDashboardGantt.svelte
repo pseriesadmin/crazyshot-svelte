@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
-  import { fly } from 'svelte/transition'
+  import { flushSync, tick, untrack } from 'svelte'
   import { SvelteMap } from 'svelte/reactivity'
-  import RentalDetailPanel from '$lib/components/cms/RentalDetailPanel.svelte'
+  import RentalDetailPopover from '$lib/components/cms/RentalDetailPopover.svelte'
   import type { RentalListRow } from '../../../../routes/cms/reservation/+page.server'
   import { assignLanes } from '$lib/utils/ganttLanes'
+  import { ZOOM_LEVELS, barSpan, formatMoment, stepLevel, todayWidth, widthForText, xToDay, dayToX } from '$lib/utils/ganttZoom'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
   import type { SuggestPickerOption } from '$lib/types/suggest-picker'
 
@@ -18,10 +18,13 @@
   // ── 레이아웃 상수 ─────────────────────────────────────────────────────────
   const COL_W      = 100  // px — 1일 컬럼 너비
   const BADGE_MIN_W = 150 // 막대 폭이 이 값 이상일 때만 왼쪽 상태 배지를 둔다(1일 막대 92px 에서는 배지가 글자 자리를 거의 다 차지해 둘째 줄 '고객 · 상태'로 대신한다)
-  const TODAY_COL_FACTOR = 2 // 오늘 컬럼은 일반 컬럼의 이 배수로 넓힌다(2026-11-27, Stephen) — 오늘 일정 막대가 가장 많이 읽히는 칸이라 글자 여유를 준다
-  const TODAY_EXTRA = COL_W * (TODAY_COL_FACTOR - 1) // 오늘 컬럼이 추가로 차지하는 너비
-  const ROW_H      = 52   // px — 데이터 행 높이
-  const BAR_H      = 40   // px — 막대 높이(2줄: 상품명 / 고객·상태)
+  // 오늘 컬럼 2배(2026-11-27, Stephen)는 최소 단계에만 — 확대하면 시간 눈금이 맞도록 다른 날과 같아진다(ganttZoom.todayWidth)
+  const ZOOM_MS = 320        // 단계 전환(자석) 애니메이션 길이
+  const ZOOM_LOCK_MS = 120   // 전환 직후 휠 관성으로 두 단계를 건너뛰지 않게 막는 시간
+  const WHEEL_STEP = 60      // 이 만큼 굴려야 한 단계
+  const PINCH_STEP = 24      // 트랙패드 모으기·벌리기(ctrlKey)는 값이 작다
+  const ROW_H      = 64   // px — 데이터 행 높이
+  const BAR_H      = 52   // px — 막대 높이(2줄: 상품명 / 고객·상태)
   const BAR_TOP    = Math.round((ROW_H - BAR_H) / 2)  // 막대 수직 중앙
   const TRIGGER_D  = 10   // 끝에서 이 일수 이내로 오면 다음 청크를 미리 로드(가장자리에 닿기 전에 불러와 빈 화면 대기를 없앤다)
   const MAX_SPAN_D = 365  // 오늘 기준 과거·미래로 불러올 수 있는 최대 일수(끝없는 로드·행 증가 방지)
@@ -49,7 +52,7 @@
   // 2026-08-13 Stephen "선택한 위치에 노출해" 피드백)
   let anchorRect    = $state<{ top: number; bottom: number; left: number; right: number } | null>(null)
   let isLoadingMore = $state(false)
-  let ganttEl: HTMLDivElement | null = null
+  let ganttEl = $state.raw<HTMLDivElement | null>(null)
   // 브라우저 창 높이에 맞춘 간트 영역 높이(px) — 0이면 아직 측정 전(SSR·첫 렌더)이라 예약 건수 기준 높이를 쓴다.
   // 창을 키우면 빈 그리드 줄이 더 채워지고, 줄이면 영역 안 세로 스크롤로 전환된다.
   let availH = $state(0)
@@ -73,24 +76,53 @@
   let lanes = $derived(assignLanes([...rowsMap.values()].filter(matchesStatusFilter), loadedFrom, loadedTo))
 
   // 오늘 컬럼 위치·가로폭 배율 — 오늘이 불러온 범위 안에 있을 때만 넓힌다.
-  // colX(i) = i번째 날짜 칸의 왼쪽 X. 오늘보다 뒤 칸은 오늘 컬럼이 넓어진 만큼(TODAY_EXTRA) 밀린다.
+  // colX(i) = i번째 날짜 칸의 왼쪽 X. 오늘보다 뒤 칸은 오늘 컬럼이 넓어진 만큼 밀린다(ganttZoom.dayToX).
   let todayIdx = $derived(todayStr >= loadedFrom && todayStr <= loadedTo ? dayIndex(todayStr, loadedFrom) : null)
+  // ── 확대·축소 ─────────────────────────────────────────────────────────────
+  let zoomLevel = $state(0)
+  let dayW = $state(ZOOM_LEVELS[0].dayW) // 전환 중에는 단계 사이 값
+  let units = $derived(ZOOM_LEVELS[zoomLevel].units)
+  let zoomed = $derived(zoomLevel > 0)
+  let todayW = $derived(todayWidth(dayW))
+  let viewLeft = $state(0)
+  let viewW = $state(0)
   function colX(i: number): number {
-    return i * COL_W + (todayIdx !== null && i > todayIdx ? TODAY_EXTRA : 0)
+    return dayToX(i, dayW, todayIdx)
+  }
+  function cellW(i: number): number {
+    return i === todayIdx ? todayW : dayW
+  }
+  // 시간 눈금은 화면 근처의 날짜 칸에만 그린다(불러온 날짜가 많아도 칸 수가 늘지 않게)
+  function nearView(i: number): boolean {
+    const w = viewW || 1280
+    const x = colX(i)
+    return x + cellW(i) >= viewLeft - w && x <= viewLeft + w * 2
+  }
+  function tickLabel(n: number): string {
+    if (units === 2) return n === 1 ? '오전 12시' : '오후 24시'
+    return String(n)
   }
   // 오늘 컬럼 X 좌표 (로드된 범위 안에 있을 때만)
   let todayX = $derived(todayIdx !== null ? colX(todayIdx) : null)
   // 격자 트랙 전체 너비(오늘 컬럼이 있으면 그만큼 더 넓다)
-  let trackW = $derived(days.length * COL_W + (todayIdx !== null ? TODAY_EXTRA : 0))
-  // 격자 세로선: 오늘 컬럼 앞·뒤를 따로 그려 넓어진 오늘 칸에서도 100px 격자가 어긋나지 않게 한다
-  const GRID_LINES = `repeating-linear-gradient(to right, var(--cs-lilac) 0, var(--cs-lilac) 1px, transparent 1px, transparent ${COL_W}px)`
-  let gridStyle = $derived(
-    todayX === null
-      ? `background-image:${GRID_LINES};`
-      : `background-image:${GRID_LINES},${GRID_LINES};background-repeat:no-repeat,no-repeat;` +
-        `background-size:${todayX}px 100%,${Math.max(0, trackW - todayX - COL_W * TODAY_COL_FACTOR)}px 100%;` +
-        `background-position:0 0,${todayX + COL_W * TODAY_COL_FACTOR}px 0;`
-  )
+  let trackW = $derived(colX(days.length))
+  // 격자 세로선: 날짜 경계(확대하면 2px) + 확대 단계의 시간 눈금. 오늘 컬럼 앞·뒤를 따로 그려 넓어진 오늘 칸에서도 격자가 어긋나지 않게 한다
+  function lines(period: number, width: number, color: string): string {
+    return `repeating-linear-gradient(to right, ${color} 0, ${color} ${width}px, transparent ${width}px, transparent ${period}px)`
+  }
+  let gridStyle = $derived.by(() => {
+    const layers = [lines(dayW, zoomed ? 2 : 1, 'var(--cs-lilac)')]
+    if (zoomed) layers.push(lines(dayW / units, 1, 'var(--cs-lilac)'))
+    if (todayX === null || zoomed) {
+      return `background-image:${layers.join(',')};background-size:100% 100%;`
+    }
+    const after = todayX + todayW
+    return (
+      `background-image:${layers[0]},${layers[0]};background-repeat:no-repeat,no-repeat;` +
+      `background-size:${todayX}px 100%,${Math.max(0, trackW - after)}px 100%;` +
+      `background-position:0 0,${after}px 0;`
+    )
+  })
 
   // 레인이 적어도 최소 MIN_LANE_ROWS 줄은 격자 라인으로 채워 흰 빈 화면을 막고, 창 높이가 크면 그 높이를 채울 만큼 빈 줄을 더 둔다(availH 측정 전에는 0)
   let viewportRowSlots = $derived(availH > HEADER_H ? Math.ceil((availH - HEADER_H) / ROW_H) : 0)
@@ -248,7 +280,6 @@
   }
 
   // ── 상세 패널 오픈 — 클릭 지점(라벨셀 또는 막대) 옆에 앵커 ────────────────
-  const POPOVER_W = 440
   function openDetail(row: RentalListRow, e: MouseEvent) {
     selectedRow = row
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -267,33 +298,6 @@
     if (latest && latest !== selectedRow) selectedRow = latest
   })
 
-  // 클릭 지점 우측에 기본 노출, 화면 밖으로 넘치면 좌측으로 뒤집고, 상하좌우 뷰포트 안으로 클램프
-  // ⚠️ QA 지적(2026-08-13, GATE E 2차 [이슈A]): 세로 클램핑이 top만 고정값(vh-120)으로
-  // 방어해 패널 실제 높이(콘텐츠에 따라 가변, max-height:80vh)를 고려하지 못해 뷰포트 하단을
-  // 넘칠 수 있었음(기본 15줄 패딩으로 화면 하단부 행 클릭이 흔해진 상황과 맞물려 실사용
-  // 리스크 있음) — 클릭 지점이 화면 하단 절반이면 위로 펼치는 방향으로 뒤집고, 각 방향의
-  // "실제 남은 공간"을 max-height로 명시해 넘침 자체를 구조적으로 차단
-  let popoverStyle = $derived.by(() => {
-    if (!anchorRect) return ''
-    const vw = window.innerWidth
-    const vh = window.innerHeight
-    const MARGIN = 16
-
-    let left = anchorRect.right + 12
-    if (left + POPOVER_W > vw - MARGIN) left = anchorRect.left - POPOVER_W - 12
-    left = Math.max(MARGIN, Math.min(left, vw - POPOVER_W - MARGIN))
-
-    const openUpward = anchorRect.top > vh / 2
-    if (openUpward) {
-      const bottom = Math.max(MARGIN, vh - anchorRect.bottom)
-      const maxHeight = Math.max(200, anchorRect.bottom - MARGIN)
-      return `left:${left}px; bottom:${bottom}px; width:${POPOVER_W}px; max-height:${maxHeight}px;`
-    }
-    const top = Math.max(MARGIN, anchorRect.top)
-    const maxHeight = Math.max(200, vh - top - MARGIN)
-    return `left:${left}px; top:${top}px; width:${POPOVER_W}px; max-height:${maxHeight}px;`
-  })
-
   // ── 막대 스타일 계산 ──────────────────────────────────────────────────────
   // 막대의 가로 위치·폭 — 로드 범위 안으로 잘라 계산한다(범위 밖이면 null)
   function barGeom(row: RentalListRow): { left: number; width: number } | null {
@@ -308,16 +312,131 @@
     const ei = dayIndex(ce, loadedFrom)
     if (si > ei) return null
 
-    const left  = colX(si) + 4
-    const width = colX(ei + 1) - colX(si) - 8
-    if (width <= 0) return null
-    return { left, width }
+    // 확대 단계에서는 수령·반납 시각 위치에 맞춘다. 잘린 쪽은 하루 끝까지 채운다
+    return barSpan({
+      si,
+      ei,
+      pickup: cs === row.rental_start ? row.pickup_time : null,
+      ret: ce === row.rental_end ? row.return_time : null,
+      dayW,
+      todayIdx,
+    })
   }
 
-  function getBarStyle(row: RentalListRow): string | null {
+  // 실제로 그리는 막대 — 확대 단계에서는 글자를 담은 채 함께 커진다(같은 줄의 다음 예약 앞까지)
+  // timeW — 글자를 담느라 넓힌 막대에서 실제 대여시간이 차지하는 폭(진한 색으로 표시)
+  type BarGeom = { left: number; width: number; timeW?: number }
+  function drawnGeom(row: RentalListRow, next: RentalListRow | undefined): BarGeom | null {
     const geom = barGeom(row)
+    if (!geom || !zoomed) return geom
+    const nextLeft = next ? (barGeom(next)?.left ?? null) : null
+    const width = widthForText({ ...geom, dayW, nextLeft })
+    return { left: geom.left, width, timeW: width > geom.width ? geom.width : undefined }
+  }
+
+  function periodText(row: RentalListRow): string {
+    return `${formatMoment(row.rental_start, row.pickup_time)} → ${formatMoment(row.rental_end, row.return_time)}`
+  }
+
+  // ── 말풍선 도움말 — 막대에서 줄여 보이는 내용을 모두 보여준다(CmsHelpBubble 과 같은 모양, 막대는 절대 위치라 감쌀 수 없어 화면 고정) ──
+  const TIP_W = 280
+  let tip = $state.raw<{ row: RentalListRow; x: number; y: number; up: boolean } | null>(null)
+  function showTip(row: RentalListRow, x: number, y: number) {
+    const up = y > window.innerHeight - 180
+    tip = { row, x: Math.max(8, Math.min(x, window.innerWidth - TIP_W - 8)), y: up ? window.innerHeight - y + 12 : y + 16, up }
+  }
+  function showTipForFocus(row: RentalListRow, e: FocusEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    showTip(row, r.left, r.bottom)
+  }
+
+  // ── 스크롤 확대·축소 — ⌘/Ctrl+스크롤(트랙패드 벌리기 포함), 날짜 머리줄 위에서는 스크롤만으로 ──
+  let zoomRaf = 0
+  let zoomGuard: ReturnType<typeof setTimeout> | undefined
+  let zoomBusy = false
+  let wheelSum = 0
+
+  /** 커서 아래의 시점이 제자리에 있도록 1일 칸 너비를 바꾼다 */
+  function zoomTo(level: number, cursorX: number) {
+    if (!ganttEl || level === zoomLevel) return
+    const el = ganttEl
+    const baseFrom = loadedFrom
+    const anchor = xToDay(el.scrollLeft + cursorX, dayW, todayIdx)
+    const startW = dayW
+    const targetW = ZOOM_LEVELS[level].dayW
+    zoomLevel = level
+    tip = null
+    selectedRow = null
+    anchorRect = null
+    zoomBusy = true
+
+    const apply = (w: number) => {
+      dayW = Math.max(ZOOM_LEVELS[0].dayW, w)
+      flushSync()
+      // 전환 중에 과거 날짜가 불러와지면 날짜 번호가 밀리므로 시작일 차이를 더한다
+      el.scrollLeft = dayToX(anchor + dayIndex(baseFrom, loadedFrom), dayW, todayIdx) - cursorX
+      viewLeft = el.scrollLeft
+    }
+    // 화면이 가려져 프레임이 멈추면 타이머가 마무리한다(중간 너비에 머물지 않게). 마무리는 한 번만
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(zoomGuard)
+      cancelAnimationFrame(zoomRaf)
+      apply(targetW)
+      setTimeout(() => { zoomBusy = false; wheelSum = 0; checkEdges() }, ZOOM_LOCK_MS)
+    }
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { finish(); return }
+
+    let t0: number | null = null
+    const frame = (t: number) => {
+      t0 ??= t
+      const p = Math.min(1, (t - t0) / ZOOM_MS)
+      if (p >= 1) { finish(); return }
+      // 목표를 살짝 지나쳤다가 달라붙는 자석 모션
+      const q = p - 1
+      const eased = 1 + 2.2 * q * q * q + 1.2 * q * q
+      apply(startW + (targetW - startW) * eased)
+      zoomRaf = requestAnimationFrame(frame)
+    }
+    zoomRaf = requestAnimationFrame(frame)
+    zoomGuard = setTimeout(finish, ZOOM_MS + 200)
+  }
+
+  function handleWheel(e: WheelEvent) {
+    if (!ganttEl) return
+    const onDayHeader = (e.target as HTMLElement).closest?.('.gantt-day-row') !== null
+    const modified = e.ctrlKey || e.metaKey
+    if (!modified && !(onDayHeader && Math.abs(e.deltaY) > Math.abs(e.deltaX))) return
+    e.preventDefault()
+    if (zoomBusy) return
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : 1)
+    if (Math.sign(delta) !== Math.sign(wheelSum)) wheelSum = 0
+    wheelSum += delta
+    // 마우스 휠 한 칸은 deltaY 가 아주 작게(4 안팎) 들어오는 환경이 있다 — wheelDelta 120 단위면 한 칸으로 보고 바로 한 단계
+    const notch = Math.abs((e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY ?? 0) >= 120
+    if (!notch && Math.abs(wheelSum) < (e.ctrlKey ? PINCH_STEP : WHEEL_STEP)) return
+    const next = stepLevel(zoomLevel, wheelSum < 0 ? 1 : -1)
+    wheelSum = 0
+    zoomTo(next, e.clientX - ganttEl.getBoundingClientRect().left)
+  }
+
+  // 브라우저 기본 확대(⌘/Ctrl+스크롤)를 막아야 해서 passive: false 로 직접 연결한다
+  $effect(() => {
+    const el = ganttEl
+    if (!el) return
+    el.addEventListener('wheel', handleWheel, { passive: false })
+    return () => {
+      el.removeEventListener('wheel', handleWheel)
+      cancelAnimationFrame(zoomRaf)
+      clearTimeout(zoomGuard)
+    }
+  })
+
+  function getBarStyle(row: RentalListRow, geom: BarGeom | null): string | null {
     if (!geom) return null
-    const { left, width } = geom
+    const { left, width, timeW } = geom
 
     // 이미 지난 예약(종료일 < 오늘)은 상태와 무관하게 회색 톤으로 차별화한다(2026-11-27, Stephen 제안).
     // 기존 완료·반납완료 막대와 같은 회색 토큰을 재사용하고, 반납 연체(미반납)의 빨간 테두리·점은 그대로 둬 경고가 묻히지 않게 한다.
@@ -325,7 +444,24 @@
     const s = isPast
       ? { bg: 'rgba(102,102,102,0.10)', color: 'var(--cs-text-mid)' }
       : (STATUS_STYLE[row.status] ?? { bg: 'rgba(102,102,102,0.10)', color: 'var(--cs-text-mid)' })
-    return `left:${left}px;width:${width}px;top:${BAR_TOP}px;height:${BAR_H}px;background:${s.bg};color:${s.color};`
+    const period = timeW === undefined
+      ? ''
+      : `linear-gradient(to right, color-mix(in srgb, ${s.color} 30%, transparent) ${timeW}px, transparent ${timeW}px), `
+    return `left:${left}px;width:${width}px;top:${BAR_TOP}px;height:${BAR_H}px;background:${period}${s.bg};color:${s.color};`
+  }
+
+  // 주문 1건 = 막대 1개. 조회 구간마다 주문의 대표 예약이 달라질 수 있어, 같은 주문의 이전 대표 막대를 지우고 넣는다
+  function putRow(row: RentalListRow): void {
+    if (row.order_id != null) {
+      for (const [id, r] of rowsMap) if (r.order_id === row.order_id && id !== row.reservation_id) rowsMap.delete(id)
+    }
+    rowsMap.set(row.reservation_id, row)
+  }
+
+  // 묶음 주문 표기 — 대여 목록과 같은 '대표 상품명 외 N건'
+  function productLabel(row: RentalListRow): string {
+    const count = row.order_item_count ?? 1
+    return count > 1 ? `${row.product_name} 외 ${count - 1}건` : row.product_name
   }
 
   // ── 무한스크롤 — 청크 로드 ───────────────────────────────────────────────
@@ -354,7 +490,7 @@
       const prevLeft  = ganttEl?.scrollLeft ?? 0
       const prevWidth = ganttEl?.scrollWidth ?? 0
 
-      for (const r of got.rows) rowsMap.set(r.reservation_id, r)
+      for (const r of got.rows) putRow(r)
 
       if (direction === 'future') {
         loadedTo = to
@@ -398,12 +534,12 @@
         .map((r) => r.reservation_id)
       for (const id of staleIds) rowsMap.delete(id)
     }
-    for (const r of got.rows) rowsMap.set(r.reservation_id, r)
+    for (const r of got.rows) putRow(r)
   }
 
   // ── 스크롤 핸들러 (RAF 쓰로틀 + isLoadingMore 중복 방지) ─────────────────
   function checkEdges() {
-    if (!ganttEl || isLoadingMore) return
+    if (!ganttEl || isLoadingMore || zoomBusy) return
     const { scrollLeft, clientWidth, scrollWidth } = ganttEl
     const TRIGGER = COL_W * TRIGGER_D
 
@@ -415,6 +551,11 @@
   }
 
   function handleScroll() {
+    tip = null
+    if (ganttEl) {
+      viewLeft = ganttEl.scrollLeft
+      viewW = ganttEl.clientWidth
+    }
     if (rafPending || isLoadingMore) return
     rafPending = true
     requestAnimationFrame(() => {
@@ -432,6 +573,7 @@
 
   <div
     class="gantt-scroll"
+    class:gantt-zoomed={zoomed}
     style="height:{scrollAreaHeight}px"
     bind:this={ganttEl}
     onscroll={handleScroll}
@@ -444,7 +586,7 @@
       <div class="gantt-month-row">
         <div class="gantt-month-headers">
           {#each monthGroups as group (group.key)}
-            <div class="gantt-month-header" style="width:{group.count * COL_W + (todayIdx !== null && group.key === todayStr.slice(0, 7) ? TODAY_EXTRA : 0)}px">
+            <div class="gantt-month-header" style="width:{group.count * dayW + (todayIdx !== null && group.key === todayStr.slice(0, 7) ? todayW - dayW : 0)}px">
               <span class="gantt-month-label">{group.label}</span>
             </div>
           {/each}
@@ -485,13 +627,20 @@
       <div class="gantt-day-row">
         <!-- 날짜 헤더 -->
         <div class="gantt-day-headers" style="min-width:{trackW}px">
-          {#each days as day (day)}
+          {#each days as day, di (day)}
             <div
               class="gantt-day-header"
               class:gantt-today={day === todayStr}
-              style="width:{day === todayStr ? COL_W * TODAY_COL_FACTOR : COL_W}px"
+              style="width:{day === todayStr ? todayW : dayW}px"
             >
-              {formatDayHeader(day)}
+              <span class="gantt-day-label">{formatDayHeader(day)}</span>
+              {#if zoomed && nearView(di)}
+                <span class="gantt-ticks" aria-hidden="true">
+                  {#each Array.from({ length: units }, (_, n) => n + 1) as n (n)}
+                    <span class="gantt-tick">{tickLabel(n)}</span>
+                  {/each}
+                </span>
+              {/if}
             </div>
           {/each}
         </div>
@@ -510,17 +659,18 @@
           {#if todayX !== null}
             <div
               class="gantt-today-col"
-              style="left:{todayX}px;width:{COL_W * TODAY_COL_FACTOR}px;height:{ROW_H}px"
+              style="left:{todayX}px;width:{todayW}px;height:{ROW_H}px"
             ></div>
           {/if}
 
           <!-- 예약 막대 -->
-          {#each lane as row (row.reservation_id)}
-            {@const barStyle = getBarStyle(row)}
+          {#each lane as row, ri (row.reservation_id)}
+            {@const geom = drawnGeom(row, lane[ri + 1])}
+            {@const barStyle = getBarStyle(row, geom)}
             {#if barStyle}
               {@const overdue = isOverdue(row)}
               {@const statusLabel = STATUS_LABEL[row.status] ?? row.status}
-              {@const showBadge = (barGeom(row)?.width ?? 0) >= BADGE_MIN_W}
+              {@const showBadge = (geom?.width ?? 0) >= BADGE_MIN_W}
               <button
                 class="gantt-bar"
                 class:gantt-bar-overdue={overdue}
@@ -529,15 +679,18 @@
                 aria-current={selectedRow?.reservation_id === row.reservation_id ? 'true' : undefined}
                 style={barStyle}
                 data-reservation-code={row.reservation_code ?? ''}
-                onclick={(e) => openDetail(row, e)}
-                title="{row.reservation_code ?? ''} · {row.product_name} — {row.customer_name || '이름없음'} ({statusLabel}){overdue ? ' — 반납 연체' : ''}"
-                aria-label="{row.reservation_code ?? ''} {row.product_name} {row.customer_name || '이름없음'} {statusLabel}{overdue ? ' 반납 연체' : ''}"
+                onclick={(e) => { tip = null; openDetail(row, e) }}
+                aria-label="{row.reservation_code ?? ''} {productLabel(row)} {row.customer_name || '이름없음'} {statusLabel} {periodText(row)}{overdue ? ' 반납 연체' : ''}"
+                onpointerenter={(e) => showTip(row, e.clientX, e.clientY)}
+                onpointerleave={() => { tip = null }}
+                onfocus={(e) => showTipForFocus(row, e)}
+                onblur={() => { tip = null }}
               >
                 {#if overdue}<span class="gantt-bar-overdue-dot" aria-hidden="true"></span>{/if}
                 {#if showBadge}<span class="gantt-bar-badge">{statusLabel}</span>{/if}
                 <span class="gantt-bar-text">
-                  <span class="gantt-bar-product">{row.product_name}</span>
-                  <span class="gantt-bar-sub">{showBadge ? (row.customer_name || '이름없음') : `${row.customer_name || '이름없음'} · ${statusLabel}`}</span>
+                  <span class="gantt-bar-product">{productLabel(row)}</span>
+                  <span class="gantt-bar-sub">{zoomed ? `${periodText(row)} · ` : ''}{showBadge ? (row.customer_name || '이름없음') : `${row.customer_name || '이름없음'} · ${statusLabel}`}</span>
                 </span>
               </button>
             {/if}
@@ -556,7 +709,7 @@
           {#if todayX !== null}
             <div
               class="gantt-today-col"
-              style="left:{todayX}px;width:{COL_W * TODAY_COL_FACTOR}px;height:{ROW_H}px"
+              style="left:{todayX}px;width:{todayW}px;height:{ROW_H}px"
             ></div>
           {/if}
         </div>
@@ -564,6 +717,16 @@
     {/each}
   </div>
 </div>
+
+{#if tip}
+  <div class="gantt-tip" role="tooltip" style="left:{tip.x}px;{tip.up ? 'bottom' : 'top'}:{tip.y}px;width:{TIP_W}px">
+    <strong>{productLabel(tip.row)}</strong>
+    <span>예약 {tip.row.reservation_code ?? '-'}{tip.row.product_code ? ` · 품번 ${tip.row.product_code}` : ''}</span>
+    <span>{tip.row.customer_name || '이름없음'} · {STATUS_LABEL[tip.row.status] ?? tip.row.status}{isOverdue(tip.row) ? ' · 반납 연체' : ''}</span>
+    <span>수령 {formatMoment(tip.row.rental_start, tip.row.pickup_time)}</span>
+    <span>반납 {formatMoment(tip.row.rental_end, tip.row.return_time)}</span>
+  </div>
+{/if}
 
 <!-- RentalDetailPanel — 기존 절대경로 폼 액션 그대로 재사용 (새 서버 액션 불필요).
      /cms/reservation·/cms/rentals는 리스트+디테일 flex 분할 레이아웃(.detail-panel-wrap{flex:6})
@@ -573,18 +736,14 @@
      옆에 뜨는 앵커 팝오버로 교체(openDetail()이 클릭 지점 좌표를 캡처해 popoverStyle로 위치
      계산, 화면 밖으로 넘치면 반대쪽으로 뒤집고 뷰포트 안으로 클램프). -->
 {#if selectedRow}
-  <div class="gantt-detail-overlay" style={popoverStyle} transition:fly={{ y: 8, duration: 160 }}>
-    <!-- cmsRole 미전달 시 패널이 매니저 이상 전용 조회(두발히어로 배송정보 등)를 건너뛰어 운송장이 반영되지 않았다(2026-11-27). 예약 전환 시 이전 카드 상태가 남지 않도록 {#key} -->
-    {#key selectedRow.reservation_id}
-      <RentalDetailPanel
-        row={selectedRow}
-        {cmsRole}
-        onclose={() => { selectedRow = null; anchorRect = null }}
-        onrefresh={refetchCurrentWindow}
-        isRentalView={selectedRow.status !== 'hold'}
-      />
-    {/key}
-  </div>
+  <RentalDetailPopover
+    row={selectedRow}
+    {anchorRect}
+    {cmsRole}
+    showChatButton
+    onclose={() => { selectedRow = null; anchorRect = null }}
+    onrefresh={refetchCurrentWindow}
+  />
 {/if}
 
 <style>
@@ -738,6 +897,41 @@
     padding: 0 4px;
   }
 
+  /* 확대 단계 — 날짜 + 시간 눈금 2줄. 날짜는 칸 안에서 화면 왼쪽에 붙어 따라온다 */
+  .gantt-zoomed .gantt-day-header {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0;
+  }
+
+  .gantt-day-label {
+    white-space: nowrap;
+  }
+
+  .gantt-zoomed .gantt-day-label {
+    position: sticky;
+    left: 8px;
+    align-self: flex-start;
+    padding-left: 8px;
+    line-height: 20px;
+    font-weight: 700;
+  }
+
+  .gantt-ticks {
+    display: flex;
+    height: 20px;
+  }
+
+  .gantt-tick {
+    flex: 1;
+    min-width: 0;
+    padding-right: 4px;
+    text-align: right;
+    font-size: 10px;
+    line-height: 20px;
+    box-shadow: inset -1px 0 0 var(--cs-lilac);
+  }
+
   .gantt-day-header.gantt-today {
     background: rgba(59, 47, 138, 0.06);
     color: var(--cs-purple);
@@ -775,17 +969,48 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    padding: 4px 12px; /* 막대 안쪽 여백 — 좌우 8→12px, 위아래 4px 추가(2026-11-27, Stephen). 2줄 글자(약 29px)가 높이 40px 안에 들어가는 값 */
+    padding: 8px 12px; /* 막대 안쪽 여백 — 위아래 4→8px, 글자 한 단계 확대(2026-12-10, Stephen). 2줄 글자(약 34px)가 높이 52px 안에 들어가는 값 */
     box-sizing: border-box; /* 인라인 width/height 가 여백·테두리를 포함하도록 고정 */
     border-radius: 6px;
     border: none;
     cursor: pointer;
     overflow: hidden;
-    font: var(--text-pc-script-12);
+    font: var(--text-pc-body-14);
+    font-weight: 400;
     white-space: nowrap;
     transition: filter 0.15s, transform 0.12s;
     text-align: left;
     min-height: 28px;
+  }
+
+  /* 확대하면 긴 막대의 글자가 화면 왼쪽에 붙어 따라온다(overflow: clip 은 sticky 를 막지 않는다) */
+  .gantt-zoomed .gantt-bar {
+    overflow: clip;
+    padding: 8px;
+  }
+
+  .gantt-zoomed .gantt-bar-text {
+    position: sticky;
+    left: 8px;
+    flex: 0 1 auto;
+  }
+
+  /* 말풍선 도움말 — CmsHelpBubble 과 같은 색·글꼴 */
+  .gantt-tip {
+    position: fixed;
+    z-index: 300;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-sizing: border-box;
+    padding: 8px 12px;
+    border-radius: var(--cms-radius-sm);
+    background: var(--cs-dark);
+    color: var(--cs-white);
+    font: var(--text-pc-script-12);
+    font-weight: 500;
+    line-height: 1.5;
+    pointer-events: none;
   }
 
   .gantt-bar:hover {
@@ -852,7 +1077,7 @@
     padding: 2px 8px;
     border-radius: var(--radius-full);
     background: rgba(255, 255, 255, 0.7);
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 700;
     line-height: 1.3;
     white-space: nowrap;
@@ -865,30 +1090,10 @@
   }
 
   .gantt-bar-sub {
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 400;
     opacity: 0.8;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  /* ── 상세 패널 오버레이 — 우측 고정 드로어 ─────────────────────────────── */
-  /* RentalDetailPanel 자체는 포지셔닝이 없는(height:100%) 순수 콘텐츠 박스라
-     감싸는 컨테이너가 반드시 필요(§위 주석 참고) */
-  /* left/top/width는 popoverStyle(script)에서 클릭 지점 기준으로 인라인 계산해 지정 */
-  .gantt-detail-overlay {
-    position: fixed;
-    max-height: 80vh;
-    overflow-y: auto;
-    z-index: 200;
-    border-radius: var(--cms-radius-md);
-    box-shadow: 0 8px 32px rgba(16, 11, 50, 0.18);
-  }
-
-  /* 홈 간트 상세 카드 헤더 최소 구성(2026-11-27, Stephen): '대여' 라벨은 불필요, 상태 배지는 바로 아래 여정 스텝퍼가 같은 상태를 이미 보여주므로 숨긴다.
-     (좁은 카드에서 배지 글자가 세로로 꺾여 100px 높이로 늘어나던 문제 해소 — 공용 패널은 다른 화면에서 그대로 노출) */
-  .gantt-detail-overlay :global(.panel-label),
-  .gantt-detail-overlay :global(.panel-status) {
-    display: none;
   }
 </style>

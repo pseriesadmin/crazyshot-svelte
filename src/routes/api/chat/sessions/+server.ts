@@ -86,6 +86,13 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 
   const rows = data ?? []
 
+  // 딥링크(?session=)의 상담이 최근 목록 밖이면 함께 내려준다 — 없으면 상담 화면에서 선택되지 않는다
+  const include = url.searchParams.get('include')
+  if (include && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(include) && !rows.some((s) => s.id === include)) {
+    const { data: target } = await admin.from('chat_sessions').select('*').eq('id', include).maybeSingle()
+    if (target) rows.push(target)
+  }
+
   // 세션별 마지막 메시지 조회 — 전용 DB 함수(Migration #856)로 세션마다 '고객에게 보이는 마지막 메시지' 1건만 가져온다.
   // (예전에는 모든 메시지를 한 번에 가져와 JS에서 세션별 첫 건을 골랐는데, 한 번에 가져오는 행 수가 1,000건으로 제한돼
   //  메시지가 많으면 오래된 세션의 마지막 메시지가 오지 않아 카드 미리보기가 비었다 — 2026-11-27.)

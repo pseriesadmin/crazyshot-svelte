@@ -42,6 +42,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
       p_per_page:         PER_PAGE,
       p_exclude_statuses: ['cancelled', 'draft'],
       p_date_overlap:     true, // 구간 경계에 걸친 예약·이미 종료된 예약 바까지 노출(#860)
+      p_group_by_order:   true, // 주문 1건(예약코드 1개) = 막대 1개
     })
     if (error) return json({ error: error.message }, { status: 500 })
     const got = (data ?? []) as Array<{ total_count?: number | string | null }>

@@ -7,6 +7,7 @@
   import { goto } from '$app/navigation'
   import { page } from '$app/state'
   import { csToast } from '$lib/utils/toast'
+  import CustomerChatButton from '$lib/components/cms/CustomerChatButton.svelte'
   import { slide } from 'svelte/transition'
   import { RETURN_CHECKLIST_ITEMS } from '$lib/utils/returnNotice'
   import { sanitizeLockerInput, legsFromSelection, selectionFromLegs } from '$lib/utils/lockerFields'
@@ -190,8 +191,10 @@
     canChangeOrCancelReservation?: boolean
     /** 헤더 [반납 검수 승인] 숨김 — '검수' 칩 목록(이슈 검수중)에서는 [완료 처리(추가청구)]가 완료까지 처리하므로 승인 버튼을 두지 않는다(2026-11-12) */
     hideInspectionApprove?: boolean
+    /** 헤더에 대여 고객 상담 채팅 바로가기를 보인다 — 홈 간트·대여 목록 상세(2026-12-10) */
+    showChatButton?: boolean
   }
-  let { row, onclose, onrefresh, stepFilter, isRentalView = false, hideChangeCancelButtons = false, enableQrVerify = false, cmsRole = null, lockerViewRole = null, lockerEditRole = null, inspectionRole = null, hiddenTabs = [], largeTabs = false, hideCustomerLink = false, initialTab, onstatuschange, canChangeOrCancelReservation = true, hideInspectionApprove = false, oncancelled, oninspectionchange, oncancelstate, oncontractsent }: Props = $props()
+  let { row, onclose, onrefresh, stepFilter, isRentalView = false, hideChangeCancelButtons = false, enableQrVerify = false, cmsRole = null, lockerViewRole = null, lockerEditRole = null, inspectionRole = null, hiddenTabs = [], largeTabs = false, hideCustomerLink = false, initialTab, onstatuschange, canChangeOrCancelReservation = true, hideInspectionApprove = false, oncancelled, oninspectionchange, oncancelstate, oncontractsent, showChatButton = false }: Props = $props()
 
   // RSV-B-B3: 이 derived는 "환불 처리" + "보관함 비밀번호" 두 기능 모두의 권한 게이트이므로
   // canManagePaymentAndLocker 대신 실제 역할을 반영한 이름으로 변경.
@@ -2600,6 +2603,9 @@
   <!-- 패널 헤더 -->
   <div class="panel-header" class:panel-header-joined={showHeaderJourney}>
     <div class="panel-title-wrap">
+      {#if showChatButton && row.user_id}
+        <CustomerChatButton userId={row.user_id} />
+      {/if}
       <span class="panel-label">대여</span>
       <span class="panel-id">{row.status === 'draft' ? `임시-${row.reservation_id}` : reservationCode()}</span>
       {#key row.status}<span class="panel-status">{rowStatusLabel}</span>{/key}
@@ -2607,7 +2613,7 @@
         <span class="payment-contract-badge">결제완료 · 계약대기</span>
       {/if}
     </div>
-    <div class="panel-header-actions">
+    <div class="panel-header-actions" class:panel-header-actions--chat={showChatButton}>
       {#if row.status === 'hold' && !isRentalView}
         <!-- 승인하기·거부 — 하단 액션 영역과 동일 동작을 헤더에도 중복 배치(헤더 버튼 규격 .btn-header-action 그대로) -->
         <form method="POST" action="/cms/reservation?/approveReservation" use:enhance={approveEnhance}>
@@ -3310,7 +3316,7 @@
       <div class="info-section">
         <div class="info-row">
           <span class="info-label">대여기간</span>
-          <span class="info-value">{formatDate(row.rental_start)} ~ {formatDate(row.rental_end)}</span>
+          <span class="info-value">{formatDate(row.rental_start)}{row.pickup_time ? ' ' + row.pickup_time : ''} ~ {formatDate(row.rental_end)}{row.return_time ? ' ' + row.return_time : ''}</span>
         </div>
         <div class="info-row">
           <span class="info-label">대여일수</span>

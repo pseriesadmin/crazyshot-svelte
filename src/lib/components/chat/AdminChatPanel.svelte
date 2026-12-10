@@ -10,6 +10,8 @@
   import { mobileChatNav } from '$lib/stores/mobileChatNav.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import CustomerDetailPanel from './CustomerDetailPanel.svelte'
+  import RentalDetailPopover from '$lib/components/cms/RentalDetailPopover.svelte'
+  import { page } from '$app/state'
   import BookmarkListView from './BookmarkListView.svelte'
   import GuestMergeModal from './GuestMergeModal.svelte'
   import RentalDetailPanel from '$lib/components/cms/RentalDetailPanel.svelte'
@@ -348,6 +350,28 @@
 
   // 'coupon' 전용
   let ctaModalCoupons = $state<UserCouponCard[]>([])
+
+  // 고객 정보의 '최근 예약'을 누르면 홈 간트와 같은 상세 팝오버를 연다(2026-12-10)
+  let reservationPopup = $state<{ id: number; anchor: DOMRect; userId: string | null; row: CtaModalRentalRow | null } | null>(null)
+
+  async function openReservationFromList(reservationId: number, anchor: DOMRect): Promise<void> {
+    reservationPopup = { id: reservationId, anchor, userId: selectedUserId, row: null }
+    await refetchReservationPopup()
+  }
+
+  async function refetchReservationPopup(): Promise<void> {
+    const id = reservationPopup?.id
+    if (id == null) return
+    const res = await fetch(`/api/cms/reservations/${id}/detail`).catch(() => null)
+    const row = res?.ok ? ((await res.json()).row as CtaModalRentalRow | undefined) : undefined
+    if (reservationPopup?.id !== id) return
+    if (!row) {
+      csToast.error('예약 정보를 불러오지 못했습니다.')
+      reservationPopup = null
+      return
+    }
+    reservationPopup.row = row
+  }
 
   async function loadCtaModalRow(reservationId: number): Promise<void> {
     ctaModalLoading = true
@@ -723,7 +747,9 @@
     const startedAt = Date.now()
     const { sessions, error } = await loadAdminSessions()
     if (error) return
-    setSessions(mergeFetchedSessions(chatStore.sessions, sessions, startedAt, { arrivedAt: sessionArrivedAt, excludeIds: deletedSessionIds }))
+    const merged = mergeFetchedSessions(chatStore.sessions, sessions, startedAt, { arrivedAt: sessionArrivedAt, excludeIds: deletedSessionIds })
+    const kept = chatStore.sessions.filter((s) => openedFromSearch.has(s.id) && !merged.some((m) => m.id === s.id))
+    setSessions([...merged, ...kept])
   }
   // 재조회 예약 — 먼저 예약된 짧은 재조회는 늦추지 않고, 더 늦게 요청된 재조회(긴급 배지 반영 등)도 앞선 실행 뒤에 한 번 더 실행한다
   const refetchScheduler = createRefetchScheduler(() => { void refreshSessionsFromServer() })
@@ -850,12 +876,67 @@
   let chatSortOptions = $derived(CHAT_SORT_OPTIONS[filterTab])
   let chatSortCurrent = $derived(chatSortOptions.find((o) => o.value === chatSortMode[filterTab]) ?? chatSortOptions[0])
   let chatSortChanged = $derived(chatSortCurrent.value !== chatDefaultSort(filterTab))
-  function setChatSort(value: ChatSortMode) {
-    if (chatSortOptions.some((o) => o.value === value)) chatSortMode[filterTab] = value
+  function nextChatSort() {
+    const idx = chatSortOptions.findIndex((o) => o.value === chatSortCurrent.value)
+    chatSortMode[filterTab] = chatSortOptions[(idx + 1) % chatSortOptions.length].value
   }
 
+  // ── 상담 목록 검색 — 전체 상담을 서버에서 찾는다(목록은 최근 100건만 불러오므로) ──
+  let searchQuery = $state('')
+  let searchResults = $state<ChatSession[]>([])
+  let searchState = $state<'idle' | 'loading' | 'done' | 'error'>('idle')
+  let searching = $derived(searchQuery.trim() !== '')
+  // 검색 결과에서 연 상담은 최근 100건 밖이어도 목록 재조회에 사라지지 않게 기억해 둔다
+  const openedFromSearch = new Set<string>()
+  // 이미 불러온 상담은 실시간으로 갱신되는 값을 우선 보여주고, 삭제한 상담은 뺀다
+  let searchedSessions = $derived(
+    searchResults
+      .filter((r) => !deletedSessionIds.has(r.id) || chatStore.sessions.some((s) => s.id === r.id))
+      .map((r) => chatStore.sessions.find((s) => s.id === r.id) ?? r)
+  )
+  let listSource = $derived(searching ? searchedSessions : chatStore.sessions)
+  let sortLabelText = $derived(searching ? '정확도순' : chatSortCurrent.label)
+
+  $effect(() => {
+    const q = searchQuery.trim()
+    if (!q) { searchResults = []; searchState = 'idle'; return }
+    searchState = 'loading'
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/cms/chat/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ q }),
+          signal: controller.signal,
+        })
+        if (!res.ok) throw new Error('search failed')
+        const { sessions } = (await res.json()) as { sessions: ChatSession[] }
+        searchResults = sessions
+        searchState = 'done'
+      } catch {
+        if (controller.signal.aborted) return
+        searchResults = []
+        searchState = 'error'
+      }
+    }, 300)
+    return () => { clearTimeout(timer); controller.abort() }
+  })
+
+  // 검색 결과 카드가 아직 목록에 없으면 목록에 넣은 뒤 연다
+  function handleSelectListSession(session: ChatSession): void {
+    if (!chatStore.sessions.some((s) => s.id === session.id)) {
+      openedFromSearch.add(session.id)
+      upsertSession(session)
+    }
+    handleSelectSession(session.id)
+  }
+
+  // 검색 중에는 서버가 정한 정확도순을 그대로 쓴다(탭별 정렬은 검색을 지우면 다시 적용)
   let filteredSessions = $derived(
-    sortChatSessions(chatStore.sessions.filter((s) => s.status === filterTab), filterTab, chatSortCurrent.value)
+    searching
+      ? searchedSessions.filter((s) => s.status === filterTab)
+      : sortChatSessions(chatStore.sessions.filter((s) => s.status === filterTab), filterTab, chatSortCurrent.value)
   )
 
   let selectedSession = $derived(
@@ -1614,28 +1695,45 @@
           aria-selected={filterTab === tab}
         >
           {STATUS_LABEL[tab]}
-          <span class="tab-count" class:count-open={tab === 'open'} class:count-etc={tab !== 'open'}>{chatStore.sessions.filter(s => s.status === tab).length}</span>
+          <span class="tab-count" class:count-open={tab === 'open'} class:count-etc={tab !== 'open'}>{listSource.filter(s => s.status === tab).length}</span>
         </button>
       {/each}
     </div>
 
     <div class="chat-sort-row">
-      <select
-        class="chat-sort-select"
-        class:chat-sort-changed={chatSortChanged}
-        aria-label="정렬"
-        value={chatSortCurrent.value}
-        disabled={chatSortOptions.length < 2}
-        onchange={(e) => setChatSort(e.currentTarget.value as ChatSortMode)}
+      <!-- 정렬 — cms-uiux.md §7-13 순환식 단일 버튼 -->
+      <button
+        type="button"
+        class="sort-btn"
+        onclick={nextChatSort}
+        disabled={searching || chatSortOptions.length < 2}
+        aria-label="정렬: {sortLabelText}"
+        title={sortLabelText}
       >
-        {#each chatSortOptions as opt (opt.value)}
-          <option value={opt.value}>{opt.value === chatDefaultSort(filterTab) ? `${opt.label} (기본)` : opt.label}</option>
-        {/each}
-      </select>
+        <svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30" fill="none" aria-hidden="true">
+          <rect width="30" height="30" rx="15" fill={chatSortChanged && !searching ? 'rgba(59,47,138,0.08)' : '#F6F6F6'}/>
+          <path d="M12.999 12V21L9 16.7651M17 18V9L21 13.2349"
+            stroke={chatSortChanged && !searching ? '#3B2F8A' : '#AAAAAA'}
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="sort-label" class:sort-label-active={chatSortChanged && !searching}>{sortLabelText}</span>
+      </button>
+    </div>
+
+    <div class="chat-search-row">
+      <input
+        type="search"
+        class="chat-search-input"
+        bind:value={searchQuery}
+        maxlength="100"
+        placeholder="이름·대화 단어·최초 일시 검색"
+        aria-label="채팅 목록 검색"
+        autocomplete="off"
+      />
     </div>
 
     <ul class="session-list" role="listbox" aria-label="채팅 세션 목록">
-      {#if filterTab === 'open'}
+      {#if filterTab === 'open' && !searching}
         {#each agentRequests as req (req.id)}
           <li>
             <div
@@ -1683,8 +1781,12 @@
           </li>
         {/each}
       {/if}
-      {#if filteredSessions.length === 0}
-        {#if (pendingInquiries.length === 0 && agentRequests.length === 0) || filterTab !== 'open'}
+      {#if searching && searchState !== 'done'}
+        <li class="empty-sessions" aria-live="polite">{searchState === 'error' ? '검색에 실패했어요' : '검색 중…'}</li>
+      {:else if filteredSessions.length === 0}
+        {#if searching}
+          <li class="empty-sessions" aria-live="polite">검색 결과 없음</li>
+        {:else if (pendingInquiries.length === 0 && agentRequests.length === 0) || filterTab !== 'open'}
           <li class="empty-sessions">세션 없음</li>
         {/if}
       {:else}
@@ -1694,8 +1796,8 @@
               class="session-card"
               class:selected={session.id === selectedSessionId}
               class:flash={flashingSessionIds.has(session.id)}
-              onclick={() => handleSelectSession(session.id)}
-              onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleSelectSession(session.id) }}
+              onclick={() => handleSelectListSession(session)}
+              onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleSelectListSession(session) }}
               role="option"
               tabindex="0"
               aria-selected={session.id === selectedSessionId}
@@ -1951,6 +2053,7 @@
             onrequestdoc={handleRequestDoc}
             {requestingDocType}
             onclose={mobile ? () => { showMobileInfo = false } : undefined}
+            onopenreservation={openReservationFromList}
           />
         </div>
 
@@ -2219,6 +2322,16 @@
   </div>
 {/if}
 
+{#if reservationPopup?.row && reservationPopup.userId === selectedUserId}
+  <RentalDetailPopover
+    row={reservationPopup.row}
+    anchorRect={reservationPopup.anchor}
+    cmsRole={page.data.cmsRole}
+    onclose={() => (reservationPopup = null)}
+    onrefresh={refetchReservationPopup}
+  />
+{/if}
+
 <style>
   .admin-panel {
     display: flex;
@@ -2297,20 +2410,25 @@
   }
   .refresh-btn:hover { color: var(--cs-dark); }
 
-  /* 탭별 정렬 셀렉트 */
-  .chat-sort-row { display: flex; justify-content: flex-end; padding: 8px 12px; }
-  .chat-sort-select {
-    background: var(--cs-surface-gray);
+  /* 탭별 정렬 — cms-uiux.md §7-13 순환식 단일 버튼 */
+  .chat-sort-row { display: flex; justify-content: flex-end; padding: 6px 12px; }
+  .sort-btn {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    background: none;
     border: none;
-    border-radius: var(--radius-sm);
-    padding: 8px 10px;
-    font: var(--text-pc-script-12);
-    color: var(--cs-text);
     cursor: pointer;
+    padding: 0;
+    min-height: 44px;
+    justify-content: center;
+    transition: opacity 0.12s;
   }
-  .chat-sort-select:focus { outline: 2px solid var(--cs-focus-ring); outline-offset: -2px; }
-  .chat-sort-changed { color: var(--cs-purple); }
-  .chat-sort-select:disabled { cursor: default; color: var(--cs-text-mid); }
+  .sort-btn:hover { opacity: 0.75; }
+  .sort-btn:disabled { cursor: default; opacity: 1; }
+  .sort-label { font: var(--text-pc-script-12); color: var(--cs-text-light); white-space: nowrap; line-height: 1; }
+  .sort-label-active { color: var(--cs-purple); }
 
   .filter-tabs {
     display: flex;
@@ -2358,6 +2476,23 @@
   }
   .tab-count.count-open { background: var(--cs-red-badge); color: var(--cs-white); opacity: 0.85; }
   .tab-count.count-etc  { background: var(--cs-lilac); color: var(--cs-purple); }
+
+  .chat-search-row {
+    padding: 0 16px;
+  }
+  /* cms-uiux.md §7-7 .f-input — 면(fill) 입력, 테두리 없음 */
+  .chat-search-input {
+    width: 100%;
+    min-height: 44px;
+    background: var(--cs-surface-gray);
+    border: none;
+    border-radius: var(--radius-sm);
+    padding: 10px 16px;
+    font: var(--text-pc-body-14);
+    color: var(--cs-text);
+  }
+  .chat-search-input::placeholder { color: var(--cs-text-light); }
+  .chat-search-input:focus { outline: 2px solid var(--cs-focus-ring); outline-offset: -2px; }
 
   .session-list {
     flex: 1;

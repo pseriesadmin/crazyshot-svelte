@@ -78,7 +78,7 @@ describe.skipIf(!process.env.CS_COMPONENT_TEST)('간트 과거 스크롤', () =>
     expect(first.querySelector('.gantt-bar-product')?.textContent).toBe('n')
     expect(first.querySelector('.gantt-bar-badge')?.textContent).toBe('계약완료') // 2일(192px) 막대: 왼쪽 상태 배지
     expect(first.querySelector('.gantt-bar-sub')?.textContent).toBe('a')
-    expect(first.getAttribute('title')).toContain('CS21')
+    expect(first.getAttribute('aria-label')).toContain('CS21')
     // 줄 수는 최소 줄(8) 이상으로 채워진다
     expect(target.querySelectorAll('.gantt-row').length).toBeGreaterThanOrEqual(8)
     unmount(app); target.remove()
