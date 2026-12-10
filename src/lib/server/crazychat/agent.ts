@@ -10,6 +10,7 @@
 
 import { runAiFallback } from './ai-fallback'
 import { runCrazychatRecommend } from './recommend-runner'
+import { runCrazychatSpec } from './spec-runner'
 import { sendPushToUser } from '$lib/server/push'
 import type { ChatMessage } from '$lib/types/chat'
 import type { DocGateRow } from '$lib/utils/docApproval'
@@ -141,7 +142,7 @@ export async function runCrazychatQuery(
 
 /**
  * 크레이지챗 진입점 — 고객 메시지 처리 API가 빠른답변 뒤·AI 단계 앞에서 한 번 호출한다.
- * 순서: 관리자 응대 중이면 즉시 종료 → 설정을 한 번만 읽고 → 조회형 → 접수형 → 추천형(상품 카드) → AI 폴백(S4, 기본 꺼짐·관찰 모드는 기록만).
+ * 순서: 관리자 응대 중이면 즉시 종료 → 설정을 한 번만 읽고 → 조회형 → 접수형 → 사양 답변 → 추천형(상품 카드) → AI 폴백(S4, 기본 꺼짐·관찰 모드는 기록만).
  * 둘 다 처리하지 못하면 handled:false — 호출부가 기존 흐름(대기 안내 등)을 그대로 이어간다. 어떤 실패도 던지지 않는다.
  */
 export async function runCrazychatAgent(
@@ -157,6 +158,8 @@ export async function runCrazychatAgent(
     if (queried.handled) return queried
     const acted = await runCrazychatAction(admin, ctx, withSettings)
     if (acted.handled) return acted
+    const specced = await runCrazychatSpec(admin, ctx, withSettings)
+    if (specced.handled) return specced
     const recommended = await runCrazychatRecommend(admin, ctx, withSettings)
     if (recommended.handled) return recommended
     return await runAiFallback(admin, ctx, withSettings)

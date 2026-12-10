@@ -12,7 +12,7 @@ import type { RequestHandler } from './$types'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import { extractBilingualPairs } from '$lib/server/searchEngine/core/crossLingualPatternExtractor'
-import { SYNONYM_PROMOTE_THRESHOLD } from '$lib/server/synonymLearning'
+import { SYNONYM_APPROVAL_ONLY_THRESHOLD, SYNONYM_PROMOTE_THRESHOLD } from '$lib/server/synonymLearning'
 
 const BATCH_SIZE = 500
 
@@ -23,7 +23,9 @@ const BATCH_SIZE = 500
  * 이렇게 하면 ReturnType<typeof createClient>의 제네릭 불일치 없이
  * 정확한 런타임 타입(SupabaseClient<any>)을 사용할 수 있습니다.
  */
-async function registerPairsFromText(text: string): Promise<number> {
+async function registerPairsFromText(text: string, autoConfirm = false): Promise<number> {
+  // 상품 등록정보만 자동 확정 — 채팅·상담기록은 후보로만(2026-12-10 승인제)
+  const threshold = autoConfirm ? SYNONYM_PROMOTE_THRESHOLD : SYNONYM_APPROVAL_ONLY_THRESHOLD
   const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
   const pairs = extractBilingualPairs(text)
   let registered = 0
@@ -39,7 +41,7 @@ async function registerPairsFromText(text: string): Promise<number> {
         await admin.rpc('upsert_synonym_member', {
           p_group_id: groupId,
           p_term: term,
-          p_threshold: SYNONYM_PROMOTE_THRESHOLD,
+          p_threshold: threshold,
           p_source: 'cross_lingual_pattern',
         })
       }
@@ -89,7 +91,7 @@ export const POST: RequestHandler = async ({ locals }) => {
 
     for (const p of products as ProductRow[]) {
       const text = [p.name, p.brand, p.product_caption].filter(Boolean).join(' ')
-      pairsRegistered += await registerPairsFromText(text)
+      pairsRegistered += await registerPairsFromText(text, true)
       processedProducts++
     }
     if (products.length < BATCH_SIZE) break

@@ -17,6 +17,7 @@
  * 기존 칸·기존 boost·토크나이저(core/)는 건드리지 않는다 — 새 칸을 "더하는" 방식이라 어떤 상품의 점수도 내려가지 않는다.
  */
 
+import { unitSearchVariants } from '../core/specFacts'
 import { stripTrailingParticle } from '../core/koreanTokenizer'
 import { DEFAULT_COMPOUND_HEADS } from '../core/compoundQuery'
 import type { NaturalSearchProvider, SearchDocument, SearchOptions, SearchResult } from '../core/types'
@@ -258,6 +259,12 @@ export interface ProductDocContext {
   categoryLabels?: ReadonlyMap<string, string[]>
 }
 
+/** 사양 문구 뒤에 표기 변형(120p↔120fps↔120프레임 등)을 덧붙인다 — 기존 문구는 그대로 */
+function withUnitVariants(text: string): string {
+  const variants = unitSearchVariants(text)
+  return variants ? `${text} ${variants}` : text
+}
+
 /** products 행 배열 → 검색 문서 배열 (순수 함수) */
 export function buildProductDocs(rows: readonly Record<string, unknown>[], ctx: ProductDocContext = {}): ProductDoc[] {
   const labels = ctx.categoryLabels ?? new Map<string, string[]>()
@@ -286,7 +293,7 @@ export function buildProductDocs(rows: readonly Record<string, unknown>[], ctx: 
       keywords_text,
       content_text: extractContentBlocksText(row['content_blocks']),
       components_text: extractJsonbKeyValues(row['components']), // H-1: 구성품
-      specs_text: extractJsonbKeyValues(row['specifications']), // H-1: 사양
+      specs_text: withUnitVariants(extractJsonbKeyValues(row['specifications'])), // H-1: 사양(+표기 변형)
       reviews_text: ctx.reviewTexts?.get(productId)?.text ?? '', // L-1: 공개 후기(보조 근거)
       compound_heads: extractCompoundHeads([name, caption, keywords_text].join(' '), labelHeads).join(' '), // L-2
       category_label: (labels.get(category) ?? []).join(' '), // L-2

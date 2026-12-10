@@ -1,6 +1,7 @@
 <script lang="ts">
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
   import type { SuggestPickerOption } from '$lib/types/suggest-picker'
+  import { fetchSuggestedProductIds, orderByIds } from '$lib/utils/cmsPickerSearch'
 
   interface Product { id: string; name: string }
 
@@ -13,11 +14,32 @@
 
   let pickerValue = $state('')
 
-  const options = $derived<SuggestPickerOption[]>(
-    products
-      .filter((p) => !selectedIds.includes(p.id))
-      .map((p) => ({ id: p.id, label: p.name }))
-  )
+  // 이름에 글자가 없어도 검색엔진(동의어·품번·키워드)이 찾은 상품은 후보에 포함한다
+  let engineIds = $state<string[]>([])
+  $effect(() => {
+    const q = pickerValue.trim()
+    engineIds = []
+    if (!q) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      void fetchSuggestedProductIds(q, { signal: controller.signal }).then((ids) => {
+        if (!controller.signal.aborted) engineIds = ids ?? []
+      })
+    }, 250)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  })
+
+  const options = $derived.by<SuggestPickerOption[]>(() => {
+    const needle = pickerValue.trim().toLowerCase()
+    const unselected = products.filter((p) => !selectedIds.includes(p.id))
+    const direct = needle ? unselected.filter((p) => p.name.toLowerCase().includes(needle)) : unselected
+    const shown = new Set(direct.map((p) => p.id))
+    const extra = orderByIds(unselected.filter((p) => !shown.has(p.id) && engineIds.includes(p.id)), engineIds)
+    return [...direct, ...extra].map((p) => ({ id: p.id, label: p.name }))
+  })
 
   const selectedProducts = $derived(
     selectedIds
@@ -39,6 +61,7 @@
   <SuggestPicker
     id="fri-picker"
     options={options}
+    noFilter
     placeholder="무료렌탈 대상 장비 검색..."
     listLabel="장비 제안"
     variant="generic"

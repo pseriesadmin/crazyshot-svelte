@@ -63,10 +63,16 @@
   })
 
   const filtered = $derived.by(() => {
-    const base = data.products
+    const inCategory = data.products
       .filter(p => selectedCategory === 'all' || p.category === selectedCategory)
-      .filter(p => matchesSearch({ name: p.name, product_code: p.product_code }, searchQuery))
+    let base = inCategory.filter(p => matchesSearch({ name: p.name, product_code: p.product_code }, searchQuery))
     const q = searchQuery.trim()
+    // 글자 일치가 적으면 검색엔진(동의어·키워드·사양)이 찾은 상품도 목록에 포함
+    if (q && nlRankIds && base.length <= 3) {
+      const found = new Set(nlRankIds)
+      const matched = new Set(base.map(p => p.id))
+      base = base.concat(inCategory.filter(p => found.has(p.id) && !matched.has(p.id)))
+    }
 
     if (q && nlRankIds && nlRankIds.length > 0) {
       const rankOrder = new Map(nlRankIds.map((id, i) => [id, i]))

@@ -5,7 +5,7 @@ import {
 import { kstDayStartIso, rangeSinceIso, summarizeAi, summarizeQuery, type AiObsRow } from '$lib/server/crazychat/stats'
 
 const ROW: SettingsRow = {
-  agent_enabled: false, query_enabled: false, query_observe: false, action_enabled: false, action_observe: false, recommend_enabled: false, recommend_observe: false,
+  agent_enabled: false, query_enabled: false, query_observe: false, action_enabled: false, action_observe: false, spec_enabled: false, spec_observe: false, recommend_enabled: false, recommend_observe: false,
   ai_fallback_enabled: false, ai_fallback_observe: false, ai_allowed_categories: [],
 }
 const base = (o: Partial<SettingsLevels> = {}): SettingsLevels => ({ ...rowToLevels(ROW), ...o })

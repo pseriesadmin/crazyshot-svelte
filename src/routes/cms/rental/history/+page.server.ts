@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient } from '@supabase/supabase-js'
 import { resolveParentProductFields } from '$lib/server/products/resolveParentProductFields'
+import { buildCmsProductSearchFilter } from '$lib/server/products/buildCmsProductSearchFilter'
 import type { PageServerLoad } from './$types'
 
 // 순수 상품 이력관리 전용 화면 — /cms/products의 상세 편집 기능(옵션·가격·대여정책 등)은
@@ -41,7 +42,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
     .eq('is_active', true)
     .order('name', { ascending: true })
     .limit(200)
-  if (q) listQ = listQ.ilike('name', `%${q}%`)
+  // 상품목록과 같은 검색(품번·키워드·동의어·검색엔진)
+  if (q) listQ = listQ.or(await buildCmsProductSearchFilter(admin, q))
 
   const { data: products } = await listQ
 

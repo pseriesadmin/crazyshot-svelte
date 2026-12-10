@@ -7,7 +7,7 @@
   import { buildReplyPipeline } from '$lib/utils/replyPipeline'
   import type { AiSummary, QuerySummary } from '$lib/server/crazychat/stats'
 
-  type FeatureKey = 'query' | 'action' | 'recommend' | 'ai_fallback'
+  type FeatureKey = 'query' | 'action' | 'spec' | 'recommend' | 'ai_fallback'
   type Range = 'today' | '7d' | 'all'
   interface Stats {
     range: Range
@@ -25,6 +25,7 @@
   const FEATURE_ROWS: { key: FeatureKey; label: string; desc: string }[] = [
     { key: 'query', label: '조회형', desc: '고객 본인의 예약 단계·반납일·서류 승인·결제 완료 여부를 정해진 문장으로 알려줍니다.' },
     { key: 'action', label: '접수형', desc: '예약 시간 변경·연장 요청을 접수하고 상담원 호출·서류 재제출을 안내합니다. 변경은 관리자가 처리합니다.' },
+    { key: 'spec', label: '사양 답변', desc: '"FX3 센서 크기 뭐예요?" 같은 질문에 CMS에 등록된 상품 사양·구성품을 그대로 알려줍니다. 상품을 확실히 알 수 없거나 등록되지 않은 항목이면 답하지 않습니다.' },
     { key: 'recommend', label: '추천형', desc: '"카메라 추천해 주세요" 같은 질문에 검색으로 찾은 대여 상품 최대 3개를 상품 카드로 보내 드립니다. 상품은 DB 검색 결과만 쓰고 판매전용·옵션전용 상품은 제외합니다.' },
     { key: 'ai_fallback', label: 'AI 답변', desc: '위 기능이 답하지 못한 일반 문의에 검수된 근거 안에서만 답합니다.' },
   ]

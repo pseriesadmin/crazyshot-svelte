@@ -3,6 +3,8 @@
 import type { ChatMessage } from '$lib/types/chat'
 import type { sendPushToUser } from '$lib/server/push'
 import type { CrazychatSettings } from './settings'
+import type { SpecProduct } from '$lib/server/searchEngine/adapters/specKnowledge'
+import type { SynonymGroup } from '$lib/server/searchEngine/core/synonymExpander'
 
 // chat 테이블은 database.ts 미등록 — 기존 호출부와 같이 untyped 클라이언트로 다룬다
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -30,6 +32,8 @@ export interface RunDeps {
   sendUrgent?: (admin: AdminClient, sessionId: string, userId: string) => Promise<void>
   /** 막연한 추천 요청에 보낼 인기 상품 조회(테스트용 주입). 기본은 지식 저장소의 예약 집계 */
   loadPopular?: (admin: AdminClient) => Promise<{ hits: Array<{ id: string; score: number }>; rows: Array<{ id: string; name: string; slug: string; image_urls: string[] | null; sale_only: boolean | null; is_active?: boolean | null; option_only?: boolean | null; deleted_at?: string | null }>; prices: Record<string, number> }>
+  /** 상품별 사양 목록과 확정 동의어(테스트용 주입). 기본은 상품 검색 인덱스 */
+  loadSpecContext?: () => Promise<{ products: readonly SpecProduct[]; groups: readonly SynonymGroup[] }>
   /** 추천형 상품 검색기(테스트용 주입). 기본은 상품 자연어 검색 인덱스 */
   searchProducts?: (admin: AdminClient, query: string, tokens: readonly string[]) => Promise<{
     hits: Array<{ id: string; score: number }>
@@ -44,7 +48,7 @@ export type QueryRunResult = { handled: true; aiMessage: ChatMessage } | { handl
 
 export type ObservationIntent =
   | 'reservation_status' | 'return_date' | 'doc_status' | 'payment_status'
-  | 'time_change' | 'extend' | 'call_agent' | 'doc_guide' | 'recommend'
+  | 'time_change' | 'extend' | 'call_agent' | 'doc_guide' | 'recommend' | 'spec'
 export type ObservationOutcome = 'answered' | 'not_found' | 'no_data' | 'error' | 'registered' | 'duplicate' | 'need_code'
 
 /**
@@ -87,7 +91,7 @@ export async function recordObservation(
   }
 }
 
-export type CrazychatReplySource = 'query' | 'action' | 'recommend' | 'ai'
+export type CrazychatReplySource = 'query' | 'action' | 'recommend' | 'spec' | 'ai'
 
 /** 관리자 화면에서 "크레이지챗이 보낸 답변" 배지를 붙이기 위한 표시값(message_type은 text 그대로) */
 export function crazychatReplyMarker(source: CrazychatReplySource): { type: 'crazychat_reply'; source: CrazychatReplySource } {

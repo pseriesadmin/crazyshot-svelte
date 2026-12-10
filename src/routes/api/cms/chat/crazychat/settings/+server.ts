@@ -19,7 +19,7 @@ import {
 import type { RequestHandler } from './$types'
 
 const COLUMNS =
-  'agent_enabled, query_enabled, query_observe, action_enabled, action_observe, recommend_enabled, recommend_observe, ai_fallback_enabled, ai_fallback_observe, ai_allowed_categories, updated_at, updated_by'
+  'agent_enabled, query_enabled, query_observe, action_enabled, action_observe, spec_enabled, spec_observe, recommend_enabled, recommend_observe, ai_fallback_enabled, ai_fallback_observe, ai_allowed_categories, updated_at, updated_by'
 
 type Row = SettingsRow & { updated_at: string | null; updated_by: string | null }
 

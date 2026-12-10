@@ -5,8 +5,8 @@
 import { HUMAN_ONLY_TOPICS } from './settings'
 
 export type FeatureLevel = 'off' | 'observe' | 'on'
-export type SettingsFeature = 'query' | 'action' | 'recommend' | 'ai_fallback'
-export const FEATURES: readonly SettingsFeature[] = ['query', 'action', 'recommend', 'ai_fallback']
+export type SettingsFeature = 'query' | 'action' | 'spec' | 'recommend' | 'ai_fallback'
+export const FEATURES: readonly SettingsFeature[] = ['query', 'action', 'spec', 'recommend', 'ai_fallback']
 const LEVELS: readonly FeatureLevel[] = ['off', 'observe', 'on']
 
 /** crazychat_settings 행(변경 판정에 쓰는 열) */
@@ -16,6 +16,8 @@ export interface SettingsRow {
   query_observe: boolean
   action_enabled: boolean
   action_observe: boolean
+  spec_enabled: boolean
+  spec_observe: boolean
   recommend_enabled: boolean
   recommend_observe: boolean
   ai_fallback_enabled: boolean
@@ -27,6 +29,7 @@ export interface SettingsChange {
   agent_enabled?: boolean
   query?: FeatureLevel
   action?: FeatureLevel
+  spec?: FeatureLevel
   recommend?: FeatureLevel
   ai_fallback?: FeatureLevel
   ai_allowed_categories?: string[]
@@ -36,6 +39,7 @@ export interface SettingsLevels {
   agent_enabled: boolean
   query: FeatureLevel
   action: FeatureLevel
+  spec: FeatureLevel
   recommend: FeatureLevel
   ai_fallback: FeatureLevel
   ai_allowed_categories: string[]
@@ -53,13 +57,14 @@ export function rowToLevels(row: SettingsRow): SettingsLevels {
     agent_enabled: row.agent_enabled === true,
     query: levelOf(row.query_enabled, row.query_observe),
     action: levelOf(row.action_enabled, row.action_observe),
+    spec: levelOf(row.spec_enabled, row.spec_observe),
     recommend: levelOf(row.recommend_enabled, row.recommend_observe),
     ai_fallback: levelOf(row.ai_fallback_enabled, row.ai_fallback_observe),
     ai_allowed_categories: [...row.ai_allowed_categories],
   }
 }
 
-const KEYS = new Set<string>(['agent_enabled', 'query', 'action', 'recommend', 'ai_fallback'])
+const KEYS = new Set<string>(['agent_enabled', 'query', 'action', 'spec', 'recommend', 'ai_fallback'])
 
 export type ParseResult = { ok: true; change: SettingsChange } | { ok: false; error: string }
 
@@ -92,6 +97,7 @@ export function applyChange(current: SettingsLevels, change: SettingsChange): Se
     agent_enabled: change.agent_enabled ?? current.agent_enabled,
     query: change.query ?? current.query,
     action: change.action ?? current.action,
+    spec: change.spec ?? current.spec,
     recommend: change.recommend ?? current.recommend,
     ai_fallback: change.ai_fallback ?? current.ai_fallback,
     ai_allowed_categories: change.ai_allowed_categories ?? current.ai_allowed_categories,
@@ -100,7 +106,7 @@ export function applyChange(current: SettingsLevels, change: SettingsChange): Se
 
 /** 변경이 실제로 값을 바꾸는지 */
 export function isNoop(before: SettingsLevels, after: SettingsLevels): boolean {
-  return before.agent_enabled === after.agent_enabled && before.query === after.query && before.action === after.action && before.recommend === after.recommend &&
+  return before.agent_enabled === after.agent_enabled && before.query === after.query && before.action === after.action && before.spec === after.spec && before.recommend === after.recommend &&
     before.ai_fallback === after.ai_fallback &&
     before.ai_allowed_categories.length === after.ai_allowed_categories.length &&
     before.ai_allowed_categories.every((c) => after.ai_allowed_categories.includes(c))
@@ -121,11 +127,12 @@ export function requiresSuperadmin(before: SettingsLevels, after: SettingsLevels
 /** 단계 → DB 열 변환 (on = enabled, observe = observe만) */
 export function levelsToColumns(l: SettingsLevels): SettingsRow {
   const pair = (lv: FeatureLevel) => ({ enabled: lv === 'on', observe: lv === 'observe' })
-  const q = pair(l.query), a = pair(l.action), rc = pair(l.recommend), ai = pair(l.ai_fallback)
+  const q = pair(l.query), a = pair(l.action), sp = pair(l.spec), rc = pair(l.recommend), ai = pair(l.ai_fallback)
   return {
     agent_enabled: l.agent_enabled,
     query_enabled: q.enabled, query_observe: q.observe,
     action_enabled: a.enabled, action_observe: a.observe,
+    spec_enabled: sp.enabled, spec_observe: sp.observe,
     recommend_enabled: rc.enabled, recommend_observe: rc.observe,
     ai_fallback_enabled: ai.enabled, ai_fallback_observe: ai.observe,
     ai_allowed_categories: l.ai_allowed_categories,

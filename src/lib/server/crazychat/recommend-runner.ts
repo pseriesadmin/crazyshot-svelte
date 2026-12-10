@@ -13,6 +13,8 @@ import {
 } from './recommend'
 import { defaultRecommendSearcher } from './recommend-search'
 import { defaultLoadPopular } from './popular'
+import { defaultLoadSpecContext } from './spec-runner'
+import { parseSpecConditions, satisfiesSpecConditions } from '$lib/server/searchEngine/core/specFacts'
 import {
   afterAgentReply, insertAgentMessage, recordObservation,
   type AdminClient, type QueryRunContext, type QueryRunResult, type RunDeps,
@@ -83,7 +85,15 @@ export async function runCrazychatRecommend(admin: AdminClient, ctx: QueryRunCon
 
     const searcher = deps.searchProducts ?? defaultRecommendSearcher
     const found = await searcher(admin, query, tokens)
-    const cards = pickRecommendCards(found.hits, found.rows, found.prices, { minScore })
+    // "4K 120프레임 되는 카메라"처럼 성능 조건이 있으면 등록 사양으로 확인되는 상품만 남긴다(확인 못 하면 추천하지 않음)
+    const conditions = parseSpecConditions(ctx.content)
+    let hits = found.hits
+    if (conditions) {
+      const { products } = await (deps.loadSpecContext ?? defaultLoadSpecContext)()
+      const verified = new Set(products.filter((p) => satisfiesSpecConditions(p.specs, conditions)).map((p) => p.id))
+      hits = hits.filter((h) => verified.has(h.id))
+    }
+    const cards = pickRecommendCards(hits, found.rows, found.prices, { minScore })
     // 재보정용 메트릭(점수·후보 상품 id·사용한 하한·동의어 확장 여부) — 카드 발송 여부와 무관하게 기록
     const metrics = buildRecommendMetrics(found.hits, minScore, found.usedExpansion === true)
 

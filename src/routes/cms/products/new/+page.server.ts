@@ -561,7 +561,7 @@ export const actions: Actions = {
       brand,
       product_caption,
       extractContentBlocksText(content_blocks),
-    ]).catch(() => {})
+    ], { autoConfirm: true }).catch(() => {})
 
     // 등록 완료 후 해당 상품 패널 자동 오픈
     // regWarn 파라미터가 있으면 products 페이지에서 경고 토스트 표시 (qr: QR생성 실패, inv: 재고생성 실패)

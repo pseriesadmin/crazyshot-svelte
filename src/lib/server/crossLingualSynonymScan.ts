@@ -5,6 +5,7 @@
  * 각 쌍을 find_or_create_synonym_group + upsert_synonym_member(× 2)로
  * synonym_group_members에 cross_lingual_pattern 출처로 등록합니다.
  *
+ * 자동 확정은 options.autoConfirm(상품 등록정보)일 때만(2026-12-10 승인제).
  * weight=2 (upsert 2회): promote_threshold(기본 3)에 대해
  *   첫 관찰(동일 텍스트): occurrence_count=1→2 → candidate
  *   둘째 관찰(다른 텍스트): occurrence_count=2→3 → confirmed 자동 승격
@@ -20,7 +21,12 @@ import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { extractBilingualPairs } from './searchEngine/core/crossLingualPatternExtractor'
-import { SYNONYM_PROMOTE_THRESHOLD } from './synonymLearning'
+import { SYNONYM_APPROVAL_ONLY_THRESHOLD, SYNONYM_PROMOTE_THRESHOLD } from './synonymLearning'
+
+export interface CrossLingualScanOptions {
+  /** 관리자가 작성한 상품 등록정보에만 켠다. 기본(채팅·상담기록)은 후보로만 등록한다(승인제) */
+  autoConfirm?: boolean
+}
 
 /**
  * 텍스트에서 이중언어 쌍을 추출하고 동의어 후보로 DB에 등록합니다.
@@ -35,7 +41,11 @@ import { SYNONYM_PROMOTE_THRESHOLD } from './synonymLearning'
  *
  * @param text 상품명/캡션/콘텐츠/채팅 메시지/CS 요약 등 임의 텍스트
  */
-export async function registerCrossLingualCandidates(text: string): Promise<void> {
+export async function registerCrossLingualCandidates(
+  text: string,
+  options: CrossLingualScanOptions = {},
+): Promise<void> {
+  const threshold = options.autoConfirm ? SYNONYM_PROMOTE_THRESHOLD : SYNONYM_APPROVAL_ONLY_THRESHOLD
   try {
     const pairs = extractBilingualPairs(text)
     if (pairs.length === 0) return
@@ -55,7 +65,7 @@ export async function registerCrossLingualCandidates(text: string): Promise<void
         await admin.rpc('upsert_synonym_member', {
           p_group_id: groupId,
           p_term: hangul,
-          p_threshold: SYNONYM_PROMOTE_THRESHOLD,
+          p_threshold: threshold,
           p_source: 'cross_lingual_pattern',
         })
       }
@@ -65,7 +75,7 @@ export async function registerCrossLingualCandidates(text: string): Promise<void
         await admin.rpc('upsert_synonym_member', {
           p_group_id: groupId,
           p_term: latin,
-          p_threshold: SYNONYM_PROMOTE_THRESHOLD,
+          p_threshold: threshold,
           p_source: 'cross_lingual_pattern',
         })
       }
@@ -83,9 +93,10 @@ export async function registerCrossLingualCandidates(text: string): Promise<void
  */
 export async function registerCrossLingualCandidatesFromParts(
   parts: (string | null | undefined)[],
+  options: CrossLingualScanOptions = {},
 ): Promise<void> {
   const combined = parts
     .filter((p): p is string => typeof p === 'string' && p.length > 0)
     .join(' ')
-  return registerCrossLingualCandidates(combined)
+  return registerCrossLingualCandidates(combined, options)
 }

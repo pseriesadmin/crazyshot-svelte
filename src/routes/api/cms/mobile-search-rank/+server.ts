@@ -8,7 +8,9 @@
  */
 import { requireMenuAccessApi } from '$lib/server/requireMenuAccess'
 import { json, error } from '@sveltejs/kit'
-import { getProductSearchIndex } from '$lib/server/searchEngine/adapters/productSearchIndex'
+import { getProductSearchIndexForCms } from '$lib/server/searchEngine/adapters/productSearchIndex'
+import { expandQueryForSearch } from '$lib/server/searchEngine/core/synonymExpander'
+import { loadSynonymGroups } from '$lib/server/synonymLearning'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import type { RequestHandler } from './$types'
 
@@ -22,8 +24,20 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   const q = (url.searchParams.get('q') ?? '').trim()
   if (!q) return json({ ids: [] })
 
-  const index = await getProductSearchIndex()
-  const results = index.search(q, { fuzzy: 0.2, prefix: true })
+  const index = await getProductSearchIndexForCms()
+  const ids = new Set(index.search(q, { fuzzy: 0.2, prefix: true }).map((r) => r.document.id))
+  try {
+    // 동의어·영문 발음 변형(소니→Sony 등) 결과는 원 검색어 결과 뒤에 붙인다
+    const expansion = expandQueryForSearch(q, await loadSynonymGroups())
+    for (const term of [...expansion.whole, ...expansion.tokenVariants]) {
+      for (const r of index.search(term, { fuzzy: 0.2, prefix: true })) ids.add(r.document.id)
+    }
+    for (const term of expansion.bridgeTerms) {
+      for (const r of index.search(term, { fuzzy: 0, prefix: term.length >= 4 })) ids.add(r.document.id)
+    }
+  } catch (e) {
+    console.error('[cms/mobile-search-rank] 동의어 확장 오류:', e)
+  }
 
-  return json({ ids: results.map((r) => r.document.id) })
+  return json({ ids: [...ids] })
 }
