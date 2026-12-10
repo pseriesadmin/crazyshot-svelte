@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { goto, preloadData, invalidateAll } from '$app/navigation'
+  import { goto, preloadData, invalidate, invalidateAll, beforeNavigate } from '$app/navigation'
   import { page } from '$app/state'
   import { tick } from 'svelte'
   import { csToast } from '$lib/utils/toast'
@@ -194,6 +194,16 @@
   // 먼저 받아 보고 성공했을 때만 옮긴다 — 실패하면 보던 목록·주소가 그대로 남는다(통신 끊김 포함). 받은 결과는 goto 가 그대로 쓴다
   const LOAD_FAIL = '목록을 불러오지 못했습니다.'
   async function canLoad(href: string): Promise<boolean> {
+    const gen = navGen
+    const ok = await tryLoad(href)
+    // 그사이 다른 이동이 있으면 건드리지 않는다 — invalidate 가 진행 중인 이동을 취소한다(그 이동이 끝나며 캐시는 비워진다)
+    if (!ok && gen === navGen) await invalidate(() => false) // 아무것도 다시 읽지 않고 미리받기 캐시만 버린다 — 남기면 재시도 요청이 안 나간다
+    return ok
+  }
+  // 불러오는 사이 다른 이동(보기 전환·채팅·QR 등)이 있었으면 늦게 끝난 결과로 되돌리지 않는다
+  let navGen = 0
+  beforeNavigate(() => { navGen++ })
+  async function tryLoad(href: string): Promise<boolean> {
     try {
       const r = await preloadData(href)
       // 통신이 끊기면 preloadData 는 실패 대신 지금 화면의 data 를 그대로 돌려준다 — 새로 받은 것이 아니면 실패
@@ -217,8 +227,11 @@
     pendingView = next
     const href = next ? `/cms/mobile/rentals?view=${next}` : '/cms/mobile/rentals'
     try {
+      if (href === page.url.pathname + page.url.search) return // 지금 화면 그대로 — 다시 받을 것이 없다
+      const gen = navGen
       const ok = await canLoad(href)
       if (seq !== switchSeq) return
+      if (gen !== navGen) return
       if (!ok) { csToast.error(LOAD_FAIL); return }
       sortMode = 0
       await goto(href, { replaceState: true, noScroll: true })
@@ -239,8 +252,9 @@
     url.searchParams.set('count', String(data.limit + 30))
     const href = `${url.pathname}${url.search}`
     try {
+      const gen = navGen
       const ok = await canLoad(href)
-      if (switching) return // 불러오는 사이 보기를 바꿨으면 버린다
+      if (switching || gen !== navGen) return // 불러오는 사이 보기를 바꿨거나 화면을 옮겼으면 버린다
       if (!ok) { csToast.error('목록을 더 불러오지 못했습니다.'); return }
       await goto(href, { replaceState: true, noScroll: true, keepFocus: true })
     } catch {
