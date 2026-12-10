@@ -12,7 +12,8 @@ describe('CMS 홈 간트 모달 — 무인보관함 UI 역할 전달', () => {
   it('간트가 RentalDetailPanel 에 cmsRole 을 넘긴다', () => {
     const src = read('src/lib/components/cms/dashboard/CmsDashboardGantt.svelte')
     expect(src).toMatch(/cmsRole\?: string \| null/)
-    expect(src).toMatch(/<RentalDetailPanel[^>]*\{cmsRole\}/s)
+    expect(src).toMatch(/<RentalDetailPopover[^>]*\{cmsRole\}/s)
+    expect(read('src/lib/components/cms/RentalDetailPopover.svelte')).toMatch(/<RentalDetailPanel[^>]*\{cmsRole\}/s)
   })
   it('홈 서버 로더가 cmsRole 을 내려준다', () => {
     expect(read('src/routes/cms/+page.server.ts')).toMatch(/\bcmsRole,/)

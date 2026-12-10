@@ -64,6 +64,7 @@ export const MENU_GUARDED_ENDPOINTS: Record<string, { dirs: string[]; phase: Men
       'src/routes/api/cms/chat/coupon-gift/direct-send',
       'src/routes/api/cms/chat/identity-request/direct-send',
       'src/routes/api/cms/chat/pending-inquiries',
+      'src/routes/api/cms/chat/search',
       'src/routes/api/cms/chat/inbox',
       'src/routes/api/cms/chat/merge-guest',
       'src/routes/api/cms/chat/merge-guest/search',
@@ -80,6 +81,8 @@ export const MENU_GUARDED_ENDPOINTS: Record<string, { dirs: string[]; phase: Men
       'src/routes/api/cms/customers/[id]/summary',
       // 상담 중 입력한 이름·전화번호 ↔ 관리대상 자동 대조 경고(2026-11-25) — 상담 단독 + 서버에서 매니저 이상 확인
       'src/routes/api/cms/customers/[id]/managed-alert',
+      // 대여 상세 카드의 채팅 버튼(2026-12-10)
+      'src/routes/api/cms/customers/[id]/chat-session',
       'src/routes/api/cms/coupons/available',
     ],
   },

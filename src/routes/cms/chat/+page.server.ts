@@ -12,7 +12,7 @@ export const load: PageServerLoad = async ({ locals, fetch, url, request }) => {
     throw redirect(303, `/cms/mobile/chat${initialSessionId ? `?session=${encodeURIComponent(initialSessionId)}` : ''}`)
   }
 
-  const res = await fetch('/api/chat/sessions')
+  const res = await fetch(`/api/chat/sessions${initialSessionId ? `?include=${encodeURIComponent(initialSessionId)}` : ''}`)
   if (!res.ok) return { sessions: [], initialSessionId }
   const { sessions } = await res.json().catch(() => ({ sessions: [] }))
   return { sessions: sessions ?? [], initialSessionId }

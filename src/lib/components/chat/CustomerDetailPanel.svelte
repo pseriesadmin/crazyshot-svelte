@@ -65,9 +65,11 @@
     requestingDocType?: 'identity' | 'foreign' | null
     /** 모바일 전용: 주면 기본정보 제목줄 우측 끝에 닫기(✕) 버튼을 보인다(고객정보 보기 닫기) */
     onclose?: () => void
+    /** 최근 예약을 누르면 대여 상세 팝오버를 연다(2026-12-10) */
+    onopenreservation?: (reservationId: number, anchor: DOMRect) => void
   }
 
-  let { detail, summary = null, isLoading = false, onrequestdoc, requestingDocType = null, onclose }: Props = $props()
+  let { detail, summary = null, isLoading = false, onrequestdoc, requestingDocType = null, onclose, onopenreservation }: Props = $props()
 
   // 본인증명·외국인증명 — 등록일(verified_at) 기준 6개월 경과 시 자동 만료(Stephen 2026-08-27 확정)
   const DOC_VALID_MONTHS = 6
@@ -302,12 +304,14 @@
       {#if detail && detail.reservations.length > 0}
         <ul class="cdp-reserve-list">
           {#each detail.reservations as r (r.id)}
-            <li class="cdp-reserve-item">
-              <span class="cdp-reserve-status status-{r.status}">{STATUS_KO[r.status] ?? r.status}</span>
-              <span class="cdp-reserve-product">{r.product_name ?? '상품 정보 없음'}</span>
-              <span class="cdp-reserve-period">
-                {fmtDate(r.start_date)} ~ {fmtDate(r.end_date)}
-              </span>
+            <li>
+              <button type="button" class="cdp-reserve-item" onclick={(e) => onopenreservation?.(Number(r.id), e.currentTarget.getBoundingClientRect())} title="대여 정보 보기">
+                <span class="cdp-reserve-status status-{r.status}">{STATUS_KO[r.status] ?? r.status}</span>
+                <span class="cdp-reserve-product">{r.product_name ?? '상품 정보 없음'}</span>
+                <span class="cdp-reserve-period">
+                  {fmtDate(r.start_date)} ~ {fmtDate(r.end_date)}
+                </span>
+              </button>
             </li>
           {/each}
         </ul>
@@ -520,7 +524,15 @@
     padding: 5px 8px;
     background: var(--cs-surface-gray);
     border-radius: var(--radius-sm);
+    width: 100%;
+    border: none;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s;
   }
+  .cdp-reserve-item:hover { background: var(--cs-lilac); }
 
   .cdp-reserve-status {
     font: 700 10px/1 'Noto Sans KR', sans-serif;

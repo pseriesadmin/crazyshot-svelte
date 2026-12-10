@@ -1,9 +1,23 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 
+// 개발 서버 첫 로딩 멈춤 방지(2026-12-10). SvelteKit 의 paths/internal/client.js 는 개발 전역값(__SVELTEKIT_PAYLOAD__)을
+// 읽는데, 그 값을 심는 @vite/env 를 직접 불러오지 않아 로딩 순서에 따라 ReferenceError 로 화면이 반응하지 않았다.
+// 개발 서버에서만 적용 — 빌드는 컴파일 때 치환되므로 해당 없음.
+function ensureDevEnvFirst(): Plugin {
+	return {
+		name: 'crazyshot:dev-env-first',
+		apply: 'serve',
+		transform(code, id) {
+			if (!id.includes('/@sveltejs/kit/src/runtime/app/paths/internal/client.js')) return;
+			return { code: `import '@vite/env';\n${code}`, map: null };
+		}
+	};
+}
+
 export default defineConfig({
-	plugins: [sveltekit()],
+	plugins: [ensureDevEnvFirst(), sveltekit()],
 	server: {
 		port: 5173,
 		host: 'localhost'

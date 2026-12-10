@@ -5,6 +5,7 @@
   import { supabase } from '$lib/services/supabase'
   import { fly } from 'svelte/transition'
   import RentalDetailPanel from '$lib/components/cms/RentalDetailPanel.svelte'
+  import CustomerChatButton from '$lib/components/cms/CustomerChatButton.svelte'
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
   import { contractSignRemainingSeconds, formatCountdown, isContractSignUrgent } from '$lib/utils/holdContractTimer'
   import type { PageData } from './$types'
@@ -545,7 +546,10 @@
                   {/if}
                 </td>
                 <td>
-                  <span class="customer-name">{row.customer_name ?? '-'}</span>
+                  <span class="customer-cell">
+                    <span class="customer-name">{row.customer_name ?? '-'}</span>
+                    {#if row.user_id}<CustomerChatButton userId={row.user_id} size={28} />{/if}
+                  </span>
                   {#if row.managed_customer}
                     <span class="status-badge" style="background:{STATUS_STYLE.cancelled.bg};color:{STATUS_STYLE.cancelled.color}" title="관리대상으로 등록된 고객입니다">관리고객</span>
                   {/if}
@@ -618,6 +622,7 @@
         {#key selectedId}
           <RentalDetailPanel
             row={selectedRow}
+            showChatButton
             onclose={closePanel}
             onrefresh={invalidateAll}
             oncancelled={openInCancelledList}
@@ -950,6 +955,7 @@
     color: var(--cs-text);
   }
   .customer-name { font-weight: 700; }
+  .customer-cell { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
   .product-cell  { display: flex; flex-direction: column; gap: 2px; }
   .product-name  { font-weight: 600; }
   .product-cat   { font: var(--text-pc-script-12); color: var(--cs-text-light); }
