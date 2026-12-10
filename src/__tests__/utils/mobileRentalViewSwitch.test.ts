@@ -32,6 +32,14 @@ describe('모바일 대여목록 — 수령·반납 즉시 전환', () => {
     expect(page).not.toContain('{:else if data.rentals.length === 0}')
   })
 
+  it('실패한 미리받기는 버리고, 그사이 다른 이동이 있었으면 되돌리지 않는다', () => {
+    expect(page).toContain('await invalidate(() => false)') // 실패 결과가 캐시에 남으면 재시도 요청이 안 나간다
+    expect(page).toContain('beforeNavigate(() => { navGen++ })')
+    expect(page.match(/if \(gen !== navGen\) return/g)).toHaveLength(1)
+    expect(page).toContain('if (switching || gen !== navGen) return')
+    expect(page).toContain('if (href === page.url.pathname + page.url.search) return')
+  })
+
   it('보기 전환 이동에는 전체 화면 로딩을 켜지 않는다', () => {
     const guard = layout.slice(layout.indexOf('beforeNavigate('), layout.indexOf('isNavigating = true'))
     expect(guard).toContain("'/cms/mobile/rentals'")
