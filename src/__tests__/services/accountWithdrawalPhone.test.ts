@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private';
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public';
@@ -128,10 +129,13 @@ async function setWithdrawalStatus(
  */
 async function createValidOtp(userId: string, phone: string, code: string): Promise<void> {
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString(); // 5분 후
+  // 인증번호는 해시로만 저장된다(Migration #833·#834) — sha256("<id>:<번호>")
+  const id = randomUUID();
   const { error } = await admin.from('phone_otps').insert({
+    id,
     user_id: userId,
     phone,
-    code,
+    code_hash: createHash('sha256').update(`${id}:${code}`).digest('hex'),
     expires_at: expiresAt,
   });
   if (error) throw new Error(`OTP 생성 실패: ${error.message}`);

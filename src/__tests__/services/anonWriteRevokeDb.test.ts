@@ -63,11 +63,12 @@ describe('#760 함수 실행 권한', () => {
     expect(isPermissionError(error), `${fn}: ${error?.code} ${error?.message}`).toBe(true);
   });
 
-  it('로그인 전 조회·확인 함수는 그대로 동작한다', async () => {
+  it('로그인 전 조회 함수는 그대로 동작한다 · 가입 여부 확인 2종은 서버 전용(Migration #809 — 앱은 /api/auth/check-registered 경유)', async () => {
     const email = await anon.rpc('check_email_registered', { p_email: 'nobody-760@example.com' } as never);
-    expect(email.error).toBeNull();
+    expect(isPermissionError(email.error), `check_email_registered: ${email.error?.code}`).toBe(true);
     const phone = await anon.rpc('check_phone_registered', { p_phone: '01099990760' } as never);
-    expect(phone.error).toBeNull();
+    expect(isPermissionError(phone.error), `check_phone_registered: ${phone.error?.code}`).toBe(true);
+    expect((await admin.rpc('check_email_registered', { p_email: 'nobody-760@example.com' } as never)).error).toBeNull();
     const search = await anon.rpc('get_products_by_ids', { p_ids: [] } as never);
     expect(isPermissionError(search.error)).toBe(false);
   });

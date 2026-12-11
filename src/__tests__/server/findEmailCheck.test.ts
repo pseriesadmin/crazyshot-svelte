@@ -1,11 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-/** 아이디 찾기 사전 확인(문자 발송 없음) — 일치 여부만 알리고, 요청자당 분당 10회로 제한한다 */
+/** 아이디 찾기 사전 확인(문자 발송 없음) — 일치 여부만 알리고, 접속지당 분당 10회·시간당 60회로 제한한다(DB 원자 제한, Migration #809) */
 vi.mock('@sveltejs/kit', () => ({ json: (data: unknown, init?: { status?: number }) => ({ status: init?.status ?? 200, data }) }))
 vi.mock('$env/static/private', () => ({ SUPABASE_SERVICE_ROLE_KEY: 'k' }))
 vi.mock('$env/static/public', () => ({ PUBLIC_SUPABASE_URL: 'https://example.supabase.co' }))
 
 const state: { rows: unknown[] } = { rows: [] }
+const rate = vi.hoisted(() => ({ ok: true, rules: [] as Array<{ bucket: string; key: string; max: number }>, reports: [] as Array<Record<string, unknown>> }))
+vi.mock('$lib/server/guard/rateLimit', () => ({
+  ipRateKey: (v: string) => v || 'unknown',
+  takeRates: async (_a: unknown, rules: Array<{ bucket: string; key: string; max: number }>) => { rate.rules.push(...rules); return rate.ok },
+}))
+vi.mock('$lib/server/guard/instance', () => ({ guard: { report: async (e: Record<string, unknown>) => { rate.reports.push(e) } } }))
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
     from: () => {
@@ -25,7 +31,7 @@ const post = (body: unknown, ip = `ip-${n}`) =>
 const row = (o = {}) => ({ user_id: 'u', full_name: '홍길동', cms_role: null, withdrawal_status: 'none', email: 'a@b.com', ...o })
 const body = { name: '홍길동', phone: '010-1234-5678' }
 
-beforeEach(() => { n++; state.rows = [row()] })
+beforeEach(() => { n++; state.rows = [row()]; rate.ok = true; rate.rules = []; rate.reports = [] })
 
 describe('POST /api/auth/find-email/check', () => {
   it('일치하면 matched true, 불일치·관리자는 false', async () => {
@@ -38,8 +44,13 @@ describe('POST /api/auth/find-email/check', () => {
   it('형식 오류는 400', async () => {
     expect((await post({ name: '홍', phone: '010-1234-5678' })).status).toBe(400)
   })
-  it('같은 요청자는 분당 10회까지, 11번째는 429', async () => {
-    for (let i = 0; i < 10; i++) expect((await post(body, 'same')).status).toBe(200)
-    expect((await post(body, 'same')).status).toBe(429)
+  it('접속지 기준 분당 10회·시간당 60회를 조회 전에 센다 — 넘으면 429(일치 여부 미공개) + 보안 관제 기록', async () => {
+    expect((await post(body, 'same')).status).toBe(200)
+    expect(rate.rules.map((r) => [r.bucket, r.key, r.max])).toEqual([['find_email_check_ip_min', 'same', 10], ['find_email_check_ip_hour', 'same', 60]])
+    rate.ok = false
+    const r = await post(body, 'same')
+    expect(r.status).toBe(429)
+    expect(r.data.matched).toBeUndefined()
+    expect(rate.reports[0]).toMatchObject({ signature: 'find_email_check_rate', severity: 1 })
   })
 })

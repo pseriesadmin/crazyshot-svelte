@@ -12,6 +12,8 @@
   import { safeReturnPath } from '$lib/utils/safeReturnPath'
   import { resizeAvatar } from '$lib/utils/imageResize'
   import { invalidateAll, goto } from '$app/navigation'
+  import { deserialize } from '$app/forms'
+  import { actionOutcome, type ActionOutcome } from '$lib/utils/actionOutcome'
   import { csToast } from '$lib/utils/toast'
   import CalendarGrid from '$lib/components/common/CalendarGrid.svelte'
   import NotificationTabContent from './NotificationTabContent.svelte'
@@ -63,6 +65,18 @@
   type EditField = 'name' | 'email' | 'birthdate' | 'phone' | null
   let editingField = $state<EditField>(null)
 
+  /* ── 폼 액션 호출 공통 (2026-11-29)
+     서버의 fail(…)은 HTTP 200 + { type: 'failure' } 로 돌아온다 — HTTP 상태(res.ok)로 판정하면 실패가 성공으로 보인다.
+     응답 내용으로 판정한다. 전송 실패(네트워크)는 예외로 올라가 호출부의 catch 가 처리한다. */
+  async function postProfileAction(url: string, fd: FormData): Promise<ActionOutcome> {
+    const res = await fetch(url, { method: 'POST', body: fd })
+    try {
+      return actionOutcome(deserialize(await res.text()))
+    } catch {
+      return { ok: false, error: null } // 해석할 수 없는 응답 — 성공으로 보지 않는다
+    }
+  }
+
   /* ── 공통 자동 저장 */
   async function autoSaveProfile(payload: Record<string, string | null>) {
     const fd = new FormData()
@@ -70,19 +84,12 @@
       if (v !== null) fd.set(k, v)
     }
     try {
-      const res = await fetch('/account/profile?/updateProfile', { method: 'POST', body: fd })
-      const text = await res.text()
-      if (res.ok) {
+      const out = await postProfileAction('/account/profile?/updateProfile', fd)
+      if (out.ok) {
         csToast.success('저장되었습니다.')
         await invalidateAll()
       } else {
-        // SvelteKit action failure JSON
-        try {
-          const json = JSON.parse(text) as { data?: { error?: string } }
-          csToast.error(json?.data?.error ?? '저장 실패')
-        } catch {
-          csToast.error('저장 실패')
-        }
+        csToast.error(out.error ?? '저장 실패')
       }
     } catch {
       csToast.error('네트워크 오류')
@@ -262,15 +269,14 @@
     isVerifyingPhone = true
     const fd = new FormData(); fd.set('phone', rawPhone); fd.set('code', otpCode)
     try {
-      const res  = await fetch('/account/profile?/verifyPhone', { method: 'POST', body: fd })
-      if (res.ok) {
+      const out = await postProfileAction('/account/profile?/verifyPhone', fd)
+      if (out.ok) {
         csToast.success('휴대폰 인증이 완료되었습니다.')
         editingField = null
         if (countdownTimer) clearInterval(countdownTimer)
         await invalidateAll()
       } else {
-        const json = await res.json().catch(() => ({})) as { data?: { error?: string } }
-        csToast.error(json?.data?.error ?? '인증 실패')
+        csToast.error(out.error ?? '인증 실패')
       }
     } catch { csToast.error('네트워크 오류') }
     finally  { isVerifyingPhone = false }
@@ -354,8 +360,8 @@
     fd.set('postal_code',    newPostalCode)
     fd.set('set_default',    'true')
     try {
-      const res = await fetch('/account/profile?/addAddress', { method: 'POST', body: fd })
-      if (res.ok) {
+      const out = await postProfileAction('/account/profile?/addAddress', fd)
+      if (out.ok) {
         csToast.success('배송지가 저장되었습니다.')
         cancelAddressEdit()
         await invalidateAll()
@@ -379,8 +385,8 @@
     const fd = new FormData()
     fd.set(field, String(value))
     try {
-      const res = await fetch('?/updateConsent', { method: 'POST', body: fd })
-      if (!res.ok) {
+      const out = await postProfileAction('?/updateConsent', fd)
+      if (!out.ok) {
         // 저장 실패 시 로컬 상태 롤백
         if (field === 'allow_privacy_consent')     check1 = !value
         else                                        check2 = !value

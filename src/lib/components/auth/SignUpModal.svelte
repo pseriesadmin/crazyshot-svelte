@@ -94,7 +94,7 @@
     }
     emailChecking = true
     emailCheckTimer = setTimeout(async () => {
-      const { data, error } = await supabase.rpc('check_email_registered', { p_email: val } as never)
+      const { data, error } = await checkRegistered('email', val)
       if (email.trim() !== val.trim()) return // 그 사이 이메일이 바뀜 — 오래된 응답은 무시(새 확인이 플래그를 관리)
       emailChecking = false
       if (error) {
@@ -446,7 +446,7 @@
     try {
       // 휴대폰 번호 중복 조회
       // 서버 함수로 판정 — 브라우저 세션은 남의 프로필을 읽을 수 없어 직접 조회로는 중복을 찾지 못한다(하이픈 저장 번호도 함께 비교)
-      const { data: existing, error: dupErr } = await supabase.rpc('check_phone_registered', { p_phone: cleaned } as never) // 이메일 확인(check_email_registered)과 같은 호출 방식
+      const { data: existing, error: dupErr } = await checkRegistered('phone', cleaned) // 이메일 확인과 같은 서버 API
       if (dupErr) {
         errorMsg = '휴대폰 번호 확인에 실패했습니다. 잠시 후 다시 시도해주세요.'
         return
@@ -795,6 +795,25 @@
     }
   }
 
+  /**
+   * 이메일·휴대폰 가입 여부 확인 — 서버 API 경유(접속지·대상별 횟수 제한, Migration #809).
+   * 예전처럼 { data, error } 로 돌려준다: data=가입됨 여부, error=확인 실패(요청 과다 포함).
+   */
+  async function checkRegistered(type: 'email' | 'phone', value: string): Promise<{ data: boolean | null; error: boolean }> {
+    try {
+      const res = await fetch('/api/auth/check-registered', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, value }),
+      })
+      const body = (await res.json()) as { ok?: boolean; registered?: boolean }
+      if (!res.ok || !body.ok) return { data: null, error: true }
+      return { data: body.registered === true, error: false }
+    } catch {
+      return { data: null, error: true }
+    }
+  }
+
   // 모달이 사라질 때 대기 중인 이메일 확인 타이머 정리
   $effect(() => () => { if (resetEmailTimer) { clearTimeout(resetEmailTimer); resetEmailTimer = null } })
 
@@ -809,7 +828,7 @@
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) return
     resetEmailChecking = true
     resetEmailTimer = setTimeout(async () => {
-      const { data, error } = await supabase.rpc('check_email_registered', { p_email: val } as never)
+      const { data, error } = await checkRegistered('email', val)
       if (resetEmail.trim() !== val) return // 그 사이 이메일이 바뀜 — 오래된 응답 무시
       resetEmailChecking = false
       if (error) { resetEmailRegistered = null; pendingFocusResetPhone = false; csToast.warning('이메일 확인에 실패했습니다. 잠시 후 다시 시도해주세요.'); return }
@@ -835,8 +854,9 @@
     try {
       const data = await resetRequest<{ ok: boolean; error?: string; devCode?: string; code?: string }>('/api/auth/password-reset/send-otp', { email, phone: cleaned })
       if (!data) { focusById('su-reset-phone'); return }
-      if (!data.ok && data.code === 'admin_account') { csToast.warning('관리자계정은 CMS를 통해 수정하세요.'); focusById('su-reset-phone'); return }
       if (!data.ok) { errorMsg = data.error ?? '인증번호 발송에 실패했습니다.'; focusById('su-reset-phone'); return }
+      // 서버는 일치 여부를 알려주지 않는다(가입·관리자 여부 추측 방지) — 일치할 때만 문자가 간다
+      csToast.info('입력하신 정보와 일치하는 계정이 있으면 인증번호를 문자로 보냈어요.')
       resetStep = 'code'
       resetCode = data.devCode ?? ''
       focusById('su-reset-code')

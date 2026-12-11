@@ -1,11 +1,12 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private';
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public';
 
 /**
  * Migration #748·#749·#750 라이브 통합테스트 (Stage DB — ezyvffjvuwmtuhpxdjrw)
- *   #748 check_phone_registered  — 하이픈 무시 비교·삭제 계정 제외·빈 입력·anon/authenticated 호출
+ *   #748 check_phone_registered  — 하이픈 무시 비교·삭제 계정 제외·빈 입력·서버 전용(#809 — anon/authenticated 직접 호출 불가)
  *   #749 soft_delete_customer    — name→full_name 수정(항상 실패하던 삭제가 성공)·재호출 안내·권한(service_role 전용)
  *   #750 verify_and_update_phone — 하이픈 형식으로 저장된 번호의 중복·탈퇴 유예 비교
  * accountWithdrawalPhone.test.ts 와 같은 방식: 시험마다 ephemeral 사용자를 만들고 afterEach에서 삭제한다.
@@ -50,10 +51,13 @@ async function getProfile(userId: string): Promise<{ full_name: string | null; p
 }
 
 async function createOtp(userId: string, phone: string, code: string): Promise<void> {
+  // 인증번호는 해시로만 저장된다(Migration #833·#834) — sha256("<id>:<번호>")
+  const id = randomUUID();
   const { error } = await admin.from('phone_otps').insert({
+    id,
     user_id: userId,
     phone,
-    code,
+    code_hash: createHash('sha256').update(`${id}:${code}`).digest('hex'),
     expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
   });
   if (error) throw new Error(`OTP 생성 실패: ${error.message}`);
@@ -72,30 +76,34 @@ describe('#748 check_phone_registered', () => {
     await patchProfile(a.userId, { phone: '010-5555-0001' }); // 하이픈 형식으로 저장된 번호
 
     for (const input of ['01055550001', '010-5555-0001', '010 5555 0001']) {
-      const { data, error } = await anon.rpc('check_phone_registered', { p_phone: input });
+      const { data, error } = await admin.rpc('check_phone_registered', { p_phone: input });
       expect(error).toBeNull();
       expect(data, `입력 ${input}`).toBe(true);
     }
-    const { data: other } = await anon.rpc('check_phone_registered', { p_phone: '01055559999' });
+    const { data: other } = await admin.rpc('check_phone_registered', { p_phone: '01055559999' });
     expect(other).toBe(false);
   });
 
   it('빈 입력·숫자 없는 입력은 false, 삭제된 계정의 번호는 제외한다', async () => {
     for (const input of ['', '---', 'abc']) {
-      const { data, error } = await anon.rpc('check_phone_registered', { p_phone: input });
+      const { data, error } = await admin.rpc('check_phone_registered', { p_phone: input });
       expect(error).toBeNull();
       expect(data, `입력 "${input}"`).toBe(false);
     }
     const a = await createSession();
     await patchProfile(a.userId, { phone: '01055550002' });
-    expect((await anon.rpc('check_phone_registered', { p_phone: '01055550002' })).data).toBe(true);
+    expect((await admin.rpc('check_phone_registered', { p_phone: '01055550002' })).data).toBe(true);
     await patchProfile(a.userId, { deleted_at: new Date().toISOString() }); // 번호는 남기고 삭제 표시만
-    expect((await anon.rpc('check_phone_registered', { p_phone: '01055550002' })).data).toBe(false);
+    expect((await admin.rpc('check_phone_registered', { p_phone: '01055550002' })).data).toBe(false);
   });
 
-  it('로그인한 일반 사용자(authenticated)도 호출할 수 있고 boolean만 돌려준다', async () => {
+  it('서버 전용(Migration #809): 비로그인·로그인한 일반 사용자는 직접 호출할 수 없다 — 앱은 /api/auth/check-registered 경유', async () => {
     const a = await createSession();
-    const { data, error } = await a.client.rpc('check_phone_registered', { p_phone: '01055550003' });
+    for (const client of [anon, a.client]) {
+      const { error } = await client.rpc('check_phone_registered', { p_phone: '01055550003' });
+      expect(error?.code === '42501' || /permission denied/i.test(error?.message ?? ''), `${error?.code} ${error?.message}`).toBe(true);
+    }
+    const { data, error } = await admin.rpc('check_phone_registered', { p_phone: '01055550003' });
     expect(error).toBeNull();
     expect(typeof data).toBe('boolean');
   });

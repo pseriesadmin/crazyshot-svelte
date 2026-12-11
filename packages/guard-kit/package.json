@@ -1,0 +1,10 @@
+{
+  "name": "@crazyshot/guard-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "크레이지샷 보안 관제 키트 — 외부 AI·자동화 공격 탐지·자동 임시 차단·CMS 대시보드. 같은 SvelteKit 5 + Supabase 스택으로 복사 설치한다. files/·sql/ 은 scripts/build-guard-kit.mjs 가 만든 생성물이다.",
+  "bin": { "guard-kit-install": "./install.mjs" },
+  "peerDependencies": { "@supabase/supabase-js": "*", "@sveltejs/kit": "^2" },
+  "license": "UNLICENSED"
+}

@@ -33,6 +33,9 @@ import { buildCannedCtaPayload } from '$lib/server/cannedCtaPayload'
 import { runCrazychatAgent } from '$lib/server/crazychat/agent'
 import { isAdminEngaged, evaluateAdminEngaged } from '$lib/server/crazychat/engagement'
 import { getConsultHours } from '$lib/server/consultHours'
+import { guard } from '$lib/server/guard/instance'
+import { takeRate, takeRates } from '$lib/server/guard/rateLimit'
+import { scorePromptInjection, PROMPT_INJECTION_RECORD_SCORE, PROMPT_INJECTION_BLOCK_AI_SCORE } from '$lib/server/guard/promptInjection'
 import { activeConsultNotice } from '$lib/utils/consultHours'
 import { sendGuestFirstReply, hasGuestOffHoursReply } from '$lib/server/guestFirstReply'
 
@@ -72,7 +75,7 @@ interface AIClassifierResponse {
   action_card: { type: string } | null
 }
 
-export const POST: RequestHandler = async ({ request, locals }) => {
+export const POST: RequestHandler = async ({ request, locals, getClientAddress }) => {
   const { session } = await locals.safeGetSession()
   if (!session) {
     return json({ error: '로그인이 필요합니다.' }, { status: 401 })
@@ -88,6 +91,27 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     return json({ error: '메시지는 1000자 이내로 입력해주세요.' }, { status: 400 })
   }
 
+  // 보안 관제(Migration #807) — AI 조작(프롬프트 인젝션) 시도 탐지. 메시지 원문은 저장하지 않고 일치한 규칙 이름·점수만 남긴다.
+  // 고객 메시지 자체는 정상 접수·관리자에게 전달하고, 점수가 높으면 크레이지챗 AI 에이전트만 건너뛴다(사람 상담으로 연결).
+  const injection = scorePromptInjection(body.content)
+  const injectionSuspected = injection.score >= PROMPT_INJECTION_BLOCK_AI_SCORE
+  if (injection.score >= PROMPT_INJECTION_RECORD_SCORE) {
+    let clientIp = ''
+    try { clientIp = getClientAddress() } catch { /* dev */ }
+    await guard.report({
+      ip: clientIp,
+      category: 'prompt_injection',
+      signature: injection.matched[0] ?? 'prompt_injection',
+      severity: injectionSuspected ? 3 : 2,
+      score: injectionSuspected ? 25 : 12,
+      method: 'POST',
+      path: '/api/chat/message',
+      userAgent: request.headers.get('user-agent') ?? '',
+      userId: session.user.id,
+      detail: { matched: injection.matched, injectionScore: injection.score },
+    })
+  }
+
   // 세션 소유자 확인 (chat 테이블은 database.ts 미등록 — untyped 처리)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = locals.supabase as any
@@ -99,6 +123,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   // 그렇지 않으므로 상태 전환은 반드시 admin으로 수행해야 함.
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY
   const admin = serviceRoleKey ? createClient(getSupabaseUrl(), serviceRoleKey) : null
+
+  // 사용자별 전송 속도 제한(보안 관제 2차 B7, 2026-11-10) — 자동화된 대량 전송이 상담 목록·관리자 푸시·AI 호출을 폭주시키지 못하게 한다. 분당 20건·시간당 200건.
+  if (admin) {
+    const allowed = await takeRates(admin, [
+      { bucket: 'chat_msg_user_min', key: session.user.id, windowSeconds: 60, max: 20 },
+      { bucket: 'chat_msg_user_hour', key: session.user.id, windowSeconds: 3600, max: 200 },
+    ])
+    if (!allowed) return json({ error: '메시지를 너무 빠르게 보내고 있어요. 잠시 후 다시 시도해 주세요.' }, { status: 429 })
+  }
 
   const { data: chatSession } = await db
     .from('chat_sessions')
@@ -329,7 +362,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
                 })
               // 3-1: 긴급상담 관리자 푸시 — 실제 관리자가 아직 응답하지 않은 세션에만 발송
               // (admin_id IS NULL = 자동응답만 있고 인간 관리자가 한 번도 답장하지 않은 세션)
-              if ((chatSession as { admin_id?: string | null }).admin_id === null) {
+              // 같은 세션의 긴급 푸시는 10분에 1회만(반복 요청으로 관리자 푸시가 폭주하지 않게, 2026-11-10)
+              if ((chatSession as { admin_id?: string | null }).admin_id === null &&
+                  await takeRate(admin, { bucket: 'chat_urgent_push', key: body.session_id, windowSeconds: 600, max: 1 })) {
                 await sendUrgentChatAdminPush(admin, body.session_id, session.user.id)
               }
             }
@@ -396,7 +431,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   // 1-b. 크레이지챗(2026-10-07, S2 조회형 + S3 접수형): 빠른답변이 처리하지 않은 "내 예약·서류·결제 상태" 질문은 본인 데이터로 답하고,
   //   "시간 변경·연장·상담원 호출·서류 재제출" 요청은 접수/안내한다(예약·결제·계약은 에이전트가 바꾸지 않는다).
   //   기능 스위치(crazychat_settings)가 꺼져 있으면(기본값) 아무것도 읽지 않고 곧바로 아래 기존 흐름으로 이어진다. 로직·권한은 crazychat/agent.ts.
-  if (admin) {
+  if (admin && !injectionSuspected) {
     const crazy = await runCrazychatAgent(admin, {
       userId: session.user.id,
       sessionId: body.session_id,
@@ -608,7 +643,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   // 응답하지 않은 세션(admin_id IS NULL)에서만 발송 (fail-soft, sendUrgentChatAdminPush
   // 내부 try/catch로 예외 흡수 — 이 푸시 실패가 채팅 응답 자체에 영향 없음)
   if (classified.intent === 'CS_ESCALATE' && admin &&
-      (chatSession as { admin_id?: string | null }).admin_id === null) {
+      (chatSession as { admin_id?: string | null }).admin_id === null &&
+      await takeRate(admin, { bucket: 'chat_urgent_push', key: body.session_id, windowSeconds: 600, max: 1 })) {
     await sendUrgentChatAdminPush(admin, body.session_id, session.user.id)
   }
 

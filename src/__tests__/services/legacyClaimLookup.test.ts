@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
-import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
+import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { lookupLegacyForClaim, normalizeLegacyName, validateNewPassword } from '$lib/server/legacyClaim'
 
 /**
@@ -82,9 +82,9 @@ describe('[TDD] lookupLegacyForClaim — 못 찾은 사유 구분', () => {
 })
 
 describe('[TDD] check_email_registered — 프로필 + 로그인 계정(auth.users) 모두 확인(#746)', () => {
-  const anon = createClient(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY)
+  // Migration #809 부터 이 함수는 서버 전용이다(브라우저 직접 호출 불가 — 앱은 /api/auth/check-registered 경유). 판정 규칙은 서버 권한으로 확인한다.
   const check = async (email: string) => {
-    const { data, error } = await (anon.rpc as unknown as (f: string, a: Record<string, unknown>) => Promise<{ data: boolean | null; error: { message: string } | null }>)('check_email_registered', { p_email: email })
+    const { data, error } = await (admin.rpc as unknown as (f: string, a: Record<string, unknown>) => Promise<{ data: boolean | null; error: { message: string } | null }>)('check_email_registered', { p_email: email })
     expect(error).toBeNull()
     return data
   }

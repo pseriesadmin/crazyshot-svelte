@@ -51,11 +51,19 @@
     return outOfRange(draft.semantic.weight, r.semanticWeight.min, r.semanticWeight.max)
   })
 
+  // 실패 사유 — 이 화면의 액션은 message, CMS 중앙 차단(로그인 만료·권한 없음)은 error 칸으로 사유를 준다
+  function failureReason(data: unknown): string | null {
+    const d = (data ?? {}) as { message?: unknown; error?: unknown }
+    if (typeof d.message === 'string' && d.message) return d.message
+    if (typeof d.error === 'string' && d.error) return d.error
+    return null
+  }
+
   async function post(action: string, fd: FormData): Promise<string | null> {
     const res = await fetch(action, { method: 'POST', body: fd, headers: { 'x-sveltekit-action': 'true' } })
     const result = deserialize(await res.text())
     if (result.type === 'success') return null
-    if (result.type === 'failure') return (result.data as { message?: string } | undefined)?.message ?? '저장에 실패했습니다.'
+    if (result.type === 'failure') return failureReason(result.data) ?? '저장에 실패했습니다.'
     return '저장에 실패했습니다.'
   }
 

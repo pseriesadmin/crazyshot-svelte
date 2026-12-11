@@ -43,22 +43,30 @@ async function createSession(): Promise<{ client: SupabaseClient; userId: string
   return { client: asUser, userId }
 }
 
-function farRange(): { start: string; end: string } {
-  const base = new Date(Date.UTC(2031, 0, 1))
-  base.setUTCDate(base.getUTCDate() + Math.floor(Math.random() * 300))
-  const start = base.toISOString().slice(0, 10)
-  return { start, end: new Date(base.getTime() + 2 * 86400000).toISOString().slice(0, 10) }
-}
-
 async function createHold(client: SupabaseClient): Promise<number> {
-  const { start, end } = farRange()
-  const { data, error } = await client.rpc('create_hold_reservation', { p_product_id: FIXTURE_PARENT_ID, p_start_date: start, p_end_date: end })
-  const row = Array.isArray(data) ? data[0] : data
-  if (error || !row?.success) throw new Error(`create_hold_reservation 실패: ${error?.message ?? row?.error_message}`)
-  return row.reservation_id as number
+  // 다른 시험·이전 실행과 날짜가 겹치면 재고가 없다고 나온다 — 넓은 범위에서 고르고 다른 날짜로 다시 시도한다
+  let last = ''
+  for (let i = 0; i < 5; i++) {
+    const base = new Date(Date.UTC(2031, 0, 1))
+    base.setUTCDate(base.getUTCDate() + Math.floor(Math.random() * 700))
+    const start = base.toISOString().slice(0, 10)
+    const end = new Date(base.getTime() + 2 * 86400000).toISOString().slice(0, 10)
+    const { data, error } = await client.rpc('create_hold_reservation', { p_product_id: FIXTURE_PARENT_ID, p_start_date: start, p_end_date: end })
+    const row = Array.isArray(data) ? data[0] : data
+    if (!error && row?.success) return row.reservation_id as number
+    last = error?.message ?? row?.error_message ?? ''
+  }
+  throw new Error(`create_hold_reservation 실패: ${last}`)
 }
 
 async function stored(id: number): Promise<string | null> {
+  // 출입번호는 서버 전용 표에만 저장된다(Migration #833·#834)
+  const { data } = await admin.from('reservation_frontdoor_passwords').select('password').eq('reservation_id', id).maybeSingle()
+  return (data as { password: string | null } | null)?.password ?? null
+}
+
+/** 예약 표의 옛 칸 — #834 뒤로는 항상 비어 있어야 한다 */
+async function legacyColumn(id: number): Promise<string | null> {
   const { data } = await admin.from('rental_reservations').select('pickup_frontdoor_password').eq('id', id).maybeSingle()
   return (data as { pickup_frontdoor_password: string | null } | null)?.pickup_frontdoor_password ?? null
 }
@@ -107,7 +115,7 @@ describe('set_reservation_frontdoor_password (Migration #774, Stage 라이브)',
     const { client } = await createSession()
     const id = await createHold(client)
     await client.rpc('set_reservation_frontdoor_password', { p_reservation_id: id, p_password: '1234' })
-    for (const status of ['cancelled', 'shipped', 'in_use', 'return_requested', 'returned', 'completed', 'damage_claimed', 'expired']) {
+    for (const status of ['shipped', 'in_use', 'return_requested', 'returned', 'damage_claimed']) {
       await admin.from('rental_reservations').update({ status }).eq('id', id)
       const r = await client.rpc('set_reservation_frontdoor_password', { p_reservation_id: id, p_password: '9999' })
       expect(r.error, status).toBeNull()
@@ -118,6 +126,38 @@ describe('set_reservation_frontdoor_password (Migration #774, Stage 라이브)',
     await client.rpc('set_reservation_frontdoor_password', { p_reservation_id: id, p_password: '5555' })
     expect(await stored(id)).toBe('5555')
   }, 90000)
+
+  it('FD-9: 대여가 끝나면(완료·취소·만료) 출입번호를 지우고, 끝난 예약에는 다시 저장되지 않는다(Migration #833)', async () => {
+    const { client } = await createSession()
+    const id = await createHold(client)
+    for (const status of ['completed', 'cancelled', 'expired']) {
+      await admin.from('rental_reservations').update({ status: 'confirmed' }).eq('id', id)
+      await client.rpc('set_reservation_frontdoor_password', { p_reservation_id: id, p_password: '1234' })
+      expect(await stored(id), `${status} 전`).toBe('1234')
+      await admin.from('rental_reservations').update({ status }).eq('id', id)
+      expect(await stored(id), status).toBeNull()
+      const r = await client.rpc('set_reservation_frontdoor_password', { p_reservation_id: id, p_password: '9999' })
+      expect(r.error, status).toBeNull()
+      expect(await stored(id), `${status} 후 저장 시도`).toBeNull()
+    }
+  }, 90000)
+
+  it('FD-10: 예약 표의 옛 칸에는 쓰지 않고, 고객·비로그인은 서버 전용 표를 읽거나 쓸 수 없다(Migration #833·#834)', async () => {
+    const { client } = await createSession()
+    const id = await createHold(client)
+    await client.rpc('set_reservation_frontdoor_password', { p_reservation_id: id, p_password: '1234' })
+    expect(await stored(id)).toBe('1234')
+    expect(await legacyColumn(id)).toBeNull()
+    const anon = createClient(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY)
+    for (const c of [client, anon]) {
+      const read = await c.from('reservation_frontdoor_passwords').select('password').eq('reservation_id', id)
+      expect(read.error?.code === '42501' || (read.data ?? []).length === 0, `${read.error?.code}`).toBe(true)
+      expect(read.data ?? []).toEqual([])
+      const write = await c.from('reservation_frontdoor_passwords').upsert({ reservation_id: id, password: 'hack' })
+      expect(write.error).not.toBeNull()
+    }
+    expect(await stored(id)).toBe('1234')
+  }, 60000)
 
   it('FD-7: 운송장(접수번호)이 생긴 뒤에는 바꾸지 않는다', async () => {
     const { client } = await createSession()

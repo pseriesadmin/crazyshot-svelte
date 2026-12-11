@@ -21,6 +21,7 @@ import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import { listOrderReservationIds } from '$lib/server/dheroOrderUnits'
 import { resolveParentProductFields } from '$lib/server/products/resolveParentProductFields'
+import { readFrontdoorPassword } from '$lib/server/frontdoorPassword'
 import type { RequestHandler } from './$types'
 
 function cleanNote(v: unknown): string | null {
@@ -112,14 +113,8 @@ export const GET: RequestHandler = async ({ params, locals }) => {
   // 공동현관 출입번호(Migration #774)는 요청한 예약(reservationId)의 값만 — 권한·정책 불변
   let frontdoor: string | null = null
   if (hasSettingsAccess(cmsRole)) {
-    try {
-      const { data: fd } = await admin
-        .from('rental_reservations')
-        .select('pickup_frontdoor_password')
-        .eq('id', reservationId)
-        .maybeSingle()
-      frontdoor = cleanNote((fd as { pickup_frontdoor_password?: unknown } | null)?.pickup_frontdoor_password)
-    } catch { /* fail-soft — 출입번호만 비어 보인다 */ }
+    // 서버 전용 표에서 읽는다(Migration #833) — 조회 실패 시 출입번호만 비어 보인다
+    frontdoor = cleanNote(await readFrontdoorPassword(admin, reservationId))
   }
 
   // 수령·반납 주소(2026-11-10) — 요청한 예약의 값만. 도로명·상세가 모두 비면 null(방문·무인보관함 등 주소 없는 방식)

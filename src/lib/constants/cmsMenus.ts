@@ -126,6 +126,7 @@ export const CMS_MENUS: CmsMainMenuDef[] = [
       { menu_key: 'settings.search', label: '검색설정', href: '/cms/set/search', requiresSettingsAccess: true },
       { menu_key: 'settings.policy', label: '정책관리', href: '/cms/set/policy', requiresSettingsAccess: true },
       { menu_key: 'settings.retention', label: '보존리포트', href: '/cms/set/retention', requiresSettingsAccess: true },
+      { menu_key: 'settings.security', label: '보안관제', href: '/cms/set/security', requiresSettingsAccess: true },
     ],
   },
 ]

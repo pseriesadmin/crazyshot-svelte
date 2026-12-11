@@ -617,8 +617,9 @@
 
   // ─── 이미지 탭 함수 ───────────────────────────────────────
 
-  async function autoSave() {
-    if (isAnySaving) return
+  // 저장 성공 여부를 돌려준다 — 호출한 쪽은 false 면 파일 삭제·모바일 정리 같은 후속 동작을 하지 않는다(저장 중이라 건너뛴 경우도 false)
+  async function autoSave(): Promise<boolean> {
+    if (isAnySaving) return false
     isAutoSaving = true
     uploadError = null
     try {
@@ -632,10 +633,12 @@
       const result = deserialize(await res.text()) as { type: string; data?: { error?: string } }
       if (result.type !== 'success') throw new Error(result.data?.error ?? '')
       await refreshAfterImageSave()
+      return true
     } catch (e) {
       uploadError = (e instanceof Error && e.message) || '저장 실패. 다시 시도해주세요.'
       // 화면에서만 재정렬된 상태로 서버와 어긋나지 않도록 서버 값으로 복구
       await refreshAfterImageSave()
+      return false
     } finally {
       isAutoSaving = false
     }
@@ -785,8 +788,8 @@
     await autoSave()
   }
 
-  async function removeImageAndSave(i: number) {
-    if (isChildProduct) { csToast.warning('대표 상품에서 수정하세요.'); return }
+  async function removeImageAndSave(i: number): Promise<boolean> {
+    if (isChildProduct) { csToast.warning('대표 상품에서 수정하세요.'); return false }
     // RACE-IMG-1: autoSave()는 isAutoSaving 중이면 조용히 no-op(저장 스킵)하는데, 그 아래
     // Storage 정리 DELETE 호출은 그와 무관하게 항상 실행되며 DELETE 핸들러가 image_urls를
     // 별도로 read-modify-write한다 — 두 번째 제거가 첫 번째 저장 도중 겹치면 DELETE의 오래된
@@ -794,11 +797,12 @@
     // disabled(§ img-card-remove)로 정상 클릭 경로는 막았지만, 여기서도 한 번 더 막아
     // 프로그램적 호출(연타 등)에 대한 방어선을 이중으로 둔다. PANEL-CLOSE-1로 다른 탭 저장과의
     // 겹침도 함께 차단(isAnySaving).
-    if (isAnySaving) { csToast.warning('저장 중입니다. 잠시 후 다시 시도하세요.'); return }
+    if (isAnySaving) { csToast.warning('저장 중입니다. 잠시 후 다시 시도하세요.'); return false }
     const removedUrl = localImages[i]
     const removedMobile = mobileOf(removedUrl)
     localImages = localImages.filter((_, idx) => idx !== i)
-    await autoSave()
+    // 목록 저장이 실패하면 여기서 멈춘다 — 이미지는 서버 값으로 되돌아와 있고, 모바일 정리·파일 삭제를 하면 목록에 남은 이미지의 파일만 사라진다
+    if (!(await autoSave())) return false
     // 그 PC 이미지로 만든 모바일 전용 이미지도 함께 정리(저장 목록 + 파일)
     if (removedMobile) {
       const mobileSaved = await saveMobileList(localMobile.filter((m) => m.src !== removedUrl))
@@ -814,6 +818,7 @@
         body: JSON.stringify({ largeUrl: removedUrl }),
       }).catch(() => { /* 정리 실패는 비침묵 — UI에는 영향 없음 */ })
     }
+    return true
   }
 
   // ── 모바일 전용 이미지 ─────────────────────────────────────
@@ -988,7 +993,8 @@
     if (!newUrl) { csToast.error(uploadError ?? '편집 이미지 업로드에 실패했습니다.'); return false }
     // 업로드 API가 배열 끝에 새 주소를 이어 붙여 두므로, 같은 자리 교체본으로 배열 전체를 다시 저장한다
     localImages = list.map((u, idx) => (idx === i ? newUrl : u))
-    await autoSave()
+    // 목록 저장이 실패하면 이전 파일을 지우지 않고 실패로 끝낸다(뷰어가 상태 글자를 가리므로 토스트로 사유 안내)
+    if (!(await autoSave())) { csToast.error(uploadError ?? '편집 이미지 저장에 실패했습니다.'); return false }
     // PC 이미지를 편집해 새 주소가 되면 모바일 전용 이미지도 새 주소에 다시 연결
     if (localMobile.some((m) => m.src === oldUrl)) {
       const relinked = await saveMobileList(localMobile.map((m) => (m.src === oldUrl ? { ...m, src: newUrl } : m)))
@@ -1005,8 +1011,8 @@
   async function deleteFromViewer(i: number): Promise<boolean> {
     if (isChildProduct) { csToast.warning('대표 상품에서 수정하세요.'); return false }
     if (isAnySaving || isUploading) { csToast.warning('저장 중입니다. 잠시 후 다시 시도하세요.'); return false }
-    await removeImageAndSave(i)
-    return true
+    // 실패(false)면 뷰어의 삭제 안전 토스트가 '삭제에 실패했습니다.'를 띄운다 — 여기서 또 띄우지 않는다
+    return removeImageAndSave(i)
   }
 
   // 대표이미지: image_urls[0] = 대표 (2초 홀드로 설정)

@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { createHash } from 'node:crypto'
+
+// 인증번호는 해시로만 저장된다(Migration #833) — 아래 good.code('123456')의 해시
+const OTP_HASH = createHash('sha256').update('otp-1:123456').digest('hex')
 
 /**
  * 아이디(이메일) 찾기 — 이름 비교 (2026-10-24)
@@ -18,7 +22,7 @@ const state: {
   email: string | null
   inArgs: unknown[]
   otpUpdated: boolean
-} = { otp: { data: { id: 'otp-1' }, error: null }, profiles: { data: [], error: null }, email: 'hong.gildong@example.com', inArgs: [], otpUpdated: false }
+} = { otp: { data: { id: 'otp-1', code_hash: OTP_HASH, code: null }, error: null }, profiles: { data: [], error: null }, email: 'hong.gildong@example.com', inArgs: [], otpUpdated: false }
 
 /** 모든 체이닝 메서드가 자기 자신을 돌려주고, await·maybeSingle 시 지정한 결과로 끝나는 쿼리 빌더 */
 function chain(getResult: () => Result, onIn?: (args: unknown[]) => void, onUpdate?: () => void): unknown {
@@ -62,7 +66,7 @@ const PROFILE = { user_id: 'member-uid', full_name: '홍 길동' }
 const good = { phone: '010-1234-5678', code: '123456', name: '홍길동' }
 
 beforeEach(() => {
-  state.otp = { data: { id: 'otp-1' }, error: null }
+  state.otp = { data: { id: 'otp-1', code_hash: OTP_HASH, code: null }, error: null }
   state.profiles = { data: [PROFILE], error: null }
   state.email = 'hong.gildong@example.com'
   state.inArgs = []

@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private';
 import { PUBLIC_SUPABASE_URL } from '$env/static/public';
@@ -245,11 +246,12 @@ describe('legacy_claim_otps 테이블 + 5회 초과 차단 (EC-4)', () => {
   it('[GREEN] OTP 행 생성 및 attempt_count 증가 후 5회 초과 시 만료 처리', async () => {
     const testPhone = `0102222${Math.floor(Math.random() * 9999).toString().padStart(4, '0')}`;
     const code = '123456';
+    const otpId = randomUUID(); // 인증번호는 해시로만 저장(Migration #833·#834)
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
 
     const { data: inserted, error: insertErr } = await admin
       .from('legacy_claim_otps')
-      .insert({ phone: testPhone, code, expires_at: expiresAt })
+      .insert({ id: otpId, phone: testPhone, code_hash: createHash('sha256').update(`${otpId}:${code}`).digest('hex'), expires_at: expiresAt })
       .select()
       .single();
 
@@ -278,11 +280,12 @@ describe('legacy_claim_otps 테이블 + 5회 초과 차단 (EC-4)', () => {
   it('[GREEN] 만료된 OTP (expires_at이 과거) — verify-otp가 거부해야 함', async () => {
     const testPhone = `0103333${Math.floor(Math.random() * 9999).toString().padStart(4, '0')}`;
     const code = '654321';
+    const otpId = randomUUID();
     const expiredAt = new Date(Date.now() - 10 * 1000).toISOString();
 
     const { data: inserted } = await admin
       .from('legacy_claim_otps')
-      .insert({ phone: testPhone, code, expires_at: expiredAt })
+      .insert({ id: otpId, phone: testPhone, code_hash: createHash('sha256').update(`${otpId}:${code}`).digest('hex'), expires_at: expiredAt })
       .select()
       .single();
 
