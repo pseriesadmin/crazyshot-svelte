@@ -10,7 +10,7 @@ const src = readFileSync(
 )
 
 function autoSaveBody(): string {
-  const start = src.indexOf('async function autoSave()')
+  const start = src.indexOf('async function autoSave(): Promise<boolean>')
   const end = src.indexOf('async function uploadFile(', start)
   expect(start).toBeGreaterThan(-1)
   expect(end).toBeGreaterThan(start)
@@ -29,6 +29,14 @@ describe('ProductDetailPanel — 이미지 자동저장 결과 판정', () => {
     const body = autoSaveBody()
     expect(body).toContain('result.data?.error')
     expect(body).toMatch(/uploadError = \(e instanceof Error && e\.message\) \|\| '저장 실패\. 다시 시도해주세요\.'/)
+  })
+
+  it('성공 여부를 돌려주고, 삭제·편집 저장은 실패하면 후속 동작 전에 멈춘다(동작 시험: productImageAutoSaveFailure.mount.test.ts)', () => {
+    const body = autoSaveBody()
+    expect(body).toMatch(/if \(isAnySaving\) return false/)
+    expect(body).toMatch(/return true\n\s*\} catch/)
+    expect(src.match(/if \(!\(await autoSave\(\)\)\)/g)).toHaveLength(2)
+    expect(src).toMatch(/async function deleteFromViewer[\s\S]{0,400}return removeImageAndSave\(i\)/)
   })
 
   it('패널 안에서 폼 액션 응답을 읽지 않고 버리는 호출이 없다', () => {
