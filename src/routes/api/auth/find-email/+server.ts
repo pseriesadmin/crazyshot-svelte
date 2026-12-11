@@ -4,6 +4,7 @@ import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { createClient } from '@supabase/supabase-js'
 import { pickFindableProfile, type FindEmailProfileRow } from '$lib/server/findEmailMatch'
+import { storedOtpMatches, type StoredOtp } from '$lib/server/secretHash'
 
 function maskEmail(email: string): string {
   const [local, domain] = email.split('@')
@@ -36,19 +37,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
   // OTP 검증 — 현재 anon 세션 유저 기준
-  const { data: otp, error: otpErr } = await admin
+  // 인증번호는 해시로만 저장된다(Migration #833) — 가장 최근의 유효한 행을 읽어 서버에서 비교한다
+  const { data: otpRow, error: otpErr } = await admin
     .from('phone_otps')
-    .select('id')
+    .select('id, code_hash, code')
     .eq('user_id', session.user.id)
     .eq('phone', phone)
-    .eq('code', code)
     .gt('expires_at', new Date().toISOString())
     .is('verified_at', null)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle()
+  const otp = !otpErr && otpRow && storedOtpMatches(otpRow as StoredOtp, code) ? (otpRow as StoredOtp) : null
 
-  if (otpErr || !otp) {
+  if (!otp) {
     // 틀린 인증번호 입력 시 이 세션·번호의 미사용 인증번호를 폐기 — 6자리 반복 대입 방지(재발송 필요)
     await admin.from('phone_otps').update({ expires_at: new Date().toISOString() }).eq('user_id', session.user.id).eq('phone', phone).is('verified_at', null)
     return json({ ok: false, error: '인증번호가 올바르지 않거나 만료되었습니다.' }, { status: 400 })

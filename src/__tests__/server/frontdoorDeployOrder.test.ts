@@ -53,7 +53,9 @@ describe('getReservationForDhero — 공동현관 출입번호 분리·매핑', 
     const src = readFileSync('src/lib/server/getReservationForDhero.ts', 'utf8')
     const mainSelect = src.slice(src.indexOf(".select('id, status, pickup_method"), src.indexOf(".eq('id', reservationId)"))
     expect(mainSelect).not.toContain('pickup_frontdoor_password')
-    expect(src).toContain(".select('pickup_frontdoor_password')")
+    // 출입번호는 전용 헬퍼(서버 전용 표, Migration #833)로만 읽는다
+    expect(src).not.toContain('pickup_frontdoor_password')
+    expect(src).toContain('readFrontdoorPassword(admin, reservationId)')
   })
 
   it('FO-2: 출입번호 조회가 예외여도 예약 정보는 null 이 아니고 frontdoorPassword 만 null', async () => {

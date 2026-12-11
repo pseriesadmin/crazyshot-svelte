@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
+import { createHash, randomBytes } from 'node:crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
@@ -77,16 +78,18 @@ async function createEphemeralVictimId(): Promise<string> {
 }
 
 async function createPendingInvite(createdBy: string): Promise<{ id: string; token: string }> {
+  const token = randomBytes(24).toString('hex')
   const { data, error } = await admin
     .from('admin_invite_tokens')
-    .insert({ created_by: createdBy })
-    .select('id, token')
+    // 링크 값은 해시로만 저장된다(Migration #833·#834)
+    .insert({ created_by: createdBy, token: null, token_hash: createHash('sha256').update(token).digest('hex') })
+    .select('id')
     .single()
   if (error || !data) throw new Error(`invite token 생성 실패: ${error?.message}`)
   cleanups.push(async () => {
     await admin.from('admin_invite_tokens').delete().eq('id', data.id)
   })
-  return data
+  return { id: (data as { id: string }).id, token }
 }
 
 describe('[CMS 전역 v6 후속] admin_invite_tokens RLS — partner 등급 접근 차단', () => {

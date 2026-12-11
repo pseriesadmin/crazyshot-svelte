@@ -28,14 +28,17 @@ import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient } from '@supabase/supabase-js'
 import { sendSms } from '$lib/server/sms'
 import { generateOtpCode } from '$lib/server/otpCode'
+import { hashOtpCode } from '$lib/server/secretHash'
+import { randomUUID } from 'node:crypto'
 import { lookupLegacyForClaim, type LegacyLookup } from '$lib/server/legacyClaim'
+import { ipRateKey, takeRates } from '$lib/server/guard/rateLimit'
 import type { RequestHandler } from './$types'
 
 // 매칭 성공 경로(RPC 1회 + DB write 2회 + SMS API 호출)의 통상 소요시간보다 넉넉히 높게 잡은
 // 최소 응답시간 하한 — 매칭 실패 시에도 이 시간이 될 때까지 대기 후 응답한다.
 const MIN_RESPONSE_MS = 700
 
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async ({ request, getClientAddress }) => {
   const startedAt = Date.now()
   const body = await request.json().catch(() => null)
   const name  = typeof body?.name  === 'string' ? body.name.trim()  : ''
@@ -60,6 +63,18 @@ export const POST: RequestHandler = async ({ request }) => {
 
   const admin = createClient(getSupabaseUrl(), serviceRoleKey)
 
+  // 요청 횟수 제한(보안 관제 2차 B1·B2, 2026-11-10) — found/reason 안내 정책은 그대로 두고, 대량 확인·문자 남용만 막는다.
+  // 일치 여부를 보기 전: 접속지 시간당 20회만 센다(이름 오타를 고쳐 바로 다시 시도하는 정상 사용을 막지 않게).
+  // 번호 "단독" 한도(60초 1회·시간당 5회)는 실제로 문자를 보내기 직전에만 센다 — 남이 내 번호로 요청을 쏟아 내 인증을 막지 못하게.
+  let rawIp = ''
+  try { rawIp = getClientAddress() } catch { /* dev */ }
+  const ip = ipRateKey(rawIp)
+  const tooMany = () => json({ ok: false, error: '인증 요청이 너무 많아요. 잠시 후 다시 시도해 주세요.' }, { status: 429 })
+  const allowed = await takeRates(admin, [
+    { bucket: 'legacy_claim_ip_hour', key: ip, windowSeconds: 3600, max: 20 },
+  ])
+  if (!allowed) return tooMany()
+
   // 조회: 대기 목록(find_legacy_member) → 없으면 같은 이름·번호의 가입 계정 여부(사유 구분용)
   const lookup = await lookupLegacyForClaim(admin, name, phone)
   const member = lookup.status === 'found' ? lookup.member : null
@@ -69,6 +84,12 @@ export const POST: RequestHandler = async ({ request }) => {
   const expiresAt = new Date(Date.now() + 3 * 60 * 1000).toISOString()
 
   if (member) {
+    // 문자 발송 직전 번호별 상한(문자 비용·스팸 방지)
+    const sendAllowed = await takeRates(admin, [
+      { bucket: 'legacy_claim_phone_min', key: phone, windowSeconds: 60, max: 1 },
+      { bucket: 'legacy_claim_phone_hour', key: phone, windowSeconds: 3600, max: 5 },
+    ])
+    if (!sendAllowed) return tooMany()
     // 매칭 성공: OTP 저장 + SMS 발송
     // 이전 미완료 OTP는 중복 방지를 위해 만료 처리 (같은 전화번호 기존 행 claimed_at/verified_at NULL인 것)
     await admin
@@ -78,9 +99,11 @@ export const POST: RequestHandler = async ({ request }) => {
       .is('claimed_at', null)
       .is('verified_at', null)
 
+    const otpId = randomUUID()
     await admin.from('legacy_claim_otps').insert({
+      id: otpId,
       phone,
-      code,
+      code_hash: hashOtpCode(otpId, code), // 원문은 저장하지 않는다(Migration #833)
       expires_at: expiresAt,
     })
 

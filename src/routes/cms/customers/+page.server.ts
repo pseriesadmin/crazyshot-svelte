@@ -1,3 +1,4 @@
+import { trackCustomerPiiViewInBackground } from '$lib/server/piiViewAudit'
 import { fail, redirect } from '@sveltejs/kit'
 import { describeDeletionBlockers } from '$lib/utils/accountDeletion'
 import { env } from '$env/dynamic/private'
@@ -64,7 +65,7 @@ export interface ManagedMatch {
   person_reason: string | null
 }
 
-export const load: PageServerLoad = async ({ parent, url }) => {
+export const load: PageServerLoad = async ({ parent, url, locals }) => {
   const { cmsRole, menuPermissionOverrides } = await parent()
   // 고객목록(customers.list) 열람은 파트너도 계정별 권한설정으로 허용될 수 있다 —
   // hasSettingsAccess(manager+) 단독 판정 대신 hasMenuAccess(role+오버라이드)로 통일해
@@ -123,6 +124,12 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const rows = (data ?? []) as CustomerRow[]
   const totalCount = rows[0]?.total_count ?? 0
   const selectedCustomer = ((selectedResult.data as CustomerRow[] | null)?.[0]) ?? null
+
+  // 고객정보 열람 집계 + 이상 열람 경보(Migration #809) — 열람을 막지 않고, 실패해도 목록은 그대로 보여준다
+  const { session: viewerSession } = await locals.safeGetSession()
+  if (viewerSession) {
+    await trackCustomerPiiViewInBackground(admin, viewerSession.user.id, [...rows.map((r) => r.user_id), ...(selectedCustomer ? [selectedCustomer.user_id] : [])], 'customers.list')
+  }
 
   // 사전 등록 관리대상과의 가입 정보 일치 표시(Migration #708) — 조회 실패해도 목록은 그대로 보여준다(fail-soft)
   let managedMatchPending = 0

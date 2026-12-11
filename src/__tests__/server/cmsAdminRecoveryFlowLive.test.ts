@@ -10,6 +10,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import { createClient } from '@supabase/supabase-js'
+import { createHash } from 'node:crypto'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from '$env/static/public'
 
@@ -59,7 +60,7 @@ async function login(name: string, fields: Record<string, string>, locals = loca
   return (loginActions as any)[name]({ request: form(fields), locals, cookies: {}, getClientAddress: () => '127.0.0.1' })
 }
 async function tokenRow(token: string): Promise<any> {
-  const { data } = await admin.from('admin_password_recovery_tokens').select('*').eq('token', token).single()
+  const { data } = await admin.from('admin_password_recovery_tokens').select('*').eq('token_hash', createHash('sha256').update(token).digest('hex')).single()
   return data
 }
 /** 가장 최근 발송된 문자에서 6자리 인증번호를 꺼낸다(DB에는 해시만 있으므로 문자가 유일한 출처) */
@@ -70,7 +71,7 @@ function lastCode(): string {
 }
 /** 재발송 최소 간격을 건너뛰기 위해 마지막 발송 시각을 과거로 돌린다 */
 async function skipCooldown(token: string): Promise<void> {
-  await admin.from('admin_password_recovery_tokens').update({ otp_sent_at: new Date(Date.now() - 5 * 60 * 1000).toISOString() }).eq('token', token)
+  await admin.from('admin_password_recovery_tokens').update({ otp_sent_at: new Date(Date.now() - 5 * 60 * 1000).toISOString() }).eq('token_hash', createHash('sha256').update(token).digest('hex'))
 }
 async function freshToken(callerId: string, targetId: string): Promise<string> {
   const r = await issue(callerId, targetId)
@@ -240,7 +241,7 @@ describe('④ 휴대폰 OTP 단계', () => {
     await login('verifyRecoveryEmail', { token: t, email: target.email })
     await login('sendRecoveryPhoneOtp', { token: t, phone: target.phone })
     const code = lastCode()
-    await admin.from('admin_password_recovery_tokens').update({ otp_expires_at: new Date(Date.now() - 1000).toISOString() }).eq('token', t)
+    await admin.from('admin_password_recovery_tokens').update({ otp_expires_at: new Date(Date.now() - 1000).toISOString() }).eq('token_hash', createHash('sha256').update(t).digest('hex'))
     const r = await login('verifyRecoveryPhoneOtp', { token: t, code })
     expect(r.status).toBe(400)
   })
@@ -398,7 +399,7 @@ describe('⑤⑥⑦ 비밀번호 설정', () => {
 
   it('만료된 링크로는 어떤 단계도 진행되지 않는다', async () => {
     const t = await freshToken(manager.id, target.id)
-    await admin.from('admin_password_recovery_tokens').update({ expires_at: new Date(Date.now() - 1000).toISOString() }).eq('token', t)
+    await admin.from('admin_password_recovery_tokens').update({ expires_at: new Date(Date.now() - 1000).toISOString() }).eq('token_hash', createHash('sha256').update(t).digest('hex'))
     const r = await login('verifyRecoveryEmail', { token: t, email: target.email })
     expect(r.status).toBe(400)
     expect(r.data?.error).toContain('만료')

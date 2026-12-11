@@ -4,6 +4,8 @@ import { stringify } from 'devalue'
 import { requireSupabasePublicEnv } from '$lib/env/supabasePublic'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { REMEMBER_COOKIE, adjustAuthCookieOptions } from '$lib/utils/authCookies'
+import { guard } from '$lib/server/guard/instance'
+import { applySecurityHeaders } from '$lib/server/securityHeaders'
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -53,6 +55,29 @@ function jsonReject(status: number, message: string): Response {
 
 export const handle: Handle = async ({ event, resolve }) => {
   try {
+    // 보안 관제(Migration #807) — 차단된 접속지는 여기서 바로 403, 그 외에는 공격·자동화 징후를 기록한다.
+    // 모든 오류는 통과(fail-open)라 이 검사가 실패해도 서비스는 영향받지 않는다. 세부: src/lib/server/guard/guard.ts
+    // 검사 자체가 어떤 이유로든 실패해도 서비스는 그대로 진행(fail-open)
+    try {
+      let guardIp = ''
+      try { guardIp = event.getClientAddress() } catch { /* 프리렌더·dev — 접속지 없음 */ }
+      const guardVerdict = await guard.check({
+        ip: guardIp,
+        method: event.request.method,
+        path: event.url.pathname,
+        search: event.url.search,
+        userAgent: event.request.headers.get('user-agent') ?? '',
+      })
+      if (guardVerdict.blocked) {
+        return new Response('접근이 제한되었습니다. 문제가 계속되면 고객센터로 문의해주세요.', {
+          status: 403,
+          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+        })
+      }
+    } catch (guardErr) {
+      console.error('[CRAZYSHOT GUARD ERROR]', guardErr instanceof Error ? guardErr.message : 'unknown')
+    }
+
     const { url, anonKey } = requireSupabasePublicEnv()
     event.locals.supabase = createServerClient(
       url,
@@ -121,11 +146,14 @@ export const handle: Handle = async ({ event, resolve }) => {
       }
     }
 
-    return await resolve(event, {
+    const response = await resolve(event, {
       filterSerializedResponseHeaders(name) {
         return name === 'content-range' || name === 'x-supabase-api-version'
       },
     })
+    // 보안 헤더(보안 관제 2차 B5, 2026-11-10) — 실패해도 응답은 그대로 내보낸다. 세부: src/lib/server/securityHeaders.ts
+    try { applySecurityHeaders(response.headers) } catch { /* 일부 응답은 헤더가 잠겨 있다 — 그대로 통과 */ }
+    return response
   } catch (err) {
     console.error('[CRAZYSHOT SSR ERROR]', err)
     throw err

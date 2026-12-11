@@ -15,6 +15,12 @@ vi.mock('$lib/env/supabasePublic', () => ({ getSupabaseUrl: () => 'https://examp
 const sendSms = vi.fn(async (..._a: unknown[]) => {})
 vi.mock('$lib/server/sms', () => ({ sendSms: (...a: unknown[]) => sendSms(...a) }))
 vi.mock('$lib/server/otpCode', () => ({ generateOtpCode: () => '123456' }))
+// 요청 횟수 제한(DB 원자 함수, Migration #809)은 이 시험에서 스위치로 대신한다
+const rate = { ok: true, buckets: [] as string[] }
+vi.mock('$lib/server/guard/rateLimit', () => ({
+  ipRateKey: (v: string) => v || 'unknown',
+  takeRates: async (_a: unknown, rules: Array<{ bucket: string }>) => { rate.buckets.push(...rules.map((r) => r.bucket)); return rate.ok },
+}))
 
 type Row = Record<string, unknown>
 const db: { profiles: Row[]; otps: Row[] } = { profiles: [], otps: [] }
@@ -84,6 +90,8 @@ const PHONE = '01039146146'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  rate.ok = true
+  rate.buckets = []
   db.profiles = [{ user_id: UID, email: EMAIL, phone: PHONE, cms_role: null, withdrawal_status: 'none', deleted_at: null }]
   db.otps = []
   updateUserById.mockResolvedValue({ error: null })
@@ -111,7 +119,7 @@ describe('send-otp', () => {
 
   it('같은 이메일·번호의 계정이 둘 이상이면 진행하지 않는다(모호)', async () => {
     db.profiles.push({ user_id: 'other-uid', email: EMAIL, phone: '010-3914-6146', cms_role: null, withdrawal_status: 'none', deleted_at: null })
-    expect((await post(send, { email: EMAIL, phone: PHONE })).status).toBe(404)
+    expect((await post(send, { email: EMAIL, phone: PHONE })).data).toEqual({ ok: true })
     expect(sendSms).not.toHaveBeenCalled()
   })
 
@@ -121,39 +129,50 @@ describe('send-otp', () => {
     expect(sendSms).not.toHaveBeenCalled()
   })
 
-  it('일치하는 계정이 없으면 404 — 문자를 보내지 않는다(번호만·이메일만 맞아도 불가)', async () => {
-    expect((await post(send, { email: 'other@example.com', phone: PHONE })).status).toBe(404)
-    expect((await post(send, { email: EMAIL, phone: '01099999999' })).status).toBe(404)
+  it('일치하는 계정이 없어도 응답은 일치할 때와 같다(200, { ok: true }) — 문자는 보내지 않는다(번호만·이메일만 맞아도 불가)', async () => {
+    const matched = await post(send, { email: EMAIL, phone: PHONE })
+    sendSms.mockClear()
+    for (const body of [{ email: 'other@example.com', phone: PHONE }, { email: EMAIL, phone: '01099999999' }]) {
+      const r = await post(send, body)
+      expect({ status: r.status, data: r.data }).toEqual({ status: matched.status, data: matched.data })
+    }
     expect(sendSms).not.toHaveBeenCalled()
   })
 
   it('삭제 계정·탈회 완전삭제 계정은 발송하지 않는다', async () => {
     for (const patch of [{ deleted_at: '2026-10-01T00:00:00Z' }, { withdrawal_status: 'purged' }]) {
       db.profiles = [{ user_id: UID, email: EMAIL, phone: PHONE, cms_role: null, withdrawal_status: 'none', deleted_at: null, ...patch }]
-      expect((await post(send, { email: EMAIL, phone: PHONE })).status).toBe(404)
+      expect((await post(send, { email: EMAIL, phone: PHONE })).data).toEqual({ ok: true })
     }
     expect(sendSms).not.toHaveBeenCalled()
   })
 
-  it('관리자 계정은 발송하지 않고 CMS 안내(403, admin_account)를 돌려준다 — 이메일·번호가 둘 다 일치할 때만', async () => {
+  it('관리자 계정은 발송하지 않는다 — 응답으로 관리자 여부를 알려주지 않는다(일반 응답과 동일)', async () => {
     db.profiles = [{ user_id: UID, email: EMAIL, phone: PHONE, cms_role: 'manager', withdrawal_status: 'none', deleted_at: null }]
     const res = await post(send, { email: EMAIL, phone: PHONE })
-    expect(res.status).toBe(403)
-    expect(res.data).toMatchObject({ ok: false, code: 'admin_account', error: '관리자계정은 CMS를 통해 수정하세요.' })
-    // 번호가 다르면 관리자 여부를 알려주지 않는다(일반 '계정 없음')
-    const other = await post(send, { email: EMAIL, phone: '01099998888' })
-    expect(other.status).toBe(404)
+    expect({ status: res.status, data: res.data }).toEqual({ status: 200, data: { ok: true } })
+    expect(JSON.stringify(res.data)).not.toContain('admin')
     expect(sendSms).not.toHaveBeenCalled()
   })
 
-  it('60초 안에 다시 요청하면 429, 1시간 5회를 넘으면 429', async () => {
+  it('요청 횟수 제한(접속지·번호)은 일치 여부를 보기 전에 센다 — 넘으면 일치·불일치 모두 429', async () => {
+    rate.ok = false
+    const a = await post(send, { email: EMAIL, phone: PHONE })
+    const b = await post(send, { email: 'other@example.com', phone: '01099999999' })
+    expect([a.status, b.status]).toEqual([429, 429])
+    expect(a.data).toEqual(b.data)
+    expect(rate.buckets).toEqual(expect.arrayContaining(['pw_reset_ip_hour', 'pw_reset_ip_phone_min', 'pw_reset_ip_phone_hour']))
+    expect(sendSms).not.toHaveBeenCalled()
+  })
+
+  it('발송 기록 기준 2차 방어: 60초 안 재요청·1시간 5회 초과는 문자를 보내지 않되 응답은 같다', async () => {
     expect((await post(send, { email: EMAIL, phone: PHONE })).status).toBe(200)
-    expect((await post(send, { email: EMAIL, phone: PHONE })).status).toBe(429)
+    expect((await post(send, { email: EMAIL, phone: PHONE })).data).toEqual({ ok: true })
     expect(sendSms).toHaveBeenCalledTimes(1)
 
     db.otps = Array.from({ length: 5 }, (_, i) => ({ id: `id${i}`, user_id: UID, phone: PHONE, created_at: new Date(Date.now() - (10 + i) * 60 * 1000).toISOString() }))
     const r = await post(send, { email: EMAIL, phone: PHONE })
-    expect(r.status).toBe(429)
+    expect(r.data).toEqual({ ok: true })
     expect(sendSms).toHaveBeenCalledTimes(1)
   })
 
@@ -165,9 +184,13 @@ describe('send-otp', () => {
     expect(new Date(String(db.otps[0].expires_at)).getTime()).toBeLessThanOrEqual(Date.now())
   })
 
-  it('문자 발송이 실패하면 500', async () => {
+  it('문자 발송이 실패해도 응답은 같다(실패 여부로 일치를 추측하지 못하게) — 번호 단독 한도는 일치 전에 세지 않는다', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     sendSms.mockRejectedValueOnce(new Error('sms down'))
-    expect((await post(send, { email: EMAIL, phone: PHONE })).status).toBe(500)
+    const r = await post(send, { email: EMAIL, phone: PHONE })
+    expect({ status: r.status, data: r.data }).toEqual({ status: 200, data: { ok: true } })
+    expect(rate.buckets.some((b) => /^pw_reset_phone_/.test(b))).toBe(false)
+    err.mockRestore()
   })
 })
 
@@ -185,13 +208,19 @@ describe('verify-otp', () => {
     expect(row.verified_at).toBeTruthy()
   })
 
-  it('틀린 인증번호는 400이고 시도 횟수가 오른다. 5회 틀리면 맞는 번호도 거절(429)', async () => {
+  it('틀린 인증번호는 400이고 시도 횟수가 오른다. 5회 틀리면 맞는 번호도 거절 — 응답은 계정 불일치와 똑같다(일치 여부 추측 방지)', async () => {
     const row = await issue()
     for (let i = 0; i < 5; i++) expect((await post(verify, { email: EMAIL, phone: PHONE, code: '000000' })).status).toBe(400)
     expect(row.attempt_count).toBe(5)
     const r = await post(verify, { email: EMAIL, phone: PHONE, code: '123456' })
-    expect(r.status).toBe(429)
+    const stranger = await post(verify, { email: 'other@example.com', phone: PHONE, code: '123456' })
+    expect({ status: r.status, data: r.data }).toEqual({ status: stranger.status, data: stranger.data })
+    expect(r.status).toBe(400)
     expect(row.verified_at).toBeNull()
+    // 접속지 시도 제한은 일치 여부를 보기 전에 센다
+    rate.ok = false
+    expect((await post(verify, { email: 'other@example.com', phone: PHONE, code: '123456' })).status).toBe(429)
+    expect(rate.buckets).toContain('pw_reset_verify_ip_hour')
   })
 
   it('만료된 인증번호·형식이 틀린 입력·다른 계정 정보는 400', async () => {

@@ -7,6 +7,7 @@ import { requireAccountMutationAccess, requireNotLastSuperadmin } from '$lib/ser
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
 import { hasDbErrorMessage, isAuthDbDeleteError, retireAdminAccount } from '$lib/server/retireAdminAccount'
 import { fetchCmsProfileByAuthId } from '$lib/server/cmsProfile'
+import { hashLinkToken, newLinkToken } from '$lib/server/secretHash'
 import type { Actions, PageServerLoad } from './$types'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -328,10 +329,12 @@ export const actions: Actions = {
       .is('used_at', null)
       .is('locked_at', null)
 
+    // 링크 값은 서버가 만들고 DB 에는 해시만 저장한다(Migration #833) — 원문은 이 응답으로 한 번만 나간다
+    const recoveryToken = newLinkToken()
     const { data: inserted, error } = await admin
       .from('admin_password_recovery_tokens')
-      .insert({ target_user_id: userId, issued_by: session.user.id })
-      .select('token, expires_at')
+      .insert({ target_user_id: userId, issued_by: session.user.id, token: null, token_hash: hashLinkToken(recoveryToken) })
+      .select('expires_at')
       .single()
     if (error || !inserted) return fail(500, { error: '링크 발급에 실패했습니다.' })
 
@@ -343,8 +346,8 @@ export const actions: Actions = {
 
     return {
       success: true,
-      recoveryToken: (inserted as { token: string; expires_at: string }).token,
-      recoveryExpiresAt: (inserted as { token: string; expires_at: string }).expires_at,
+      recoveryToken,
+      recoveryExpiresAt: (inserted as { expires_at: string }).expires_at,
     }
   },
 

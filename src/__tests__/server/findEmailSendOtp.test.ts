@@ -12,6 +12,11 @@ vi.mock('$env/static/private', () => ({ SUPABASE_SERVICE_ROLE_KEY: 'service-key'
 vi.mock('$env/static/public', () => ({ PUBLIC_SUPABASE_URL: 'https://example.supabase.co' }))
 vi.mock('$app/environment', () => ({ dev: true }))
 vi.mock('$lib/server/sms', () => ({ sendSms: vi.fn(async () => undefined) }))
+const rate = vi.hoisted(() => ({ ok: true, rules: [] as Array<{ bucket: string; key: string }> }))
+vi.mock('$lib/server/guard/rateLimit', () => ({
+  ipRateKey: (v: string) => v || 'unknown',
+  takeRates: async (_a: unknown, rules: Array<{ bucket: string; key: string }>) => { rate.rules.push(...rules); return rate.ok },
+}))
 
 type Result = { data: unknown; error: unknown }
 const state: { recent: Result; profiles: Result; inserted: number } = { recent: { data: [], error: null }, profiles: { data: [], error: null }, inserted: 0 }
@@ -38,6 +43,7 @@ const post = (body: unknown, session: { user: { id: string } } | null = { user: 
   (POST as unknown as Handler)({
     request: new Request('https://x.test/api', { method: 'POST', body: JSON.stringify(body) }),
     locals: { safeGetSession: async () => ({ session }) },
+    getClientAddress: () => '203.0.113.7',
   } as never)
 
 const row = (o: Record<string, unknown> = {}) => ({ user_id: 'u1', full_name: '홍길동', cms_role: null, withdrawal_status: 'none', email: 'a@b.com', ...o })
@@ -47,6 +53,8 @@ beforeEach(() => {
   state.recent = { data: [], error: null }
   state.profiles = { data: [row()], error: null }
   state.inserted = 0
+  rate.ok = true
+  rate.rules = []
 })
 
 describe('POST /api/auth/find-email/send-otp', () => {
@@ -84,6 +92,15 @@ describe('POST /api/auth/find-email/send-otp', () => {
     const old = new Date(Date.now() - 30 * 60 * 1000).toISOString()
     state.recent = { data: Array.from({ length: 5 }, () => ({ created_at: old })), error: null }
     expect((await post(body)).status).toBe(429)
+  })
+  it('접속지·세션 사용자 요청 횟수는 일치 여부와 무관하게 먼저 센다 — 넘으면 429, 저장·발송 없음', async () => {
+    state.profiles = { data: [], error: null }
+    await post(body)
+    expect(rate.rules.map((r) => [r.bucket, r.key])).toEqual([['find_email_otp_ip_hour', '203.0.113.7'], ['find_email_otp_user_hour', 'anon-uid']])
+    rate.ok = false
+    state.profiles = { data: [row()], error: null }
+    expect((await post(body)).status).toBe(429)
+    expect(state.inserted).toBe(0)
   })
   it('세션이 없으면 401, 형식이 틀리면 400', async () => {
     expect((await post(body, null)).status).toBe(401)

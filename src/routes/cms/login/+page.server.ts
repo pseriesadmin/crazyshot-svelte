@@ -17,8 +17,10 @@ import {
   recordLoginFailure,
   UNKNOWN_IP,
 } from '$lib/server/cmsLoginGuard'
+import { guard } from '$lib/server/guard/instance'
 import { generateOtpCode } from '$lib/server/otpCode'
 import { hashRecoveryOtp, recoveryOtpMatches } from '$lib/server/recoveryOtp'
+import { hashLinkToken } from '$lib/server/secretHash'
 import { REMEMBER_COOKIE } from '$lib/utils/authCookies'
 import type { Actions, PageServerLoad } from './$types'
 
@@ -58,7 +60,7 @@ async function loadValidRecoveryToken(
     .select(
       'id, target_user_id, used_at, locked_at, expires_at, email_verified_at, phone_verified_at, otp_code, otp_expires_at, otp_attempts, match_attempts, otp_sent_at, otp_send_count'
     )
-    .eq('token', token)
+    .eq('token_hash', hashLinkToken(token))
     .maybeSingle()
 
   // 조회 자체가 실패한 경우(DB 오류·마이그레이션 누락 등)를 "없는 링크"로 뭉개면 원인이 가려진다
@@ -167,7 +169,7 @@ export const load: PageServerLoad = async ({ locals, url, getClientAddress }) =>
   const { data: tokenRow } = await admin
     .from('admin_invite_tokens')
     .select('created_by, expires_at, used_at')
-    .eq('token', inviteToken)
+    .eq('token_hash', hashLinkToken(inviteToken))
     .maybeSingle()
 
   if (!tokenRow || tokenRow.used_at || new Date(tokenRow.expires_at) < new Date()) {
@@ -217,6 +219,7 @@ export const actions: Actions = {
     if (guardAdmin && (await isLoginBlocked(guardAdmin, emailHash, clientIp))) {
       // 모니터링용 — 잠금이 실제로 발생하는 빈도·접속지를 Vercel 로그에서 본다(계정 잠금 악용 여부 판단 자료, Stephen 지시 '모니터링 후 대안 모색')
       console.warn('[cms-login-guard] 로그인 시도 차단', { emailHash: emailHash.slice(0, 12), ip: clientIp })
+      await guard.report({ ip: clientIp, category: 'login_attack', signature: 'cms_login_blocked', severity: 2, score: 40, method: 'POST', path: '/cms/login', userAgent: request.headers.get('user-agent') ?? '', detail: { emailHash: emailHash.slice(0, 12) } })
       return fail(429, { error: LOGIN_BLOCKED_MESSAGE })
     }
 
@@ -224,6 +227,7 @@ export const actions: Actions = {
 
     if (error || !data.session) {
       if (guardAdmin) await recordLoginFailure(guardAdmin, emailHash, clientIp)
+      await guard.report({ ip: clientIp, category: 'login_attack', signature: 'cms_login_failed', severity: 1, score: 8, method: 'POST', path: '/cms/login', userAgent: request.headers.get('user-agent') ?? '', detail: { emailHash: emailHash.slice(0, 12) } })
       return fail(401, { error: '이메일 또는 비밀번호가 올바르지 않습니다.' })
     }
     if (guardAdmin) await clearLoginFailures(guardAdmin, emailHash)
@@ -308,7 +312,7 @@ export const actions: Actions = {
     const { data: tokenRow } = await admin
       .from('admin_invite_tokens')
       .select('created_by, expires_at, used_at')
-      .eq('token', token)
+      .eq('token_hash', hashLinkToken(token))
       .maybeSingle()
 
     if (!tokenRow || tokenRow.used_at || new Date(tokenRow.expires_at) < new Date()) {
@@ -324,7 +328,7 @@ export const actions: Actions = {
     await admin
       .from('admin_invite_tokens')
       .update({ used_by: tokenRow.created_by, used_at: new Date().toISOString() })
-      .eq('token', token)
+      .eq('token_hash', hashLinkToken(token))
 
     const { data: { user } } = await admin.auth.admin.getUserById(tokenRow.created_by)
     const email = user?.email ?? ''

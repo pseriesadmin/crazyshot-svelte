@@ -17,6 +17,7 @@
 //   2. src/routes/cms/reservation/+page.server.ts updateStatus (shipped/return_requested/cancelled 자동 트리거)
 
 import { resolveParentProductFields } from '$lib/server/products/resolveParentProductFields'
+import { readFrontdoorPassword } from '$lib/server/frontdoorPassword'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnySupabaseClient = { from: (table: string) => any }
@@ -76,16 +77,8 @@ export async function getReservationForDhero(
 
   // 공동현관 출입번호(Migration #774) — 핵심 조회에서 분리한 fail-soft 단건 조회.
   // 컬럼이 아직 없는 환경(DB 적용 전 코드 배포)에서도 조회 오류가 예약 조회 전체를 null 로 만들어 접수·상태 조회·반품 접수가 멈추지 않게 한다.
-  let frontdoorPassword: string | null = null
-  try {
-    const { data: fd } = await admin
-      .from('rental_reservations')
-      .select('pickup_frontdoor_password')
-      .eq('id', reservationId)
-      .maybeSingle()
-    const v = (fd as { pickup_frontdoor_password?: unknown } | null)?.pickup_frontdoor_password
-    frontdoorPassword = typeof v === 'string' && v.trim() !== '' ? v : null
-  } catch { /* fail-soft — 출입번호만 비어 접수된다 */ }
+  // 서버 전용 표에서 읽는다(Migration #833 — 예약 표에는 두지 않는다).
+  const frontdoorPassword = await readFrontdoorPassword(admin, reservationId)
 
   // 고객 정보 (user_profiles JOIN)
   const { data: profile } = await admin

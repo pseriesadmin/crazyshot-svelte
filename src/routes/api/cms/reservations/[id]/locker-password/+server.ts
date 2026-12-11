@@ -101,7 +101,7 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
 
   if (rpcErr) {
     if (rpcErr.message.includes('not allowed for status')) {
-      throw error(409, '취소·만료된 예약에는 비밀번호를 저장할 수 없습니다.')
+      throw error(409, '취소·만료·완료된 예약에는 비밀번호를 저장할 수 없습니다.')
     }
     throw error(500, '비밀번호 저장 중 오류가 발생했습니다.')
   }
