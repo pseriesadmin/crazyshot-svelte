@@ -58,7 +58,8 @@ export const handle: Handle = async ({ event, resolve }) => {
     // 보안 관제(Migration #807) — 차단된 접속지는 여기서 바로 403, 그 외에는 공격·자동화 징후를 기록한다.
     // 모든 오류는 통과(fail-open)라 이 검사가 실패해도 서비스는 영향받지 않는다. 세부: src/lib/server/guard/guard.ts
     // 검사 자체가 어떤 이유로든 실패해도 서비스는 그대로 진행(fail-open)
-    try {
+    // 서버가 화면을 만들며 스스로 부르는 내부 호출(isSubRequest)은 건너뛴다 — 바깥 요청이 이미 검사를 받았고, 내부 호출에는 브라우저 정보가 없어 '빈 접속정보'로 잘못 기록된다(2026-12-11)
+    if (!event.isSubRequest) try {
       let guardIp = ''
       try { guardIp = event.getClientAddress() } catch { /* 프리렌더·dev — 접속지 없음 */ }
       const guardVerdict = await guard.check({

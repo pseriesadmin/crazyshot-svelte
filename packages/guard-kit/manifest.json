@@ -1,7 +1,7 @@
 {
   "kit": "guard-kit",
   "version": "1.1.0",
-  "baseCommit": "66645ac2",
+  "baseCommit": "2648df5f",
   "files": [
     {
       "path": "001_security_guard.sql",
@@ -36,7 +36,7 @@
       "group": "cms",
       "target": "files",
       "source": "src/__tests__/server/guard/securityPageActions.test.ts",
-      "sha256": "7a315c4241a03f6f706a002c6919b5a8edfddabe9f1d3b81f92fb064218cabdc"
+      "sha256": "f37b0aa103753aaa893abf26e574f812d4dad151681e8a2b7f4babba40852b66"
     },
     {
       "path": "src/__tests__/server/guard/signatures.test.ts",
@@ -127,14 +127,14 @@
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.server.ts",
-      "sha256": "c1d86621f7a9394ab9c42b0af4bdd62a1df9e489ea4901d0dd4dddecca596933"
+      "sha256": "e81e2edaced34766629ff0554caaa30347de54c0829936e0f69a0c360ca6d752"
     },
     {
       "path": "src/routes/cms/set/security/+page.svelte",
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.svelte",
-      "sha256": "ed9381c018e38967ca1d118237466b4cb5ad0d14c7cc98979d2f10ee308c2617"
+      "sha256": "82f48494517a2a075fe109183859b65b2c300e0853d8dec5e204bcd05bdf9117"
     }
   ]
 }

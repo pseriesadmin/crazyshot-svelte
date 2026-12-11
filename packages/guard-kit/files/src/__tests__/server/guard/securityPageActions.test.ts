@@ -79,6 +79,22 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
     const ok = (await run('saveSettings', ev({ enabled: 'on', block_threshold: '100', window_minutes: '10', block_minutes: '60', allow_ips: '1.2.3.4' }))) as { ok: boolean }
     expect(ok.ok).toBe(true)
   })
+  it('설정 저장은 횟수 제한 스위치도 함께 저장한다 — 체크하면 켜짐, 비우면 꺼짐', async () => {
+    const base = { enabled: 'on', block_threshold: '100', window_minutes: '10', block_minutes: '60' }
+    await run('saveSettings', ev({ ...base, rate_limit_field: '1', rate_limit_enabled: 'on' }))
+    await run('saveSettings', ev({ ...base, rate_limit_field: '1' }))
+    expect(state.updates.map((u) => u.rate_limit_enabled)).toEqual([true, false])
+  })
+  it('스위치 칸이 없는 옛 화면에서 저장하면 횟수 제한 스위치를 바꾸지 않는다', async () => {
+    const r = (await run('saveSettings', ev({ enabled: 'on', block_threshold: '100', window_minutes: '10', block_minutes: '60' }))) as { ok: boolean }
+    expect(r.ok).toBe(true)
+    expect('rate_limit_enabled' in state.updates[0]).toBe(false)
+    expect(state.updates[0]).toMatchObject({ enabled: true, block_threshold: 100 })
+  })
+  it('경보 설정 저장은 횟수 제한 스위치를 건드리지 않는다', async () => {
+    await run('saveAlertSettings', ev({ alert_enabled: 'on', alert_cooldown_minutes: '60' }))
+    expect('rate_limit_enabled' in state.updates[0]).toBe(false)
+  })
   it('경보 설정 저장·시험 발송도 superadmin 만', async () => {
     state.denied = '이 작업은 마스터(superadmin) 계정만 실행할 수 있습니다.'
     for (const name of ['saveAlertSettings', 'testAlert'] as const) {

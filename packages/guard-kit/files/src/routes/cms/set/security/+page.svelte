@@ -141,12 +141,12 @@
           {:else}
             <div class="timeline" role="img" aria-label="시간대별 탐지 건수">
               {#each data.summary.timeline as t (t.bucket)}
-                <span class="tl-col" title="{fmt(t.bucket, kstHour)}시 · {t.events}건">
+                <span class="tl-col" title="{fmt(t.bucket, kstHour)} · {t.events}건">
                   <span class="tl-bar" class:high={t.high > 0} style:height="{Math.max(4, (t.events / maxTimeline) * 100)}%"></span>
                 </span>
               {/each}
             </div>
-            <p class="tl-axis"><span>{fmt(data.summary.timeline[0].bucket, kstHour)}시</span><span>{fmt(data.summary.timeline[data.summary.timeline.length - 1].bucket, kstHour)}시</span></p>
+            <p class="tl-axis"><span>{fmt(data.summary.timeline[0].bucket, kstHour)}</span><span>{fmt(data.summary.timeline[data.summary.timeline.length - 1].bucket, kstHour)}</span></p>
           {/if}
         </div>
       </div>
@@ -296,6 +296,8 @@
         <form class="settings-form" method="POST" action="?/saveSettings" use:enhance={submit}>
           <label class="check"><input type="checkbox" name="enabled" checked={data.settings.enabled} disabled={!data.canManage} /> 보안 관제 사용</label>
           <label class="check"><input type="checkbox" name="auto_block" checked={data.settings.autoBlock} disabled={!data.canManage} /> 위험 접속지 자동 차단</label>
+          <input type="hidden" name="rate_limit_field" value="1" />
+          <label class="check"><input type="checkbox" name="rate_limit_enabled" checked={data.rateLimitEnabled} disabled={!data.canManage} /> 요청 횟수 제한 사용</label>
           <div class="num-grid">
             <label>차단 기준 점수<input class="field" type="number" name="block_threshold" min="20" max="1000" value={data.settings.blockThreshold} disabled={!data.canManage} /></label>
             <label>점수 합산 구간(분)<input class="field" type="number" name="window_minutes" min="1" max="120" value={data.settings.windowMinutes} disabled={!data.canManage} /></label>

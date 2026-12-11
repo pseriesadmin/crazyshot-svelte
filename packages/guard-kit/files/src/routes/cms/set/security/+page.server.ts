@@ -99,17 +99,19 @@ export const load: PageServerLoad = async ({ parent, url }) => {
 
   const hours = PERIODS[url.searchParams.get('hours') ?? '24'] ?? 24
   const canManage = getRoleLevel(cmsRole) === ROLE_LEVEL.superadmin
-  const empty = { hours, canManage, summary: EMPTY_SUMMARY, blocks: [] as BlockedEntry[], events: [] as RecentEvent[], settings: null as GuardSettings | null, alert: null as AlertPanel | null, loadError: null as string | null }
+  const empty = { hours, canManage, summary: EMPTY_SUMMARY, blocks: [] as BlockedEntry[], events: [] as RecentEvent[], settings: null as GuardSettings | null, rateLimitEnabled: true, alert: null as AlertPanel | null, loadError: null as string | null }
 
   const admin = getGuardAdmin()
   if (!admin) return { ...empty, loadError: '서버 설정 오류입니다.' }
   try {
     const alertPromise = loadAlertPanel(admin)
-    const [summaryRes, blocks, settings, eventsRes] = await Promise.all([
+    const [summaryRes, blocks, settings, eventsRes, rateRes] = await Promise.all([
       admin.rpc('cms_security_summary', { p_hours: hours }),
       fetchActiveBlocks(admin),
       fetchSettings(admin),
       admin.from('security_events').select('id,created_at,ip_address,category,signature,severity,score,path,action').order('created_at', { ascending: false }).limit(50),
+      // 횟수 제한 스위치(Migration #901) — 관제 코어(이식 키트)의 설정 조회와 분리해 읽는다. 못 읽으면 켜진 것으로 표시한다.
+      admin.from('security_guard_settings').select('rate_limit_enabled').eq('id', 1).maybeSingle(),
     ])
     if (summaryRes.error) throw new Error(summaryRes.error.message)
     if (eventsRes.error) throw new Error(eventsRes.error.message)
@@ -118,6 +120,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
       summary: { ...EMPTY_SUMMARY, ...(summaryRes.data as Partial<SecuritySummary>) },
       blocks,
       settings,
+      rateLimitEnabled: (rateRes.data as { rate_limit_enabled: boolean } | null)?.rate_limit_enabled ?? true,
       events: (eventsRes.data ?? []) as RecentEvent[],
       alert: await alertPromise,
     }
@@ -201,6 +204,7 @@ export const actions: Actions = {
     const row = {
       enabled: form.get('enabled') === 'on',
       auto_block: form.get('auto_block') === 'on',
+      ...(form.has('rate_limit_field') ? { rate_limit_enabled: form.get('rate_limit_enabled') === 'on' } : {}),
       block_threshold: threshold,
       window_minutes: windowMinutes,
       block_minutes: blockMinutes,

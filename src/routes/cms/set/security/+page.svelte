@@ -141,12 +141,12 @@
           {:else}
             <div class="timeline" role="img" aria-label="시간대별 탐지 건수">
               {#each data.summary.timeline as t (t.bucket)}
-                <span class="tl-col" title="{fmt(t.bucket, kstHour)}시 · {t.events}건">
+                <span class="tl-col" title="{fmt(t.bucket, kstHour)} · {t.events}건">
                   <span class="tl-bar" class:high={t.high > 0} style:height="{Math.max(4, (t.events / maxTimeline) * 100)}%"></span>
                 </span>
               {/each}
             </div>
-            <p class="tl-axis"><span>{fmt(data.summary.timeline[0].bucket, kstHour)}시</span><span>{fmt(data.summary.timeline[data.summary.timeline.length - 1].bucket, kstHour)}시</span></p>
+            <p class="tl-axis"><span>{fmt(data.summary.timeline[0].bucket, kstHour)}</span><span>{fmt(data.summary.timeline[data.summary.timeline.length - 1].bucket, kstHour)}</span></p>
           {/if}
         </div>
       </div>

@@ -39,4 +39,11 @@ describe('hooks 보안 관제 블록 — fail-open', () => {
     expect(res.status).toBe(200)
     expect(guardCheck).toHaveBeenCalledWith(expect.objectContaining({ ip: '' }))
   })
+  it('server-internal sub-request skips the guard check (isSubRequest)', async () => {
+    guardCheck.mockResolvedValue({ blocked: true, detections: [] })
+    const { res, resolve } = await run({ ...makeEvent(() => '9.9.9.9'), isSubRequest: true } as ReturnType<typeof makeEvent>)
+    expect(guardCheck).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(resolve).toHaveBeenCalled()
+  })
 })
