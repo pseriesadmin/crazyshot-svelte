@@ -33,6 +33,22 @@ export interface GuardDeps {
   onAlert?: (alert: GuardAlert) => Promise<void>
   /** 경보 처리를 기다리는 최대 시간(기본 2초) */
   alertWaitMs?: number
+  /**
+   * 관제 작동 이상 알림 — 상태(설정·차단 목록) 조회 실패가 계속 이어져 검사가 통과 처리만 하고 있을 때 호출한다.
+   * 인스턴스마다 따로 센다(여러 인스턴스의 중복 억제는 호스트 몫). 실패·지연은 요청에 영향을 주지 않는다.
+   */
+  onHealthAlert?: (info: GuardHealthInfo) => Promise<void>
+  /** 실패가 이만큼 이어지면 알린다(기본 3분) */
+  healthAlertAfterMs?: number
+  /** 같은 인스턴스가 다시 알리기까지의 간격(기본 1시간) */
+  healthAlertRepeatMs?: number
+}
+
+export interface GuardHealthInfo {
+  /** 연속 실패 횟수 */
+  failures: number
+  /** 첫 실패부터 지금까지(ms) */
+  failingForMs: number
 }
 
 export interface GuardVerdict {
@@ -69,6 +85,33 @@ export function createGuard(deps: GuardDeps) {
   let protectedAt = 0
   const dedupe = new Map<string, number>()
   const DEDUPE_MS = 60_000
+  const healthAfter = deps.healthAlertAfterMs ?? 3 * 60_000
+  const healthRepeat = deps.healthAlertRepeatMs ?? 60 * 60_000
+  const HEALTH_MIN_FAILURES = 3
+  /** 상태 조회 연속 실패 — failSince 0 = 정상 */
+  let failSince = 0
+  let failCount = 0
+  let healthAlertedAt = 0
+
+  /** 상태 조회 결과를 센다 — 한 번이라도 성공하면 처음부터. 실패가 이어지면 호스트에 알린다(기다리지 않는다) */
+  function noteState(ok: boolean): void {
+    if (ok) {
+      failSince = 0
+      failCount = 0
+      return
+    }
+    const t = now()
+    if (failSince === 0) failSince = t
+    failCount++
+    const onHealthAlert = deps.onHealthAlert
+    if (!onHealthAlert || failCount < HEALTH_MIN_FAILURES || t - failSince < healthAfter) return
+    if (healthAlertedAt !== 0 && t - healthAlertedAt < healthRepeat) return
+    healthAlertedAt = t
+    const info: GuardHealthInfo = { failures: failCount, failingForMs: t - failSince }
+    void Promise.resolve()
+      .then(() => onHealthAlert(info))
+      .catch((err: unknown) => console.error('[guard] 작동 이상 알림 실패(무시):', err instanceof Error ? err.message : 'unknown'))
+  }
 
   async function refresh(): Promise<void> {
     const admin = deps.getAdmin()
@@ -77,8 +120,10 @@ export function createGuard(deps: GuardDeps) {
       const [s, list] = await Promise.all([fetchSettings(admin), fetchActiveBlocks(admin)])
       settings = s
       blocked = new Map(list.map((b: BlockedEntry) => [b.ip, b.expiresAt ? new Date(b.expiresAt).getTime() : null]))
+      noteState(true)
     } catch (err) {
       console.error('[guard] 상태 조회 실패(통과 처리):', err instanceof Error ? err.message : 'unknown')
+      noteState(false)
     } finally {
       // 실패해도 같은 시간 동안은 다시 조회하지 않는다 — 장애 중 요청마다 DB 를 두드리지 않게
       loadedAt = now()

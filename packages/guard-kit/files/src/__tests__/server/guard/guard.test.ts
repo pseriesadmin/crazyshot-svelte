@@ -206,3 +206,72 @@ describe('createGuard — 긴급 경보 연결(onAlert)', () => {
     expect(alerts).toHaveLength(1)
   })
 })
+
+describe('createGuard — 관제 작동 이상 알림(onHealthAlert)', () => {
+  /** 설정 조회가 켜고 끌 수 있게 실패하는 가짜 DB */
+  function flakyAdmin(state: { down: boolean }): SupabaseClient {
+    const { admin } = fakeAdmin()
+    const ok = admin as unknown as { from: (t: string) => unknown; rpc: unknown }
+    return { from: (t: string) => { if (state.down) throw new Error('db down'); return ok.from(t) }, rpc: ok.rpc } as unknown as SupabaseClient
+  }
+  const setupHealth = (state: { down: boolean }) => {
+    let t = 1_000_000
+    const alerts: Array<{ failures: number; failingForMs: number }> = []
+    const g = createGuard({ getAdmin: () => flakyAdmin(state), now: () => t, onHealthAlert: async (i) => { alerts.push(i) } })
+    /** 상태 캐시(30초)가 지난 뒤 요청 1건 */
+    const tick = async (ms = 31_000) => { t += ms; await g.check(req({})) }
+    return { alerts, tick }
+  }
+
+  it('상태 조회 실패가 3분 넘게 이어지면 한 번 알린다 — 그 전에는 알리지 않는다', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const h = setupHealth({ down: true })
+    for (let i = 0; i < 5; i++) await h.tick() // 첫 실패 뒤 124초
+    expect(h.alerts).toHaveLength(0)
+    await h.tick(); await h.tick() // 186초
+    expect(h.alerts).toHaveLength(1)
+    expect(h.alerts[0].failures).toBeGreaterThanOrEqual(3)
+    expect(h.alerts[0].failingForMs).toBeGreaterThanOrEqual(180_000)
+    for (let i = 0; i < 10; i++) await h.tick() // 계속 실패해도 1시간 안에는 다시 알리지 않는다
+    expect(h.alerts).toHaveLength(1)
+    err.mockRestore()
+  })
+  it('중간에 한 번이라도 성공하면 처음부터 다시 센다(일시 오류로는 알리지 않는다)', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const state = { down: true }
+    const h = setupHealth(state)
+    for (let i = 0; i < 5; i++) await h.tick()
+    state.down = false
+    await h.tick()
+    state.down = true
+    for (let i = 0; i < 5; i++) await h.tick()
+    expect(h.alerts).toHaveLength(0)
+    err.mockRestore()
+  })
+  it('실패가 1시간 넘게 이어지면 다시 알린다', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const h = setupHealth({ down: true })
+    for (let i = 0; i < 7; i++) await h.tick()
+    expect(h.alerts).toHaveLength(1)
+    await h.tick(60 * 60_000)
+    expect(h.alerts).toHaveLength(2)
+    err.mockRestore()
+  })
+  it('알림 처리가 실패해도 요청은 통과한다(fail-open)', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let t = 1_000_000
+    let called = 0
+    const g = createGuard({ getAdmin: () => flakyAdmin({ down: true }), now: () => t, onHealthAlert: async () => { called++; throw new Error('sms down') } })
+    for (let i = 0; i < 8; i++) { t += 31_000; expect((await g.check(req({ path: '/.env' }))).blocked).toBe(false) }
+    expect(called).toBe(1)
+    err.mockRestore()
+  })
+  it('시간 기준을 넘겨도 연속 3회 실패 전에는 알리지 않는다', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let t = 1_000_000
+    let called = 0
+    const g = createGuard({ getAdmin: () => flakyAdmin({ down: true }), now: () => t, healthAlertAfterMs: 0, onHealthAlert: async () => { called++ } })
+    for (const want of [0, 0, 1]) { t += 31_000; await g.check(req({})); expect(called).toBe(want) }
+    err.mockRestore()
+  })
+})

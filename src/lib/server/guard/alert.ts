@@ -77,6 +77,15 @@ export const ALERT_SMS_TEXT: Record<AlertKind, string> = {
   test: '[크레이지샷] 보안경보 시험 발송입니다.',
 }
 
+/** 관제 작동 이상 알림 문구 — 단문(90바이트 이하) */
+const GUARD_DOWN_NOTICE: AlertNotice = {
+  subject: 'guard_state',
+  reason: 'guard_down',
+  pushTitle: '[보안 경보] 보안 관제 작동 이상',
+  pushBody: '보안 검사가 설정을 읽지 못해 모든 접속을 통과시키고 있습니다',
+  smsText: '[크레이지샷] 보안경보: 보안 관제 작동 이상. CMS 보안관제 확인',
+}
+
 const CATEGORY_LABEL: Record<GuardCategory, string> = {
   probe: '숨은 경로 탐색',
   scanner: '공격 도구 접속',
@@ -268,6 +277,26 @@ export function createAlerter(deps: AlerterDeps) {
         return { sent: true, alertId: claim.alert_id }
       } catch (err) {
         console.error('[guard-alert] 알림 처리 오류(무시):', err instanceof Error ? err.message : 'unknown')
+        return { sent: false, reason: 'error' }
+      }
+    },
+
+    /**
+     * 관제 작동 이상 알림 — 먼저 일반 경보 경로(매니저 이상 전원, DB 로 중복 억제)로 보낸다.
+     * 그 경로로 보내지 못하면 호스트가 준 비상 번호로 문자 1통만 보낸다 — 설정·수신자를 읽지 못한 경우뿐 아니라
+     * 관리자가 긴급 경보를 꺼 둔 경우에도 보낸다(Stephen 확정 2026-12-12: 관제 고장은 경보 스위치와 무관하게 알린다).
+     * 이미 같은 알림이 나갔거나(재경보 간격) 수신자가 없는 경우는 DB 가 살아 있다는 뜻이라 비상 번호를 쓰지 않는다.
+     */
+    async guardDown(fallbackPhone: string | null | undefined): Promise<AlertOutcome> {
+      const first = await this.notice(GUARD_DOWN_NOTICE)
+      if (first.sent || first.reason === 'suppressed' || first.reason === 'no_recipients' || first.reason === 'no_admin') return first
+      const phone = (fallbackPhone ?? '').trim()
+      if (!phone || !deps.isSmsConfigured()) return first
+      try {
+        await deps.sendSms(phone, GUARD_DOWN_NOTICE.smsText)
+        return { sent: true }
+      } catch (err) {
+        console.error('[guard-alert] 비상 번호 문자 실패(무시):', safeError(err))
         return { sent: false, reason: 'error' }
       }
     },

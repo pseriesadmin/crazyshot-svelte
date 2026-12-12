@@ -3,6 +3,7 @@
   import { enhance } from '$app/forms'
   import { goto, invalidateAll } from '$app/navigation'
   import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
+  import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
   import type { PageData } from './$types'
@@ -38,6 +39,13 @@
     else if (s.recipients > 0 && s.withPhone < s.recipients) out.push(`휴대폰 번호가 없는 계정 ${s.recipients - s.withPhone}명은 문자 경보를 받지 못합니다.`)
     return out
   })
+  /** 꺼져 있는 방어 항목 — 화면 맨 위에 알린다 */
+  const offWarnings = $derived(guardOffWarnings({
+    enabled: data.settings?.enabled ?? null,
+    autoBlock: data.settings?.autoBlock ?? null,
+    rateLimitEnabled: data.settings ? data.rateLimitEnabled : null,
+    alert: data.alert?.settings ?? null,
+  }))
   const SEVERITY_LABEL = ['정보', '낮음', '주의', '위험']
   const SEVERITY_BADGE = ['badge-info', 'badge-info', 'badge-warn', 'badge-error']
 
@@ -100,6 +108,9 @@
         <h2 class="section-title">보안 관제</h2>
         <span class="section-badge">차단 중 {data.blocks.length}곳</span>
       </div>
+      {#each offWarnings as w (w)}
+        <p class="error-bar" role="alert">{w}</p>
+      {/each}
       <div class="filter-row" role="tablist" aria-label="집계 기간">
         {#each PERIODS as p (p.hours)}
           <button type="button" role="tab" aria-selected={data.hours === p.hours} class="filter-tab" class:active={data.hours === p.hours} onclick={() => selectPeriod(p.hours)}>{p.label}</button>

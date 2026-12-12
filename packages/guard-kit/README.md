@@ -42,6 +42,7 @@ files/   원본과 같은 경로로 복사되는 코드 (생성물 — 직접 �
   adapter  src/lib/server/guard/instance.ts   호스트 접점(환경변수·service_role·"보호할 접속지"·경보 발송 수단 푸시/문자) — 받는 쪽이 고치는 곳
   api      src/routes/api/cron/security-cleanup/+server.ts   (CRON_SECRET 사용)
   cms      src/routes/cms/set/security/{+page.server.ts,+page.svelte}   선택 — 크레이지샷 CMS 컴포넌트에 의존(HOST_TODO)
+           src/lib/utils/guardOffWarnings.ts · src/__tests__/utils/guardOffWarnings.test.ts   화면 맨 위 '꺼진 방어 항목' 안내 판정(+page.svelte 가 불러 쓴다)
   tests    src/__tests__/server/guard/*.test.ts
 sql/     001_security_guard.sql   표 3개 + 함수 5개 + 권한 (멱등, 롤백 주석 포함)
          002_security_alert.sql   경보 설정 컬럼 4 + 표 2개 + 함수 2개(선점·수신자) + 정리 함수 교체 — 001 다음에 적용
@@ -67,3 +68,4 @@ install.mjs  설치기 / manifest.json  파일별 출처·sha256
 |---|---|---|---|
 | 전체 | (최초) | 1.0.0 신설 | DB 신규 표 3·함수 5 (저장 포맷 변경 없음) |
 | core·adapter·cms·sql | `alert.ts`(신규)·`guard.ts`(`onAlert`)·`ip.ts`(`maskIp`)·`instance.ts`·대시보드·`002_security_alert.sql` | 1.1.0 긴급 경보(푸시+문자) 추가 | DB 신규 표 2·함수 2·설정 컬럼 4, `security_events_cleanup` 교체. 호스트는 `instance.ts` 의 `sendPush`·`sendSms`·`isSmsConfigured` 와 `security_alert_recipients()` 의 수신자 조건을 자기 체계로 교체. 경보를 연결하지 않으면(`onAlert` 생략) 1.0.0 과 동일하게 동작 |
+| core·adapter·cms | `guard.ts`(`onHealthAlert`)·`alert.ts`(`guardDown`·`GUARD_DOWN_NOTICE`)·`instance.ts`·`guardOffWarnings.ts`(신규)·대시보드 | (2026-12-12, 버전 표기 1.1.0 유지) 관제 작동 이상 알림 + 대시보드 맨 위 '꺼진 방어 항목' 안내 | DB 변경 없음. 호스트는 `instance.ts` 의 비상 번호 환경변수를 자기 것으로 교체(HOST_TODO ⑤). 긴급 경보를 꺼 두어도 이 알림은 비상 번호로 문자가 간다. 연결하지 않으면(`onHealthAlert` 생략) 이전과 동일하게 동작. cms 그룹을 쓰면 `guardOffWarnings.ts` 가 함께 복사된다 |

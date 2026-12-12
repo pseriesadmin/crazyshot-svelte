@@ -1,7 +1,7 @@
 {
   "kit": "guard-kit",
   "version": "1.1.0",
-  "baseCommit": "2648df5f",
+  "baseCommit": "a543d4cb",
   "files": [
     {
       "path": "001_security_guard.sql",
@@ -22,14 +22,14 @@
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/alert.test.ts",
-      "sha256": "be399a2daab9c29fdfdd2f5bb733c8e6bd08e667d835d7ad0af4f8cc3491b4a3"
+      "sha256": "430b29075b87184448bce92a966502641cbb3610894d4500e04102015f99e82f"
     },
     {
       "path": "src/__tests__/server/guard/guard.test.ts",
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/guard.test.ts",
-      "sha256": "210237946891a989bfd6aabe98ee0c1da91342a9c461c5f652dbc5556a7abefd"
+      "sha256": "7dc46505214b2718136e6545fa25cc481a5432f1f572200c3092020c60735576"
     },
     {
       "path": "src/__tests__/server/guard/securityPageActions.test.ts",
@@ -46,11 +46,18 @@
       "sha256": "13861f87048d4c9fcdfec90238612650bd535119f9349a718412443d91e383e3"
     },
     {
+      "path": "src/__tests__/utils/guardOffWarnings.test.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/__tests__/utils/guardOffWarnings.test.ts",
+      "sha256": "57779ed39a69adccaee0e9b4a3289f9a76036e0bcfb68a7831dac2f330da818a"
+    },
+    {
       "path": "src/lib/server/guard/alert.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/alert.ts",
-      "sha256": "7a76a465d2987a665a9e7f5bd753d35c57299b90e2cbf8b9f4e8b3f893b21753"
+      "sha256": "be589ca17da2a37489113689622176613032035dc6810d16d87cb0627cc0fd49"
     },
     {
       "path": "src/lib/server/guard/burst.ts",
@@ -64,21 +71,21 @@
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/guard.ts",
-      "sha256": "ca042ee43ef5540c2ecdad1f9edcf6466ede08e527f1cbe7ee4114630358e980"
+      "sha256": "8588cf48adb7c091f60f83e883ca22ecc4894232cc3b81fef2ffd2b9e6a7681b"
     },
     {
       "path": "src/lib/server/guard/index.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/index.ts",
-      "sha256": "6f107efc739852e01ad4e9c00fbe606713e03a7b1af6423e67770f807432d9d2"
+      "sha256": "750a08163672dd56701fafca292f400c3c62a159d70aa096ffc97a23e41a21a7"
     },
     {
       "path": "src/lib/server/guard/instance.ts",
       "group": "adapter",
       "target": "files",
       "source": "src/lib/server/guard/instance.ts",
-      "sha256": "21d49f2bb031a44b1a36b37239c60a24376560a8f07f08ee9818b90775722871"
+      "sha256": "5ae8f441fc4fd641dfd3eba50f15295b7ab541b75f31bb38e8ab1c2566d9b596"
     },
     {
       "path": "src/lib/server/guard/ip.ts",
@@ -116,6 +123,13 @@
       "sha256": "404a1263cc21f1193d54d12e674968ac39e6191c8bb00a23a31166d2c56fe335"
     },
     {
+      "path": "src/lib/utils/guardOffWarnings.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/lib/utils/guardOffWarnings.ts",
+      "sha256": "dd48c69344aeb3a3878454791f5c7225beb328ea49dfd9259fe07efd793c20a8"
+    },
+    {
       "path": "src/routes/api/cron/security-cleanup/+server.ts",
       "group": "api",
       "target": "files",
@@ -134,7 +148,7 @@
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.svelte",
-      "sha256": "82f48494517a2a075fe109183859b65b2c300e0853d8dec5e204bcd05bdf9117"
+      "sha256": "bf2c5d040cd65a58e3ddf3c5b2bd848fcbbb8b5ca4e8780591d7a1ae1a21b457"
     }
   ]
 }

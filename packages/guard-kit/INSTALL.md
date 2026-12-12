@@ -22,6 +22,7 @@ select has_table_privilege('authenticated','public.security_events','select');  
 - `SUPABASE_SERVICE_ROLE_KEY` (필수 — 없으면 모듈이 조용히 꺼집니다)
 - `GUARD_ALLOW_IPS` (선택 — 쉼표로 구분한 예외 IP)
 - `CRON_SECRET` (크론 사용 시)
+- (긴급 경보 문자·관제 작동 이상 알림) 문자 발송 키와 비상 번호 — 원본은 `SOLAPI_API_KEY`·`SOLAPI_API_SECRET`·`SMS_SENDER_PHONE`, 비상 번호는 `SMS_TEST_PHONE`(없으면 `SMS_SENDER_PHONE`). 호스트 이름으로 바꾸는 곳은 `instance.ts`(HOST_TODO ④⑤). 없으면 문자만 조용히 생략된다
 
 ## 4. 연결 코드 (호스트 3곳)
 
