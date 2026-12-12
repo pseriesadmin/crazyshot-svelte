@@ -18,6 +18,7 @@ interface Opts {
   smsThrows?: boolean
   smsConfigured?: boolean
   maxSmsRecipients?: number
+  noAdmin?: boolean
 }
 
 function setup(o: Opts = {}) {
@@ -48,7 +49,7 @@ function setup(o: Opts = {}) {
   }
   const admin = { from, rpc } as unknown as SupabaseClient
   const alerter = createAlerter({
-    getAdmin: () => admin,
+    getAdmin: () => (o.noAdmin ? null : admin),
     sendPush: async (ids, payload) => {
       calls.push.push({ ids, payload })
       if (o.pushThrows) throw new Error('fcm down')
@@ -213,5 +214,57 @@ describe('maskIp', () => {
     expect(maskIp('203.0.113.77')).toBe('203.0.113.*')
     expect(maskIp('2001:db8:1:2::')).toBe('2001:db8:1:*')
     expect(maskIp('')).toBe('')
+  })
+})
+
+describe('보안 경보 — 관제 작동 이상(guardDown)', () => {
+  it('H1: DB 가 되면 일반 경보 경로(매니저 이상 전원)로 보내고 비상 번호는 쓰지 않는다', async () => {
+    const { alerter, calls } = setup()
+    const r = await alerter.guardDown('01099998888')
+    expect(r.sent).toBe(true)
+    expect(calls.claimArgs[0]).toMatchObject({ p_reason: 'guard_down' })
+    expect(calls.sms.map((s) => s.phone)).not.toContain('01099998888')
+  })
+  it('H2: 설정·수신자를 읽지 못하면 비상 번호로 문자 1통(단문)', async () => {
+    for (const o of [{ settingsError: true }, { recipientsError: true }] as Opts[]) {
+      const { alerter, calls } = setup(o)
+      const r = await alerter.guardDown('010-9999-8888')
+      expect(r.sent).toBe(true)
+      expect(calls.sms).toHaveLength(1)
+      expect(calls.sms[0].phone).toBe('010-9999-8888')
+      expect(smsByteLength(calls.sms[0].text)).toBeLessThanOrEqual(90)
+      expect(calls.push).toHaveLength(0)
+    }
+  })
+  it('H3: 같은 알림이 이미 나갔으면(재경보 간격) 비상 번호로도 보내지 않는다', async () => {
+    const { alerter, calls } = setup({ claim: [null] })
+    expect((await alerter.guardDown('01099998888')).sent).toBe(false)
+    expect(calls.sms).toHaveLength(0)
+  })
+  it('H5: 긴급 경보를 꺼 두었어도(전체 끔·푸시와 문자 모두 끔) 비상 번호로는 보낸다 — 관제 고장은 스위치와 무관(Stephen 확정)', async () => {
+    for (const settings of [{ alert_enabled: false }, { alert_push: false, alert_sms: false }]) {
+      const { alerter, calls } = setup({ settings })
+      expect((await alerter.guardDown('01099998888')).sent).toBe(true)
+      expect(calls.sms).toEqual([{ phone: '01099998888', text: expect.stringContaining('보안 관제 작동 이상') }])
+      expect(calls.push).toHaveLength(0)
+      expect(calls.claimArgs).toHaveLength(0)
+    }
+  })
+  it('H6: 수신자가 0명이거나 서버 키가 없으면 비상 번호를 쓰지 않는다', async () => {
+    const a = setup({ recipients: [] })
+    expect(await a.alerter.guardDown('01099998888')).toMatchObject({ sent: false, reason: 'no_recipients' })
+    expect(a.calls.sms).toHaveLength(0)
+    const b = setup({ noAdmin: true })
+    expect(await b.alerter.guardDown('01099998888')).toMatchObject({ sent: false, reason: 'no_admin' })
+    expect(b.calls.sms).toHaveLength(0)
+  })
+  it('H4: 비상 번호가 없거나 문자 설정이 없으면 보내지 않고, 문자 실패도 삼킨다', async () => {
+    const a = setup({ settingsError: true })
+    expect((await a.alerter.guardDown(undefined)).sent).toBe(false)
+    const b = setup({ settingsError: true, smsConfigured: false })
+    expect((await b.alerter.guardDown('01099998888')).sent).toBe(false)
+    expect(b.calls.sms).toHaveLength(0)
+    const c = setup({ settingsError: true, smsThrows: true })
+    expect((await c.alerter.guardDown('01099998888')).sent).toBe(false)
   })
 })

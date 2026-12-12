@@ -31,10 +31,12 @@ const FILE_LIST = [
   ['src/routes/api/cron/security-cleanup/+server.ts', 'api'],
   ['src/routes/cms/set/security/+page.server.ts', 'cms'],
   ['src/routes/cms/set/security/+page.svelte', 'cms'],
+  ['src/lib/utils/guardOffWarnings.ts', 'cms'], // 화면 상단 '꺼진 방어 항목' 안내 판정
   ['src/__tests__/server/guard/signatures.test.ts', 'tests'],
   ['src/__tests__/server/guard/guard.test.ts', 'tests'],
   ['src/__tests__/server/guard/alert.test.ts', 'tests'],
   ['src/__tests__/server/guard/securityPageActions.test.ts', 'cms'], // 대시보드 권한 시험 — cms 그룹과 함께 설치
+  ['src/__tests__/utils/guardOffWarnings.test.ts', 'cms'],
 ]
 
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex')

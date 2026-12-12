@@ -52,6 +52,11 @@ export const guard = createGuard({
   onAlert: async (alert) => {
     if (!runInBackground(() => guardAlerter.handle(alert))) await guardAlerter.handle(alert)
   },
+  // 관제가 설정을 읽지 못하는 상태가 이어지면 알린다 — DB 가 통째로 안 되면 회사 번호(SMS_TEST_PHONE, 없으면 발신번호)로 문자 1통.
+  onHealthAlert: async () => {
+    const work = () => guardAlerter.guardDown(env.SMS_TEST_PHONE || env.SMS_SENDER_PHONE)
+    if (!runInBackground(work)) await work()
+  },
   get envAllowIps() {
     return env.GUARD_ALLOW_IPS
   },
