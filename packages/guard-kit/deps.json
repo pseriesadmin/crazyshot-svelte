@@ -1,0 +1,22 @@
+{
+  "kit": "guard-kit",
+  "version": "1.2.0",
+  "verifiedAt": "2026-12-13 (KST)",
+  "runtime": { "node": ">=20 (node:crypto, fetch, Intl 사용 — 원본 검증 환경은 Vercel Node 런타임)" },
+  "required": {
+    "@sveltejs/kit": { "range": "^2", "verifiedWith": "^2.61.1", "usedBy": "handle.ts(Handle·RequestEvent 타입), 크론 라우트(json), sequence" },
+    "svelte": { "range": "^5", "verifiedWith": "^5.55.10", "usedBy": "cms 그룹(+page.svelte, runes)만. 코어·연결 틀은 Svelte 를 쓰지 않는다" },
+    "@supabase/supabase-js": { "range": "^2", "verifiedWith": "^2.106.2", "usedBy": "instance.ts(createClient), 코어(SupabaseClient 타입 · .from/.rpc 호출)" },
+    "typescript": { "range": ">=5", "verifiedWith": "^6.0.3", "usedBy": "전체(strict)" }
+  },
+  "dev": {
+    "vitest": { "range": ">=2", "verifiedWith": "^4.1.7", "usedBy": "tests·host-tests 그룹(vi.hoisted·vi.mock·describe.skipIf)" }
+  },
+  "noNewPackages": "키트는 위 외의 패키지를 추가하지 않는다(해시는 node:crypto, 응답 뒤 실행은 Vercel 요청 컨텍스트 심볼을 직접 읽는다).",
+  "platform": {
+    "database": "Supabase Postgres — service_role 역할, RLS, pg_advisory_xact_lock, jsonb. 확장 프로그램 불필요",
+    "hosting": "Vercel 기준(getClientAddress·waitUntil·crons). 다른 환경은 INTEGRATION_GUIDE §7-7·§8",
+    "envModules": "$env/dynamic/private · $env/dynamic/public"
+  },
+  "hostProvides": ["푸시 발송 함수(선택)", "문자 발송 함수(선택)", "관리자 표(경보 수신자 함수 본문)", "관리자 로그인 기록(선택 — 자동 차단 제외 접속지)"]
+}

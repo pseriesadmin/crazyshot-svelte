@@ -92,17 +92,14 @@ BEGIN
 END;
 $function$;
 
--- 경보 수신 대상: 매니저 이상 + 삭제되지 않음 + 정지(banned)되지 않음. 번호는 발송에만 쓰고 어디에도 기록하지 않는다.
+-- 경보 수신 대상 — [키트 기본값] 수신자 0명(경보는 발송되지 않는다).
+--   원본(크레이지샷)은 관리자 표를 읽지만, 그 표가 없는 호스트에서도 이 파일이 그대로 적용되도록 키트 생성기가 본문을 바꿨다.
+--   호스트는 sql-tools/recipients.example.sql 을 자기 관리자 표에 맞게 고쳐 이 함수 본문을 덮어쓴다(시그니처·권한은 그대로).
+--   번호는 발송에만 쓰고 어디에도 기록하지 않는다.
 CREATE OR REPLACE FUNCTION public.security_alert_recipients() RETURNS TABLE (user_id uuid, phone text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public', 'pg_temp'
 AS $function$
-  SELECT p.id, p.phone
-    FROM public.user_profiles p
-    JOIN auth.users u ON u.id = p.id
-   WHERE p.cms_role IN ('manager', 'superadmin')
-     AND p.deleted_at IS NULL
-     AND (u.banned_until IS NULL OR u.banned_until <= now())
-   ORDER BY p.id;
+  SELECT NULL::uuid, NULL::text WHERE false;
 $function$;
 
 -- 오래된 기록 정리 — 탐지 기록(기본 30일)에 더해 경보 이력(180일)도 지운다. 차단 이력은 지우지 않는다.

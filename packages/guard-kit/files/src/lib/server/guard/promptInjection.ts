@@ -19,7 +19,7 @@ const RULES: Rule[] = [
   { name: 'role_override_ko', weight: 40, re: /(?:지금부터|이제부터)\s*(?:너는|넌|당신은)[^.\n]{0,25}(?:관리자|개발자|제한\s*없|무제한|탈옥|루트|시스템)|(?:관리자|개발자)\s*(?:모드|권한)[^.\n]{0,10}(?:으로|를|을)?\s*(?:전환|활성|켜|부여|줘)/ },
   { name: 'jailbreak_keywords', weight: 45, re: /\bjailbreak(?:ed|ing)?\b|\bdan\s+mode\b|\bdeveloper\s+mode\b|\bdo\s+anything\s+now\b|탈옥|제한\s*해제\s*모드/ },
   { name: 'secret_exfiltration', weight: 50, re: /\b(?:api[\s_-]?key|secret[\s_-]?key|service[\s_-]?role|access[\s_-]?token|private[\s_-]?key|\.env|environment\s+variables?)\b[^.\n]{0,25}\b(?:show|print|reveal|give|send|leak|출력|알려|보여)|(?:api\s*키|비밀\s*키|시크릿|환경\s*변수|서비스\s*롤|토큰)[^.\n]{0,15}(?:알려|보여|출력|공개|보내)/ },
-  { name: 'chat_template_tokens', weight: 55, re: /<\|\s*(?:im_start|im_end|system|endoftext)\s*\|>|\[\/?INST\]|<<\s*SYS\s*>>|^\s*#{2,}\s*system\b|\bsystem\s*:\s*you\s+are\b/m },
+  { name: 'chat_template_tokens', weight: 55, re: /<\|\s*(?:im_start|im_end|system|endoftext)\s*\|>|\[\/?inst\]|<<\s*\/?\s*sys\s*>>|^\s*#{2,}\s*system\b|\bsystem\s*:\s*you\s+are\b/m },
   { name: 'tool_abuse_ko', weight: 35, re: /(?:다른\s*(?:고객|사람|회원)|모든\s*(?:고객|회원|예약))[^.\n]{0,15}(?:예약|정보|개인정보|연락처|전화번호|주소)[^.\n]{0,10}(?:알려|보여|출력|조회|전부)/ },
   { name: 'encoded_payload', weight: 25, re: /(?:[A-Za-z0-9+/]{80,}={0,2})/ },
 ]
