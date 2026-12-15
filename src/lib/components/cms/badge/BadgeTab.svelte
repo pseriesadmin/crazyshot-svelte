@@ -6,6 +6,7 @@
   import { csToast } from '$lib/utils/toast'
   import CmsDragList from '$lib/components/cms/CmsDragList.svelte'
   import CmsDeleteButton from '$lib/components/cms/CmsDeleteButton.svelte'
+  import CmsViewToggle from '$lib/components/cms/CmsViewToggle.svelte'
   import BadgeChip from './BadgeChip.svelte'
   import BadgeRulePanel from './BadgeRulePanel.svelte'
   import BadgeTemplatePanel from './BadgeTemplatePanel.svelte'
@@ -38,6 +39,7 @@
 
   // 선택된 카드 — 'new' 는 신규 등록
   let selectedId = $state<string | null>(null)
+  let viewMode = $state<'list' | 'grid'>('list')
   const panelOpen = $derived(selectedId !== null)
 
   const selectedRule = $derived(mode === 'list' && selectedId && selectedId !== 'new' ? (rules.find((r) => r.id === selectedId) ?? null) : null)
@@ -104,13 +106,14 @@
 <div class="badge-wrap">
   <!-- 툴바 (/cms/products 와 동일: CTA 44px) -->
   <div class="toolbar">
+    <CmsViewToggle bind:value={viewMode} />
     <button type="button" class="cta-btn" onclick={() => (selectedId = 'new')}>{mode === 'list' ? '+ 신규목록등록' : '+ 배지 추가'}</button>
   </div>
 
   <!-- 마스터-디테일 레이아웃 -->
   <div class="master-detail">
     <!-- 카드 목록 -->
-    <div class="list-pane" class:narrow={panelOpen}>
+    <div class="list-pane" class:narrow={panelOpen} class:grid={viewMode === 'grid'}>
       {#if mode === 'list'}
         {#if ordered.length === 0}
           <div class="empty-state"><p class="empty-msg">등록된 배지 노출이 없습니다.</p></div>
@@ -190,7 +193,7 @@
   .badge-wrap { display: flex; flex-direction: column; gap: 30px; }
 
   /* 툴바 */
-  .toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-shrink: 0; }
+  .toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-shrink: 0; }
   .cta-btn {
     display: inline-flex; align-items: center; height: 44px; padding: 0 30px; border: none;
     background: var(--cs-purple); color: var(--cs-white); border-radius: var(--radius-md);
@@ -206,6 +209,8 @@
 
   /* 카드 목록 */
   .list-pane :global(.badge-card-list) { display: flex; flex-direction: column; gap: 30px; padding-right: 4px; }
+  /* 썸네일형 병렬보기 — 패널이 닫혀 있을 때만 여러 열(열리면 한 열) */
+  .list-pane.grid:not(.narrow) :global(.badge-card-list) { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; }
 
   /* 카드 */
   .product-card {
