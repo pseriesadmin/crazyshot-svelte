@@ -4,6 +4,8 @@ import { loadProductBadgeMap } from '$lib/server/productBadges'
 import { loadCardKeywordMap } from '$lib/server/productCardKeywords'
 import { loadCardImageMaps } from '$lib/server/productMobileImages'
 import { attachCardPrices, fetchGridRowsWithFixed, GRID_SORT_FIXED, mapGridRows, pickFixedIdsForCategory, pickGridSortForCategory, resolveCategoryCase, resolveGridSort, type ProductCard } from '$lib/server/products/productGrid'
+import { loadSubCombos } from '$lib/server/products/subCategories'
+import { isSubsEnabled, parseSubParam, visibleSubCategories, type SubCategory, type SubCategorySetting } from '$lib/utils/subCategories'
 import { orderByOnceSeed, type ProductListMode } from '$lib/utils/productListOrder'
 import { resolveOnceSeed } from '$lib/server/onceRandomSeed'
 import { normalizeCardTone, type CardTone } from '$lib/utils/cardTone'
@@ -44,7 +46,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
   type HeroSettings     = { products: { id: string; order: number; tone?: CardTone | null }[]; mode: ProductListMode }
   type GridSettings     = { category: string; count: number; sort: string; sortByCategory?: Record<string, string>; fixedProducts?: { id: string; order: number }[]; fixedByCategory?: Record<string, { id: string; order: number }[]> }
   type MdSettings       = { products: { id: string; order: number }[]; mode: ProductListMode }
-  type CatSettings      = { items: { code_id: string; icon_key: string; sort_order: number }[] }
+  type CatSettings      = { items: { code_id: string; icon_key: string; sort_order: number; subs?: SubCategorySetting[]; subs_enabled?: boolean }[] }
   type KeywordsSettings = { items: string[] }
   type CategoryBannerSettings = {
     items: { category_id: string; image_url: string | null; mobile_image_url?: string | null; link_url: string | null; alt: string; enabled: boolean }[]
@@ -68,7 +70,15 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 
   // code_mapping_groups.default_category → 플랫폼 전역 카테고리 SSOT (상품필터 노출 설정 그룹만).
   // 상품상세(ProductHero)와 공유하는 헬퍼로 이관됨 — src/lib/server/productCategorySettings.ts
-  const CMS_CATEGORIES = await getCategoryGroups()
+  const [CMS_CATEGORIES, subCombos] = await Promise.all([getCategoryGroups(), loadSubCombos()])
+  // 상위 분류별 하위 분류(고객 화면용) — 설정의 표시 이름·숨김·순서 반영, 고를 것이 없는 분류는 키 자체가 없다
+  const subCategories: Record<string, SubCategory[]> = {}
+  for (const [categoryId, combos] of Object.entries(subCombos)) {
+    const setting = catSettings.items.find((i) => i.code_id === categoryId)
+    if (!isSubsEnabled(setting)) continue   // 관리자가 이 분류의 하위 분류 노출을 끈 경우
+    const list = visibleSubCategories(combos, setting?.subs)
+    if (list.length) subCategories[categoryId] = list
+  }
 
   // get_products_by_ids(WHERE id = ANY(...))는 입력 배열 순서를 보장하지 않으므로,
   // 관리자가 드래그로 지정한 고정 순서(order)를 여기서 직접 재정렬한다.
@@ -110,6 +120,13 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
   // 노출 순서는 지금 보여 줄 카테고리(전체 포함)별로 따로 설정된 값을 쓴다(없으면 이전 단일 값)
   const gridSortSetting = pickGridSortForCategory(gridSettings, gridCategory)
 
+  // 하위 분류(?sub=) — 주소로 상위 분류를 고른 상태에서, 실제 목록에 있는 값만 적용한다
+  const subParam = parseSubParam(url.searchParams.get('sub'))
+  const activeSub: string | null =
+    urlCategory !== 'all' && gridCategory
+      ? (subCategories[gridCategory]?.find((s) => s.code === subParam)?.code ?? null)
+      : null
+
   const heroIds = heroSettings.products.map((p) => p.id)
   const mdIds   = mdSettings.products.map((p) => p.id)
 
@@ -125,6 +142,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
     // 노출 순서가 '고정노출 정렬'이면 관리자가 지정한 상품을 지정 순서대로 맨 앞에 두고 나머지는 조회수순으로 잇는다
     fetchGridRowsWithFixed(locals.supabase, {
       category: gridCategory,
+      sub: activeSub,
       sort: resolveGridSort(gridSortSetting),
       limit: infiniteMode ? infiniteLimit : mobileGridCount,
       seed,
@@ -175,6 +193,10 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
     mdMobileImages,
     mdPcImages,
     urlCategory,
+    activeSub,
+    subCategories,
+    // 관리 설정 화면용 원본(숨김·상품 0개 포함) — CMS 계정에만 내려보낸다
+    subCombos: isCms ? subCombos : {},
     infiniteMode,
     infiniteLimit,
     seed,

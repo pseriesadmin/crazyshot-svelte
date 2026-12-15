@@ -1,5 +1,7 @@
 import { json } from '@sveltejs/kit'
 import { getCategoryGroups } from '$lib/server/productCategorySettings'
+import { isSubsEnabled, parseSubParam, visibleSubCategories } from '$lib/utils/subCategories'
+import { loadSubCombos } from '$lib/server/products/subCategories'
 import { attachCardPrices, fetchGridRowsWithFixed, GRID_SORT_FIXED, mapGridRows, pickFixedIdsForCategory, pickGridSortForCategory, resolveCategoryCase, resolveGridSort } from '$lib/server/products/productGrid'
 import { getWishedProductIds } from '$lib/server/getWishedProductIds'
 import { loadProductBadgeMap } from '$lib/server/productBadges'
@@ -7,7 +9,7 @@ import { loadCardKeywordMap } from '$lib/server/productCardKeywords'
 import type { RequestHandler } from './$types'
 
 // /products "전체" 목록 무한스크롤 추가 조회 — 목록(그리드)만 가져온다(hero·MD추천·키워드 등 페이지 전체 load 재실행 없음).
-// GET /products/_more?offset=20&limit=10&seed=abc[&category=lens]  →  { products, wishedIds, hasMore }
+// GET /products/_more?offset=20&limit=10&seed=abc[&category=lens[&sub=LENCAN]]  →  { products, wishedIds, hasMore }
 const MAX_TOTAL = 200 // get_products_sorted 조회 상한(Migration #579)과 동일
 
 export const GET: RequestHandler = async ({ locals, url }) => {
@@ -44,8 +46,20 @@ export const GET: RequestHandler = async ({ locals, url }) => {
   )
   // 노출 순서도 카테고리별 개별 설정을 따른다(페이지 load와 같은 규칙)
   const gridSortSetting = pickGridSortForCategory(grid, gridCategory)
+  // 하위 분류 — 페이지 load 와 같은 규칙으로 서버가 다시 확인한다: 상위 분류가 있고, 관리자가 노출을 끄지 않았고, 실제 목록에 있는 코드만 적용(아니면 무시)
+  const subParam = urlCategory && urlCategory !== 'all' ? parseSubParam(url.searchParams.get('sub')) : null
+  let activeSub: string | null = null
+  if (subParam && gridCategory) {
+    const catSetting = ((settingsRaw as Record<string, unknown> | null)?.['product_page_categories'] as { items?: { code_id: string; subs?: unknown; subs_enabled?: boolean }[] } | undefined)
+      ?.items?.find((i) => i.code_id === gridCategory)
+    if (isSubsEnabled(catSetting)) {
+      const combos = (await loadSubCombos())[gridCategory]
+      activeSub = visibleSubCategories(combos, catSetting?.subs).find((s) => s.code === subParam)?.code ?? null
+    }
+  }
   const { data } = await fetchGridRowsWithFixed(locals.supabase, {
     category: gridCategory,
+    sub: activeSub,
     sort: resolveGridSort(gridSortSetting),
     limit: total,
     seed,

@@ -3,7 +3,7 @@
   import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte'
   import { resolveWished } from '$lib/stores/wishState.svelte'
   import { untrack } from 'svelte'
-  import { goto, preloadData } from '$app/navigation'
+  import { goto, preloadData, beforeNavigate } from '$app/navigation'
   import { buildProductListMeta } from '$lib/utils/pageMeta'
   import SeoHead from '$lib/components/common/SeoHead.svelte'
   import { truncateKeywordLabel } from '$lib/utils/keywordDisplay'
@@ -11,11 +11,13 @@
   import type { PageData } from './$types'
   import type { ProductCard } from './+page.server'
   import type { CustomerBadge } from '$lib/types/badge'
+  import type { SubLayerAnchor } from '$lib/utils/subCategories'
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import { tabBarState } from '$lib/stores/tabBar.svelte'
   import BrandMarquee from '$lib/components/products/BrandMarquee.svelte'
   import ProductDPCard from '$lib/components/products/ProductDPCard.svelte'
   import ProductsSettingsModal, { type ProductsSettingsSection } from '$lib/components/products/admin/ProductsSettingsModal.svelte'
+  import SubCategoryLayer from '$lib/components/products/SubCategoryLayer.svelte'
   import { toggleWish } from '$lib/utils/wishlist'
 
   let { data }: { data: PageData } = $props()
@@ -120,12 +122,22 @@
   // pendingCategory는 click '이후'에만 바꾼다 — 터치 중에 화면을 바꾸면 iOS Safari가 click을 취소한다(아래 lastPointerType 주석).
   let pendingCategory = $state<string | null>(null)
   let pendingTimer: ReturnType<typeof setTimeout> | undefined
+  let navSeq = 0 // 대체된 이동이 새 이동의 대기 표시를 지우지 않게 한다
   let shownCategory = $derived(pendingCategory ?? activeCategory)
-  let categoryLoading = $derived(pendingCategory !== null && pendingCategory !== activeCategory)
+  // 하위 분류 선택도 같은 방식 — undefined = 대기 없음, null = '전체'를 누름
+  let pendingSub = $state<string | null | undefined>(undefined)
+  let shownSub = $derived(
+    shownCategory !== activeCategory ? null : pendingSub !== undefined ? pendingSub : data.activeSub
+  )
+  let categoryLoading = $derived(
+    (pendingCategory !== null && pendingCategory !== activeCategory) ||
+    (pendingSub !== undefined && pendingSub !== data.activeSub)
+  )
   // 실제 데이터(URL)가 바뀌면 대기 상태 해제
   $effect(() => {
     void activeCategory
     pendingCategory = null
+    pendingSub = undefined
     clearTimeout(pendingTimer)
   })
   // 화면을 떠날 때 안전망 타이머 정리
@@ -143,10 +155,20 @@
     if (isHypePack(cat) || cat.id === activeCategory) return
     preloadData(categoryHref(cat)).catch(() => { /* 미리 불러오기 실패는 무시 — 클릭 시 정상 이동이 다시 시도 */ })
   }
-  function selectCategory(cat: { id: string; name: string }): void {
+  function selectCategory(cat: { id: string; name: string }, button: HTMLElement): void {
     triggerTouchBubble(cat.id)
     if (isHypePack(cat)) { goto('/hype-pack'); return }
+    // 하위 분류가 있는 분류: 목록 전환과 함께 레이어를 연다. 보고 있는 분류를 다시 누르면 레이어만 열고 닫는다(선택 유지)
+    if (data.subCategories[cat.id]) {
+      const viewing = cat.id === activeCategory && pendingCategory === null
+      openSubCat = viewing && openSubCat === cat.id ? null : cat.id
+      if (openSubCat) placeSubLayer(button)
+      if (viewing) return
+    } else {
+      openSubCat = null
+    }
     clearTimeout(pendingTimer)
+    pendingSub = undefined   // 앞선 하위 분류 이동은 이번 이동이 대체 — 안전망을 지웠으므로 여기서 해제
     if (cat.id !== activeCategory) {
       pendingCategory = cat.id
       pendingTimer = setTimeout(() => { pendingCategory = null }, 6000)   // 이동 실패·지연 시 흐림이 남지 않게 안전망
@@ -154,9 +176,77 @@
       // 이동 중에 '현재 카테고리'를 다시 누른 경우: 앞선 이동(B)은 이번 goto가 대체하므로 대기 표시를 즉시 해제
       pendingCategory = null
     }
+    const seq = ++navSeq
     goto(categoryHref(cat))
       .catch(() => { /* 이동 실패는 아래 finally에서 대기 상태만 해제 */ })
-      .finally(() => { if (pendingCategory === cat.id) pendingCategory = null })
+      .finally(() => { if (seq === navSeq) pendingCategory = null })
+  }
+
+  // ── 하위 분류 레이어 ────────────────────────────────────────────────
+  let openSubCat = $state<string | null>(null)
+  let catSectionEl = $state<HTMLDivElement | null>(null)
+  let subAnchor = $state<SubLayerAnchor>({ top: 0, height: 0, originX: 0, minX: 0, maxX: 0 })
+  let subAnchorButton: HTMLElement | null = null
+
+  function placeSubLayer(button: HTMLElement | null = subAnchorButton): void {
+    if (!button || !catSectionEl) return
+    subAnchorButton = button
+    const section = catSectionEl.getBoundingClientRect()
+    const rect = button.getBoundingClientRect()
+    // 패널은 눌린 분류 이름 바로 아래에서 시작한다(아이콘은 감싸지 않음).
+    // 높이는 화면 하단(모바일은 탭바 70px 위)까지. 아주 낮은 화면에서도 최소 200px 는 확보한다.
+    const icon = (button.querySelector('.cat-icon-box') ?? button).getBoundingClientRect()
+    const panelTop = rect.bottom + 2
+    const bottomInset = window.matchMedia('(max-width: 767px)').matches ? 78 : 24
+    const viewport = document.documentElement.clientWidth
+    subAnchor = {
+      top: panelTop - section.top,
+      height: Math.max(200, Math.min(440, window.innerHeight - panelTop - bottomInset)),
+      originX: icon.left - section.left + icon.width / 2,
+      minX: 19 - section.left,
+      maxX: viewport - 19 - section.left,
+    }
+  }
+
+  function selectSub(code: string | null): void {
+    const categoryId = openSubCat
+    openSubCat = null
+    if (!categoryId) return
+    subAnchorButton?.focus({ preventScroll: true })   // 닫히면 눌렀던 상위 분류 버튼으로 포커스 복귀
+    if (categoryId === activeCategory && code === data.activeSub && pendingSub === undefined && pendingCategory === null) return
+    clearTimeout(pendingTimer)
+    if (categoryId === activeCategory) pendingSub = code
+    pendingTimer = setTimeout(() => { pendingSub = undefined }, 6000)
+    const href = categoryHref({ id: categoryId })
+    const seq = ++navSeq
+    goto(code ? `${href}&sub=${encodeURIComponent(code)}` : href, { noScroll: true, keepFocus: true })
+      .catch(() => { /* 이동 실패는 아래 finally에서 대기 상태만 해제 */ })
+      .finally(() => {
+        if (seq !== navSeq) return
+        pendingSub = undefined
+        pendingCategory = null
+      })
+  }
+
+  // 다른 화면·다른 분류로 이동하면(뒤로 가기·키워드 칩 포함) 레이어를 닫는다
+  beforeNavigate((nav) => {
+    if (!openSubCat) return
+    const to = nav.to?.url
+    if (to?.pathname !== '/products' || to.searchParams.get('category') !== openSubCat) openSubCat = null
+  })
+
+  // 바깥을 누르면 닫기 — 스크롤 동작은 pointercancel 이라 닫히지 않는다.
+  // 누르는 중(pointerdown)에는 화면을 바꾸지 않는다(iOS Safari click 취소 방지).
+  function onOutsidePointerUp(e: PointerEvent): void {
+    if (!openSubCat || !(e.target instanceof Element)) return
+    if (e.target.closest('.sub-layer, .cat-btn')) return
+    setTimeout(() => { openSubCat = null }, 0)
+  }
+  function onSubKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape' && openSubCat) {
+      openSubCat = null
+      subAnchorButton?.focus({ preventScroll: true })   // 닫히면 눌렀던 상위 분류 버튼으로 포커스 복귀
+    }
   }
 
   // 모바일 터치 인터랙션: 터치 후 호버 상태가 은은하게 버블 확대됐다가 복귀(마우스는 CSS :hover가 담당)
@@ -176,11 +266,12 @@
       touchBubbleTimer = setTimeout(() => { touchBubbleId = null }, 460)
     })
   }
-  let activeCategoryLabel = $derived(
-    shownCategory === 'all'
-      ? '전체'
-      : (displayCats.find((c) => c.id === shownCategory)?.name ?? '')
-  )
+  let activeCategoryLabel = $derived.by(() => {
+    if (shownCategory === 'all') return '전체'
+    const name = displayCats.find((c) => c.id === shownCategory)?.name ?? ''
+    const subName = data.subCategories[shownCategory]?.find((s) => s.code === shownSub)?.name
+    return name && subName ? `${name} · ${subName}` : name
+  })
 
   // 선택된 카테고리의 노출 배너(이미지가 있고 노출 ON인 경우만)
   let activeBanner = $derived.by(() => {
@@ -227,11 +318,12 @@
   const INFINITE_MAX = 200
   let extraProducts = $state<ProductCard[]>([])
   let exhausted = $state(false)
-  // 추가분은 "카테고리가 바뀔 때만" 초기화 — 찜 토글·로그인 변경 등으로 load가 다시 실행돼도 이어 붙인 목록을 유지
+  // 추가분은 "카테고리·하위 분류가 바뀔 때만" 초기화 — 찜 토글·로그인 변경 등으로 load가 다시 실행돼도 이어 붙인 목록을 유지
   // (랜덤 순서 시드도 카테고리 진입 시점 값을 유지해 추가 조회가 같은 순서를 이어받게 함)
   let listSeed = $state(data.seed)
   $effect(() => {
     void data.urlCategory
+    void data.activeSub
     // seed는 추적하지 않음 — URL에 seed가 없으면 load마다 새 값이 만들어지므로, 추적하면 찜 토글 등에서 이어 붙인 목록이 초기화됨
     untrack(() => {
       extraProducts = []
@@ -335,7 +427,7 @@
     loadingMore = true
     try {
       const res = await fetch(
-        `/products/_more?offset=${gridAll.length}&limit=${INFINITE_STEP}&seed=${encodeURIComponent(listSeed)}${data.urlCategory && data.urlCategory !== 'all' ? `&category=${encodeURIComponent(data.urlCategory)}` : ''}`,
+        `/products/_more?offset=${gridAll.length}&limit=${INFINITE_STEP}&seed=${encodeURIComponent(listSeed)}${data.urlCategory && data.urlCategory !== 'all' ? `&category=${encodeURIComponent(data.urlCategory)}` : ''}${data.activeSub ? `&sub=${encodeURIComponent(data.activeSub)}` : ''}`,
       )
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const json = (await res.json()) as { products: ProductCard[]; wishedIds: string[]; productBadges?: Record<string, CustomerBadge[]>; productCardKeywords?: Record<string, string[]>; hasMore: boolean }
@@ -450,13 +542,15 @@
   <meta name="description" content={seoMeta.description} />
 </svelte:head>
 
+<svelte:window onpointerup={onOutsidePointerUp} onkeydown={onSubKeydown} onresize={() => { if (openSubCat) placeSubLayer() }} />
+
 <div class="products-page">
 
   <!-- ─────────────────────────────────────────────────────────────────────── -->
   <!-- CATEGORY + SLIDER SECTION -->
   <!-- ─────────────────────────────────────────────────────────────────────── -->
   <div class="body-wrap">
-    <div class="cat-section">
+    <div class="cat-section" bind:this={catSectionEl}>
 
         <div class="cat-icons" class:cat-icons-empty={displayCats.length === 0} style="position:relative; --cat-cols:{Math.min(Math.max(displayCats.length, 1), 4)}">
 
@@ -464,8 +558,10 @@
             <button
               class="cat-btn"
               class:active={shownCategory === cat.id}
-              onclick={() => selectCategory(cat)}
+              class:sub-open={openSubCat === cat.id}
+              onclick={(e) => selectCategory(cat, e.currentTarget)}
               aria-pressed={shownCategory === cat.id}
+              aria-expanded={data.subCategories[cat.id] ? openSubCat === cat.id : undefined}
               onpointerdown={(e) => { lastPointerType = e.pointerType; preloadCategory(cat) }}
             >
               {#if cat.icon_url}
@@ -491,6 +587,18 @@
           {/if}
         </div>
       
+
+      {#if openSubCat && data.subCategories[openSubCat]}
+        {#key openSubCat}
+          <SubCategoryLayer
+            items={data.subCategories[openSubCat]}
+            selected={openSubCat === activeCategory ? shownSub : null}
+            anchor={subAnchor}
+            label={displayCats.find((c) => c.id === openSubCat)?.name ?? ''}
+            onselect={selectSub}
+          />
+        {/key}
+      {/if}
 
       <!-- Mobile: keyword pills — 설정값 없으면 섹션 자체 미노출 -->
       {#if displayKeywords.length > 0}
@@ -979,6 +1087,7 @@
       categories: data.categories,
       initialSettings: data.settings.categories,
       initialKeywordsSettings: data.settings.keywordsRaw,
+      subCombos: data.subCombos,
     }}
     hero={{
       settingKey: 'product_page_hero',
@@ -1023,6 +1132,7 @@
 
   /* ── CAT SECTION ── */
   .cat-section {
+    position: relative; /* 하위 분류 레이어 위치 기준 */
     display: flex;
     flex-direction: column;
     gap: 0;
@@ -1147,6 +1257,16 @@
     .cat-btn:hover .cat-icon-box.has-on .cat-icon-on { opacity: 1; }
     .cat-btn:hover .cat-icon-box.has-on .cat-icon-off { opacity: 0; }
   }
+
+  /* 하위 분류를 펼친 동안은 그 분류가 호버 상태를 유지(터치 기기 포함) */
+  .cat-btn.sub-open .cat-icon-box { animation: sub-icon-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1); }
+  @keyframes sub-icon-pop { 0% { transform: scale(1); } 35% { transform: scale(0.88); } 70% { transform: scale(1.08); } 100% { transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .cat-btn.sub-open .cat-icon-box { animation: none; } }
+  .cat-btn.sub-open .cat-icon-box { background: #3b2f8a; }
+  .cat-btn.sub-open .cat-icon-box::after { opacity: 0.45; }
+  .cat-btn.sub-open .cat-icon-box.has-on { background: transparent; }
+  .cat-btn.sub-open .cat-icon-box.has-on .cat-icon-on { opacity: 1; }
+  .cat-btn.sub-open .cat-icon-box.has-on .cat-icon-off { opacity: 0; }
 
   /* 터치 전용: 터치 즉시 옅고 은은하게 버블 확대 → 복귀 (호버 상태를 짧게 미리 보여줌) */
   @keyframes cat-touch-bubble {
