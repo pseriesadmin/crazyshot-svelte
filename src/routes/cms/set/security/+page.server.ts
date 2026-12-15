@@ -6,8 +6,16 @@ import { getGuardAdmin, guard, guardAlerter } from '$lib/server/guard/instance'
 import { blockIp, fetchActiveBlocks, fetchSettings, isPrivateIp, normalizeIp, parseIpList, unblockIp, type AlertSettings, type AlertStatus, type BlockedEntry, type GuardSettings } from '$lib/server/guard'
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
 import { requireTrueSuperadmin } from '$lib/server/requireTrueSuperadmin'
+import { approveFinding, dismissFinding } from '$lib/server/securityBot/actions'
+import { parseAction, PII_PREFIX, type BotAction, type BotArea } from '$lib/server/securityBot/checks'
+import { fetchBotSettings, runSecurityBot } from '$lib/server/securityBot/run'
 import { ROLE_LEVEL, getRoleLevel, hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import type { Actions, PageServerLoad } from './$types'
+
+export interface TopIpRow { ip: string; events: number; score: number; last_at: string; categories: string[]; blocked: boolean }
+
+/** 쪽 단위 목록 — 누적되는 자료를 잘라 버리지 않고 이어 본다 */
+export interface PagedRows<T> { rows: T[]; total: number; page: number; totalPages: number }
 
 export interface SecuritySummary {
   total: number
@@ -17,7 +25,7 @@ export interface SecuritySummary {
   auto_blocks: number
   by_category: Array<{ category: string; events: number; ips: number }>
   top_signatures: Array<{ signature: string; category: string; events: number }>
-  top_ips: Array<{ ip: string; events: number; score: number; last_at: string; categories: string[]; blocked: boolean }>
+  top_ips: TopIpRow[]
   timeline: Array<{ bucket: string; events: number; high: number }>
 }
 
@@ -80,6 +88,122 @@ async function loadAlertPanel(admin: NonNullable<ReturnType<typeof getGuardAdmin
   }
 }
 
+export interface BotFindingRow {
+  id: number
+  area: BotArea
+  severity: number
+  title: string
+  detail: string
+  action: BotAction | null
+  status: 'open' | 'executing' | 'executed' | 'dismissed' | 'resolved'
+  last_seen_at: string
+  /** 사라진 시각 — 열려 있는데 값이 있으면 지나간 사건 */
+  cleared_at: string | null
+  decided_at: string | null
+  error: string | null
+}
+export interface BotPanel {
+  enabled: boolean
+  alertEnabled: boolean
+  openCount: number
+  findings: BotFindingRow[]
+  /** 마지막으로 끝난 점검 */
+  lastRun: { at: string; status: 'ok' | 'partial' | 'failed' } | null
+  /** 정기 점검이 켜져 있는데 3시간 넘게 돌지 않음 */
+  stale: boolean
+}
+
+const BOT_COLUMNS = 'id,area,severity,title,detail,action,status,last_seen_at,cleared_at,decided_at,error'
+const BOT_STALE_MS = 3 * 3600_000
+
+/**
+ * 마스터가 아니면 DB 약점 이름과 직원 개인이 드러나는 결과를 보내지 않는다(악용·감시 대상 본인 열람 방지).
+ * 보안봇 구역 — 경보 구역과 같이 분리 조회(마이그레이션 #907 이 없으면 null → 구역만 숨는다)
+ */
+async function loadBotPanel(admin: NonNullable<ReturnType<typeof getGuardAdmin>>, isMaster: boolean): Promise<BotPanel | null> {
+  try {
+    const findings = (columns: string, count?: 'exact') => {
+      const q = admin.from('security_bot_findings').select(columns, count ? { count } : undefined)
+      return isMaster ? q : q.neq('area', 'db').not('fingerprint', 'like', `${PII_PREFIX}%`)
+    }
+    const [settings, openRes, closedRes, runRes, cronRes] = await Promise.all([
+      fetchBotSettings(admin),
+      findings(BOT_COLUMNS, 'exact').in('status', ['open', 'executing']).order('severity', { ascending: false }).order('last_seen_at', { ascending: false }).order('id', { ascending: false }).limit(200),
+      findings(BOT_COLUMNS).in('status', ['executed', 'dismissed', 'resolved']).order('decided_at', { ascending: false }).limit(100),
+      admin.from('security_bot_runs').select('finished_at,status').neq('status', 'running').order('started_at', { ascending: false }).limit(1).maybeSingle(),
+      admin.from('security_bot_runs').select('finished_at').eq('trigger', 'cron').in('status', ['ok', 'partial']).order('started_at', { ascending: false }).limit(1).maybeSingle(),
+    ])
+    if (openRes.error || closedRes.error || runRes.error || cronRes.error) return null
+    const rows = [...(openRes.data ?? []), ...(closedRes.data ?? [])] as unknown[] as Array<Omit<BotFindingRow, 'action'> & { action: unknown }>
+    const run = runRes.data as { finished_at: string; status: 'ok' | 'partial' | 'failed' } | null
+    const cronAt = (cronRes.data as { finished_at: string } | null)?.finished_at
+    // 방금 설치했거나 다시 켠 직후에는 첫 정기 점검을 기다린다
+    const since = Math.max(cronAt ? new Date(cronAt).getTime() : 0, settings.updatedAt)
+    return {
+      enabled: settings.enabled,
+      alertEnabled: settings.alertEnabled,
+      openCount: openRes.count ?? 0,
+      findings: rows.map((f) => ({ ...f, action: parseAction(f.action) })),
+      lastRun: run ? { at: run.finished_at, status: run.status } : null,
+      stale: settings.enabled && Date.now() - since > BOT_STALE_MS,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 한 쪽에 보여줄 줄 수(한 화면에 두 목록이 함께 있어 짧게 둔다) */
+const PAGE_SIZE = 10
+type GuardAdmin = NonNullable<ReturnType<typeof getGuardAdmin>>
+
+const IP_SORT_KEYS = ['score', 'events', 'last_at', 'ip'] as const
+const EVENT_SORT_KEYS = ['created_at', 'ip_address', 'category', 'signature', 'severity', 'path'] as const
+export type IpSortKey = (typeof IP_SORT_KEYS)[number]
+export type EventSortKey = (typeof EVENT_SORT_KEYS)[number]
+export interface ListSort<K extends string> { key: K; desc: boolean }
+
+/** 주소의 정렬 값('기준-asc' | '기준-desc') — 허용 목록 밖이면 첫 기준 내림차순 */
+function parseSort<K extends string>(raw: string | null, keys: readonly K[]): ListSort<K> {
+  const [name, dir] = (raw ?? '').split('-')
+  const key = keys.find((k) => k === name)
+  return key ? { key, desc: dir !== 'asc' } : { key: keys[0], desc: true }
+}
+
+function parsePage(raw: string | null): number {
+  return raw && /^\d{1,6}$/.test(raw) ? Math.max(1, Number(raw)) : 1
+}
+function toPaged<T>(rows: T[], total: number, page: number): PagedRows<T> {
+  return { rows, total, page, totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)) }
+}
+
+/** 위험 접속지 한 쪽(Migration #906). 함수가 아직 없는 환경에서는 null → 집계 함수의 상위 15곳만 보여준다. */
+async function loadTopIps(admin: GuardAdmin, hours: number, page: number, sort: ListSort<IpSortKey>): Promise<PagedRows<TopIpRow> | null> {
+  const { data, error } = await admin.rpc('cms_security_top_ips', { p_hours: hours, p_page: page, p_size: PAGE_SIZE, p_sort: sort.key, p_desc: sort.desc })
+  if (error) {
+    console.error('[cms/set/security] 접속지 목록 조회 실패:', error.message)
+    return null
+  }
+  const d = data as { total: number; page: number; rows: TopIpRow[] }
+  return toPaged(d.rows, d.total, d.page)
+}
+
+/** 탐지 기록 한 쪽 — 개수를 먼저 세어 없는 쪽 요청은 마지막 쪽으로 맞춘다 */
+async function loadEvents(admin: GuardAdmin, requested: number, sort: ListSort<EventSortKey>): Promise<PagedRows<RecentEvent>> {
+  const { count, error: countError } = await admin.from('security_events').select('id', { count: 'exact', head: true })
+  if (countError) throw new Error(countError.message || '탐지 기록 개수 조회 실패')
+  const total = count ?? 0
+  const page = Math.min(requested, Math.max(1, Math.ceil(total / PAGE_SIZE)))
+  const { data, error } = await admin
+    .from('security_events')
+    .select('id,created_at,ip_address,category,signature,severity,score,path,action')
+    .order(sort.key, { ascending: !sort.desc, nullsFirst: false })
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+    .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1)
+  if (error) throw new Error(error.message)
+  return toPaged((data ?? []) as RecentEvent[], total, page)
+}
+
 const TEST_ALERT_ERROR: Record<string, string> = {
   not_recipient: '경보 수신 대상(매니저 이상) 계정이 아닙니다.',
   disabled: '경보 기능이 아직 준비되지 않았습니다.',
@@ -99,30 +223,36 @@ export const load: PageServerLoad = async ({ parent, url }) => {
 
   const hours = PERIODS[url.searchParams.get('hours') ?? '24'] ?? 24
   const canManage = getRoleLevel(cmsRole) === ROLE_LEVEL.superadmin
-  const empty = { hours, canManage, summary: EMPTY_SUMMARY, blocks: [] as BlockedEntry[], events: [] as RecentEvent[], settings: null as GuardSettings | null, rateLimitEnabled: true, alert: null as AlertPanel | null, loadError: null as string | null }
+  const ipSort = parseSort(url.searchParams.get('ipSort'), IP_SORT_KEYS)
+  const evSort = parseSort(url.searchParams.get('evSort'), EVENT_SORT_KEYS)
+  const empty = { hours, canManage, ipSort, evSort, summary: EMPTY_SUMMARY, blocks: [] as BlockedEntry[], topIps: toPaged<TopIpRow>([], 0, 1), events: toPaged<RecentEvent>([], 0, 1), settings: null as GuardSettings | null, rateLimitEnabled: true, alert: null as AlertPanel | null, bot: null as BotPanel | null, loadError: null as string | null }
 
   const admin = getGuardAdmin()
   if (!admin) return { ...empty, loadError: '서버 설정 오류입니다.' }
   try {
     const alertPromise = loadAlertPanel(admin)
-    const [summaryRes, blocks, settings, eventsRes, rateRes] = await Promise.all([
+    const botPromise = loadBotPanel(admin, canManage)
+    const [summaryRes, blocks, settings, events, rateRes, topIps] = await Promise.all([
       admin.rpc('cms_security_summary', { p_hours: hours }),
       fetchActiveBlocks(admin),
       fetchSettings(admin),
-      admin.from('security_events').select('id,created_at,ip_address,category,signature,severity,score,path,action').order('created_at', { ascending: false }).limit(50),
+      loadEvents(admin, parsePage(url.searchParams.get('evPage')), evSort),
       // 횟수 제한 스위치(Migration #901) — 관제 코어(이식 키트)의 설정 조회와 분리해 읽는다. 못 읽으면 켜진 것으로 표시한다.
       admin.from('security_guard_settings').select('rate_limit_enabled').eq('id', 1).maybeSingle(),
+      loadTopIps(admin, hours, parsePage(url.searchParams.get('ipPage')), ipSort),
     ])
     if (summaryRes.error) throw new Error(summaryRes.error.message)
-    if (eventsRes.error) throw new Error(eventsRes.error.message)
+    const summary: SecuritySummary = { ...EMPTY_SUMMARY, ...(summaryRes.data as Partial<SecuritySummary>) }
     return {
       ...empty,
-      summary: { ...EMPTY_SUMMARY, ...(summaryRes.data as Partial<SecuritySummary>) },
+      summary,
+      topIps: topIps ?? { rows: summary.top_ips, total: summary.top_ips.length, page: 1, totalPages: 1 },
       blocks,
       settings,
       rateLimitEnabled: (rateRes.data as { rate_limit_enabled: boolean } | null)?.rate_limit_enabled ?? true,
-      events: (eventsRes.data ?? []) as RecentEvent[],
+      events,
       alert: await alertPromise,
+      bot: await botPromise,
     }
   } catch (err) {
     console.error('[cms/set/security] 조회 실패:', err instanceof Error ? err.message : 'unknown')
@@ -140,7 +270,76 @@ async function gate(locals: App.Locals): Promise<{ admin: NonNullable<ReturnType
   return { admin, actorId: session.user.id }
 }
 
+function parseFindingId(form: FormData): number | null {
+  const raw = String(form.get('id') ?? '')
+  return /^\d{1,15}$/.test(raw) ? Number(raw) : null
+}
+
 export const actions: Actions = {
+  /** 보안봇 지금 점검 — 화면을 보고 있으므로 긴급 알림은 보내지 않는다 */
+  botRun: async ({ locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    try {
+      const r = await runSecurityBot(g.admin, { trigger: 'manual', by: g.actorId })
+      if (r.status !== 'done') return fail(409, { error: '이미 점검이 진행 중입니다. 잠시 뒤 다시 눌러 주세요.' })
+      if (r.failedAreas.length > 0) return fail(500, { error: '일부 항목을 점검하지 못했습니다.' })
+      return { ok: true, message: `점검을 마쳤습니다. 확인 필요 ${r.open}건` }
+    } catch (err) {
+      console.error('[cms/set/security] 보안봇 점검 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: '점검하지 못했습니다.' })
+    }
+  },
+
+  /** 보안봇 제안 승인 → 실행. 봇은 스스로 실행하지 않는다 */
+  botApprove: async ({ request, locals, getClientAddress }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const id = parseFindingId(await request.formData())
+    if (id === null) return fail(400, { error: '항목을 찾을 수 없습니다.' })
+    let myIp = ''
+    try { myIp = normalizeIp(getClientAddress()) } catch { /* dev */ }
+    try {
+      const r = await approveFinding(g.admin, { id, by: g.actorId, myIp }, {
+        markBlocked: (ip, until) => guard.markBlocked(ip, until),
+        markUnblocked: (ip) => guard.markUnblocked(ip),
+        invalidate: () => { guard.invalidateState(); guardAlerter.invalidateSettings() },
+      })
+      return r.ok ? { ok: true, message: '제안한 조치를 실행했습니다.' } : fail(400, { error: r.error })
+    } catch (err) {
+      console.error('[cms/set/security] 보안봇 승인 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: '조치를 실행하지 못했습니다.' })
+    }
+  },
+
+  botDismiss: async ({ request, locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const id = parseFindingId(await request.formData())
+    if (id === null) return fail(400, { error: '항목을 찾을 수 없습니다.' })
+    try {
+      const r = await dismissFinding(g.admin, { id, by: g.actorId })
+      return r.ok ? { ok: true, message: r.severity >= 3 ? '하루 동안 알리지 않습니다. 다시 생기거나 커지면 바로 알립니다.' : '7일 동안 알리지 않습니다. 다시 생기거나 커지면 바로 알립니다.' } : fail(400, { error: r.error })
+    } catch (err) {
+      console.error('[cms/set/security] 보안봇 무시 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: '처리하지 못했습니다.' })
+    }
+  },
+
+  saveBotSettings: async ({ request, locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const form = await request.formData()
+    const row = { enabled: form.get('bot_enabled') === 'on', alert_enabled: form.get('bot_alert') === 'on' }
+    const { error } = await g.admin.from('security_bot_settings').update({ ...row, updated_at: new Date().toISOString(), updated_by: g.actorId }).eq('id', 1)
+    if (error) {
+      console.error('[cms/set/security] 보안봇 설정 저장 실패:', error.message)
+      return fail(500, { error: '보안봇 설정을 저장하지 못했습니다.' })
+    }
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'bot_settings', ...row } })
+    return { ok: true, message: '보안봇 설정을 저장했습니다.' }
+  },
+
   /** 수동 차단 — 사설 주소·예외 IP·내 접속지는 거절(스스로 막히는 사고 방지) */
   block: async ({ request, locals, getClientAddress }) => {
     const g = await gate(locals)
