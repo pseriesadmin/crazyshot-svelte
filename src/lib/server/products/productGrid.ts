@@ -154,19 +154,25 @@ export function mapGridRows(rows: Record<string, unknown>[]): ProductCard[] {
   }))
 }
 
-/** 노출 순서 설정대로 상위 limit개 조회. RPC 실패 시 search_products(최신순)로 폴백 */
+/**
+ * 노출 순서 설정대로 상위 limit개 조회. RPC 실패 시 search_products(최신순)로 폴백.
+ * sub(하위 분류 = 코드 조합의 분류코드)가 있으면 p_series_code 로 거른다(Migration #900). 폴백 함수는 이 조건이 없어
+ * 실패하면 걸러지지 않은 목록 대신 빈 목록을 돌려준다.
+ */
 export async function fetchGridRows(
   supabase: SupabaseClient,
-  opts: { category: string | null; sort: string; limit: number; seed: string; userId: string | null },
+  opts: { category: string | null; sort: string; limit: number; seed: string; userId: string | null; sub?: string | null },
 ): Promise<{ data: unknown[] | null }> {
   const viewed = await supabase.rpc('get_products_sorted', {
     p_category: opts.category,
     p_sort: opts.sort,
     p_limit: opts.limit,
     p_seed: opts.seed,
+    ...(opts.sub ? { p_series_code: opts.sub } : {}),
   })
   if (!viewed.error) return { data: viewed.data as unknown[] | null }
   console.error('[products] get_products_sorted 실패 — search_products 폴백:', viewed.error.message)
+  if (opts.sub) return { data: [] }
   const fallback = await supabase.rpc('search_products', {
     p_query: '',
     p_category: opts.category,
@@ -183,13 +189,14 @@ export async function fetchGridRows(
  * 페이지 load(초기 20개)와 무한스크롤(/products/_more, 누적 limit 후 offset 으로 자름)이 같은 결과 순서를 만들도록
  * "고정 행 + 일반 행(고정 제외)"을 항상 같은 규칙으로 합성한다.
  * 고정 상품은 get_products_by_ids 로 읽고(비활성·삭제 상품은 RPC가 제외), 지정한 순서·카테고리 필터를 적용한다.
+ * 하위 분류를 고른 목록은 고정 상품을 앞에 올리지 않는다(고정 목록은 상위 분류 단위).
  */
 export async function fetchGridRowsWithFixed(
   supabase: SupabaseClient,
-  opts: { category: string | null; sort: string; limit: number; seed: string; userId: string | null; fixedIds: string[] },
+  opts: { category: string | null; sort: string; limit: number; seed: string; userId: string | null; fixedIds: string[]; sub?: string | null },
 ): Promise<{ data: unknown[] | null }> {
   const { fixedIds, ...base } = opts
-  if (fixedIds.length === 0) return fetchGridRows(supabase, base)
+  if (fixedIds.length === 0 || base.sub) return fetchGridRows(supabase, base)
 
   const { data: fixedData } = await supabase.rpc('get_products_by_ids', { p_ids: fixedIds })
   const byId = new Map<string, Record<string, unknown>>()

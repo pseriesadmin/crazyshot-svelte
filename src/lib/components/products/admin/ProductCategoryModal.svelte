@@ -3,6 +3,9 @@
   import { supabase } from '$lib/services/supabase'
   import CmsDragList from '$lib/components/cms/CmsDragList.svelte'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
+  import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
+  import Arrow02Icon from '$lib/components/common/Arrow02Icon.svelte'
+  import { isSubsEnabled, orderSubCombos, subsForSave, type SubCategorySetting, type SubCombo } from '$lib/utils/subCategories'
   import type { SuggestPickerOption } from '$lib/types/suggest-picker'
 
   interface CategoryItem {
@@ -25,20 +28,47 @@
     _file:        File   | null   // 대기 중 파일
     _aPreview:    string | null   // ON 이미지 로컬 preview
     _aFile:       File   | null   // ON 이미지 대기 중 파일
+    savedSubs:    SubCategorySetting[] | undefined // 저장돼 있던 하위 분류 설정(편집하지 않는 화면에서도 그대로 보존)
+    subRows:      SubRow[]        // 하위 분류 편집 행(코드 조합이 없거나 받지 못한 화면은 빈 목록)
+    subOpen:      boolean
+    subsEnabled:  boolean         // 이 분류의 하위 분류를 고객 화면에 보일지(ON/OFF)
+  }
+
+  interface SubRow {
+    code: string
+    label: string
+    defaultName: string
+    hidden: boolean
+    count: number
   }
 
   interface Props {
     categories: CategoryItem[]
     initialSettings: {
-      items: { code_id: string; icon_key: string; sort_order: number; name?: string | null; icon_url?: string | null; icon_active_url?: string | null }[]
+      items: { code_id: string; icon_key: string; sort_order: number; name?: string | null; icon_url?: string | null; icon_active_url?: string | null; subs?: SubCategorySetting[]; subs_enabled?: boolean }[]
     }
     initialKeywordsSettings: { items: string[] }
     onclose: () => void
     /** 통합 설정 모달 안에 섹션으로 표시(오버레이·헤더·취소 숨김) */
     embedded?: boolean
+    /** 분류별 코드 조합(하위 분류 원본) — 상품목록 화면에서만 넘긴다. 없으면 하위 분류 편집을 숨기고 저장값은 보존 */
+    subCombos?: Record<string, SubCombo[]>
   }
 
-  let { categories, initialSettings, initialKeywordsSettings, onclose, embedded = false }: Props = $props()
+  let { categories, initialSettings, initialKeywordsSettings, onclose, embedded = false, subCombos = {} }: Props = $props()
+
+  function buildSubRows(categoryId: string, saved: SubCategorySetting[] | undefined): SubRow[] {
+    return orderSubCombos(subCombos[categoryId] ?? [], saved).map((c) => {
+      const setting = saved?.find((s) => s.code === c.code)
+      return {
+        code: c.code,
+        label: setting?.name?.trim() || c.defaultName,
+        defaultName: c.defaultName,
+        hidden: !!setting?.hidden,
+        count: c.count,
+      }
+    })
+  }
 
   // BUG-FIX(2026-08-10): 하드코딩 CAT_LABELS 제거 — categories prop(data.categories)이
   // 이미 백오피스에서 정식 라벨로 조회돼 내려오므로 cat.name을 그대로 사용
@@ -65,6 +95,10 @@
         _file:      null,
         _aPreview:  null,
         _aFile:     null,
+        savedSubs:  item.subs,
+        subRows:    buildSubRows(cat.id, item.subs),
+        subOpen:    false,
+        subsEnabled: isSubsEnabled(item),
       })
     }
     return matched
@@ -142,6 +176,10 @@
         _file:      null,
         _aPreview:  null,
         _aFile:     null,
+        savedSubs:  undefined,
+        subRows:    buildSubRows(cat.id, undefined),
+        subOpen:    false,
+        subsEnabled: true,
       },
     ]
     pickerSelectedId = null
@@ -170,6 +208,38 @@
       item.label = item.name
       ;(e.target as HTMLInputElement).value = item.name
     }
+  }
+
+  function toggleSubs(codeId: string): void {
+    selected = selected.map((s) => (s.code_id === codeId ? { ...s, subOpen: !s.subOpen } : s))
+  }
+
+  function toggleSubsEnabled(codeId: string): void {
+    selected = selected.map((s) => (s.code_id === codeId ? { ...s, subsEnabled: !s.subsEnabled } : s))
+  }
+
+  function setSubHidden(codeId: string, code: string, hidden: boolean): void {
+    selected = selected.map((s) =>
+      s.code_id === codeId
+        ? { ...s, subRows: s.subRows.map((r) => (r.code === code ? { ...r, hidden } : r)) }
+        : s
+    )
+  }
+
+  function moveSub(codeId: string, index: number, delta: -1 | 1): void {
+    selected = selected.map((s) => {
+      const to = index + delta
+      if (s.code_id !== codeId || to < 0 || to >= s.subRows.length) return s
+      const rows = [...s.subRows]
+      ;[rows[index], rows[to]] = [rows[to], rows[index]]
+      return { ...s, subRows: rows }
+    })
+  }
+
+  // 이름 입력은 항목 객체를 직접 갱신(입력 중 목록 재렌더 방지, onLabelInput 과 같은 방식)
+  function onSubLabelInput(codeId: string, code: string, e: Event): void {
+    const row = selected.find((s) => s.code_id === codeId)?.subRows.find((r) => r.code === code)
+    if (row) row.label = (e.target as HTMLInputElement).value
   }
 
   function onFileChange(codeId: string, e: Event, variant: 'off' | 'on' = 'off') {
@@ -218,6 +288,8 @@
         icon_active_url: s.icon_active_url ?? null,
         name:       s.label.trim() && s.label.trim() !== s.name ? s.label.trim() : null,
         sort_order: i,
+        ...subsForSave(s.subRows, s.savedSubs),
+        ...(s.subsEnabled ? {} : { subs_enabled: false }),
       }))
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { error: catErr } = await (supabase.rpc as any)('upsert_product_page_setting', {
@@ -298,6 +370,7 @@
       <div class="order-list">
         <CmsDragList bind:items={selected} class="order-drag">
           {#snippet renderItem(item)}
+            <div class="cat-item">
             <div class="cat-card-inner">
 
               <!-- OFF 이미지: 미리보기 칸을 눌러 바로 등록 -->
@@ -343,6 +416,27 @@
                 onblur={(e) => onLabelBlur(item.code_id, e)}
               />
 
+              {#if item.subRows.length > 0}
+                <button
+                  type="button"
+                  class="toggle-btn"
+                  class:on={item.subsEnabled}
+                  onclick={() => toggleSubsEnabled(item.code_id)}
+                  role="switch"
+                  aria-checked={item.subsEnabled}
+                  aria-label="{item.name} 하위 분류 노출"
+                ><span class="toggle-thumb"></span></button>
+                <button
+                  type="button"
+                  class="btn-sub-toggle"
+                  class:subs-off={!item.subsEnabled}
+                  onclick={() => toggleSubs(item.code_id)}
+                  aria-expanded={item.subOpen}
+                  aria-label="{item.name} 하위 분류"
+                  title="하위 분류"
+                ><ChevronIcon direction={item.subOpen ? 'up' : 'down'} /></button>
+              {/if}
+
               <!-- 삭제 -->
               <button
                 type="button"
@@ -359,6 +453,31 @@
                   <path d="M9,6V4h6v2"/>
                 </svg>
               </button>
+            </div>
+
+            {#if item.subOpen}
+              <ul class="sub-rows" class:subs-off={!item.subsEnabled}>
+                {#each item.subRows as row, i (row.code)}
+                  <!-- 상품이 없는 조합은 고객 화면에 나오지 않아 흐리게 표시 -->
+                  <li class="sub-row" class:no-products={row.count === 0} title={row.count === 0 ? '상품이 없어 고객 화면에 표시되지 않습니다' : undefined}>
+                    <!-- 노출 여부: 콤보버튼(cms-uiux §7-12-B) 2택 -->
+                    <button type="button" class="mk-chip" class:on={!row.hidden} aria-pressed={!row.hidden} aria-label="{row.label || row.code} 노출 여부" disabled={!item.subsEnabled} onclick={() => setSubHidden(item.code_id, row.code, !row.hidden)}>{row.hidden ? '숨김' : '노출'}</button>
+                    <input
+                      type="text"
+                      class="cat-name-input sub-name-input"
+                      value={row.label}
+                      maxlength={LABEL_MAX}
+                      placeholder={row.defaultName || row.code}
+                      aria-label="{row.code} 표시 이름"
+                      disabled={!item.subsEnabled}
+                      oninput={(e) => onSubLabelInput(item.code_id, row.code, e)}
+                    />
+                    <button type="button" class="btn-sub-icon btn-move up" onclick={() => moveSub(item.code_id, i, -1)} disabled={!item.subsEnabled || i === 0} aria-label="{row.label || row.code} 위로"><Arrow02Icon size={16} /></button>
+                    <button type="button" class="btn-sub-icon btn-move down" onclick={() => moveSub(item.code_id, i, 1)} disabled={!item.subsEnabled || i === item.subRows.length - 1} aria-label="{row.label || row.code} 아래로"><Arrow02Icon size={16} /></button>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
             </div>
           {/snippet}
         </CmsDragList>
@@ -529,7 +648,7 @@
   .f-input:focus { outline: 2px solid var(--cs-purple); outline-offset: -2px; }
 
   /* ── 추가목록 ── */
-  .order-list :global(.order-drag) { gap: 8px; }
+  .order-list :global(.order-drag) { gap: 18px; }   /* 대분류 카드 사이 여백(12px 의 1.5배) */
 
   /* 선택 상품 목록(HomeCategoryProductsModal .hcp-selected-row)과 같은 카드형 행 — 연회색 면 + 반경 8px + 안쪽 여백 8px 10px */
   .cat-card-inner {
@@ -542,6 +661,90 @@
     background: var(--cs-surface-gray);
     border-radius: var(--radius-sm);
   }
+
+  .cat-item { flex: 1; min-width: 0; }
+
+  /* 하위 분류 편집 */
+  .btn-sub-toggle,
+  .btn-sub-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    min-width: 28px;
+    min-height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    cursor: pointer;
+  }
+  .btn-sub-toggle:hover,
+  .btn-sub-icon:hover:not(:disabled) { background: var(--cs-purple-op10); }
+  .btn-sub-icon:disabled { opacity: 0.3; cursor: default; }
+  /* CMS 표준 토글 스위치(cms-uiux §7-8) — 36×20 */
+  .toggle-btn {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    padding: 2px;
+    border: none;
+    border-radius: var(--cms-radius-sm);
+    background: var(--cs-disabled-toggle);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.2s;
+  }
+  .toggle-btn.on { background: var(--cs-purple); }
+  .toggle-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--cs-white);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+    transition: transform 0.2s;
+  }
+  .toggle-btn.on .toggle-thumb { transform: translateX(16px); }
+  .btn-move { color: var(--cs-text-mid); }
+  .btn-move.up :global(svg) { transform: rotate(-90deg); }   /* 꼬리 화살표(arrow02)를 위·아래로 — 아코디언 chevron 과 구분 */
+  .btn-move.down :global(svg) { transform: rotate(90deg); }
+  .btn-sub-toggle.subs-off { opacity: 0.4; }
+  /* 하위 분류 노출 OFF — 목록을 흐리게, 조작 잠금 */
+  .sub-rows.subs-off { opacity: 0.4; }
+  .sub-rows.subs-off .sub-name-input { cursor: default; }
+  /* 콤보버튼(mk-chip) 2택 — 면(fill)으로 구분: 선택=보라 면, 미선택=흰 면 */
+  .mk-chip {
+    height: 32px;
+    min-width: 52px;
+    padding: 0 12px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: var(--cms-radius-xl, 30px);
+    background: var(--cs-lilac);
+    color: var(--cs-text-mid);
+    font: var(--text-pc-script-12);
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .mk-chip.on { background: var(--cs-purple); color: var(--cs-white); }
+  .mk-chip:hover:not(.on):not(:disabled) { color: var(--cs-purple); }
+  .mk-chip:disabled { cursor: default; }
+  .sub-rows {
+    list-style: none;
+    margin: 4px 0 12px;   /* 아래 대분류 카드와 간격 확보 */
+    padding: 0 0 0 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .sub-row { display: flex; align-items: center; gap: 4px; }
+  .sub-row.no-products { opacity: 0.45; }
+  .sub-row { gap: 6px; }
+  .sub-name-input { background: var(--cs-surface-gray); }
 
   /* 아이콘 박스 */
   .icon-size-help {
