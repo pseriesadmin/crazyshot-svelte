@@ -6,6 +6,7 @@ import { hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { requireMenuAccessAction } from '$lib/server/requireMenuAccess'
 import { isBadgeSvgUrl } from '$lib/utils/badgeSvgUrl'
+import { safeNoticeLink } from '$lib/utils/noticeLink'
 import type { BadgeCouponOption, BadgeProductName, BadgeRule, BadgeTemplate } from '$lib/types/badge'
 import type { PageServerLoad, Actions } from './$types'
 
@@ -13,6 +14,7 @@ export type Banner = {
   id: string
   slot_key: string
   title: string | null
+  sub_copy: string | null
   image_url: string
   link_url: string | null
   device_type: string
@@ -24,7 +26,7 @@ export type Banner = {
 }
 
 // 슬롯 키 목록 (참고용 — 실제 상수는 +page.svelte에서 관리)
-// hero_pc | hero_mobile | mid_banner_pc | mid_banner_mobile
+// hero_pc | hero_mobile | mid_banner_pc | mid_banner_mobile | notice_popup(초기화면 공지배너)
 
 export const load: PageServerLoad = async ({ parent, locals, url }) => {
   const { cmsRole } = await parent()
@@ -310,6 +312,53 @@ export const actions: Actions = {
     return { ok: true }
   },
 
+  // 초기화면 공지배너 — 기존 배너 표(제목=헤더 타이틀, 이미지=헤더 이미지, 보조문구=본문, 링크)를 그대로 사용한다(새 DB 변경 없음)
+  createNoticeBanner: async ({ request, locals }) => {
+    const { session } = await locals.safeGetSession()
+    if (!session) return { ok: false, error: '인증 필요' }
+    const cmsRole = await getCmsRoleForAction(locals)
+    if (!hasSettingsAccess(cmsRole ?? '')) return { ok: false, error: '권한 없음' }
+    const form = await request.formData()
+    const title      = String(form.get('title') ?? '').trim()
+    const sub_copy   = String(form.get('sub_copy') ?? '').trim()
+    const image_url  = String(form.get('image_url') ?? '').trim()
+    const link_raw   = String(form.get('link_url') ?? '').trim()
+    const visible    = String(form.get('visible') ?? 'on') !== 'off'
+    const valid_from  = String(form.get('valid_from') ?? '') || null
+    const valid_until = String(form.get('valid_until') ?? '') || null
+
+    if (!title && !sub_copy && !image_url) return { ok: false, error: '헤더 타이틀, 헤더 이미지, 본문 중 하나 이상은 입력해 주세요.' }
+    if (Array.from(title).length > 10) return { ok: false, error: '헤더 타이틀은 10자 이하로 입력해 주세요.' }
+    if (Array.from(sub_copy).length > 50) return { ok: false, error: '본문은 50자 이하로 입력해 주세요.' }
+    // 링크는 사이트 내부 경로 또는 https 주소만 — 팝업 이동 직전에도 같은 함수(safeNoticeLink)로 한 번 더 검사한다
+    const link_url = link_raw ? safeNoticeLink(link_raw) : null
+    if (link_raw && !link_url) return { ok: false, error: '링크는 / 로 시작하는 사이트 주소 또는 https:// 주소만 등록할 수 있어요.' }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const db = locals.supabase as unknown as any
+    const { data, error } = await db.rpc('cms_create_banner', {
+      p_slot_key: 'notice_popup',
+      p_title: title || null,
+      p_sub_copy: sub_copy || null,
+      p_image_url: image_url, // 이미지 없이도 등록 가능(빈 값 허용)
+      p_link_url: link_url,
+      p_device_type: 'all',
+      p_sort_order: 0,
+      p_valid_from: valid_from,
+      p_valid_until: valid_until,
+    })
+    if (error) return { ok: false, error: error.message }
+    const result = data as { ok: boolean; id?: string; error?: string } | null
+    if (!result?.ok) return { ok: false, error: result?.error ?? '생성 실패' }
+
+    // 새 배너는 기본이 '노출' — '비노출'을 골랐으면 바로 숨김 처리
+    if (!visible && result.id) {
+      const t = await db.rpc('cms_toggle_banner', { p_id: result.id })
+      if (t.error) return { ok: false, error: '등록은 됐지만 비노출 설정에 실패했어요. 전체 목록에서 숨겨 주세요.' }
+    }
+    return { ok: true }
+  },
+
   toggleBanner: async ({ request, locals }) => {
     const { session: sess2 } = await locals.safeGetSession()
     if (!sess2) return { ok: false, error: '인증 필요' }
@@ -328,11 +377,71 @@ export const actions: Actions = {
     return { ok: true }
   },
 
+  // 등록된 배너 수정 — 기존 수정 함수(cms_update_banner)를 사용한다(새 DB 변경 없음). 슬롯·기기 타입·노출 여부는 이 함수로 바뀌지 않는다(노출은 숨김/노출 버튼).
+  updateBanner: async ({ request, locals }) => {
+    const { session } = await locals.safeGetSession()
+    if (!session) return fail(401, { error: '인증 필요' })
+    const cmsRole = await getCmsRoleForAction(locals)
+    if (!hasSettingsAccess(cmsRole ?? '')) return fail(403, { error: '권한 없음' })
+    const form = await request.formData()
+    const id = String(form.get('id') ?? '').trim()
+    if (!id) return fail(400, { error: '수정할 배너를 찾을 수 없어요.' })
+    const title       = String(form.get('title') ?? '').trim()
+    const sub_copy    = String(form.get('sub_copy') ?? '').trim()
+    const image_url   = String(form.get('image_url') ?? '').trim()
+    const link_raw    = String(form.get('link_url') ?? '').trim()
+    const sort_order  = Number(form.get('sort_order') ?? 0)
+    const valid_from  = String(form.get('valid_from') ?? '') || null
+    const valid_until = String(form.get('valid_until') ?? '') || null
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const db = locals.supabase as unknown as any
+    // 링크·이미지 규칙이 슬롯마다 달라 저장된 슬롯을 서버에서 직접 확인한다(화면이 보낸 값은 믿지 않는다)
+    const { data: row } = await db.from('banners').select('slot_key, sub_copy').eq('id', id).maybeSingle()
+    const stored = row as { slot_key?: string; sub_copy?: string | null } | null
+    const slot = stored?.slot_key
+    if (!slot) return fail(400, { error: '수정할 배너를 찾을 수 없어요.' })
+
+    let link_url: string | null
+    if (slot === 'notice_popup') {
+      if (!title && !sub_copy && !image_url) return fail(400, { error: '헤더 타이틀, 헤더 이미지, 본문 중 하나 이상은 입력해 주세요.' })
+      if (Array.from(title).length > 10) return fail(400, { error: '헤더 타이틀은 10자 이하로 입력해 주세요.' })
+      if (Array.from(sub_copy).length > 50) return fail(400, { error: '본문은 50자 이하로 입력해 주세요.' })
+      link_url = link_raw ? safeNoticeLink(link_raw) : null
+      if (link_raw && !link_url) return fail(400, { error: '링크는 / 로 시작하는 사이트 주소 또는 https:// 주소만 등록할 수 있어요.' })
+    } else {
+      if (!image_url) return fail(400, { error: '이미지 URL은 필수입니다.' })
+      // 히어로 등 기존 슬롯은 예전 등록분(http 포함) 호환 — 내부 경로 또는 http(s) 주소만, 제어문자·공백·백슬래시·'//' 는 거절
+      // eslint-disable-next-line no-control-regex -- 제어문자 포함 링크를 걸러내기 위한 의도된 검사
+      const hasBadChar = /[\u0000-\u001f\u007f-\u009f\\]/.test(link_raw)
+      if (link_raw && !(/^(\/(?![/\\])|https?:\/\/)\S*$/i.test(link_raw) && !hasBadChar)) {
+        return fail(400, { error: '링크는 / 로 시작하는 사이트 주소 또는 http(s):// 주소만 등록할 수 있어요.' })
+      }
+      link_url = link_raw || null
+    }
+
+    const { data, error } = await db.rpc('cms_update_banner', {
+      p_id: id,
+      p_title: title || null,
+      // 공지가 아닌 슬롯은 화면에 보조문구 입력란이 없으므로 저장돼 있던 값을 그대로 유지한다(수정 함수가 무조건 덮어쓰기 때문)
+      p_sub_copy: slot === 'notice_popup' ? (sub_copy || null) : (stored?.sub_copy ?? null),
+      p_image_url: image_url,
+      p_link_url: link_url,
+      p_sort_order: Number.isFinite(sort_order) ? Math.min(Math.max(Math.trunc(sort_order), 0), 9999) : 0,
+      p_valid_from: valid_from,
+      p_valid_until: valid_until,
+    })
+    if (error) return fail(500, { error: error.message })
+    const result = data as { ok: boolean; error?: string } | null
+    if (!result?.ok) return fail(400, { error: result?.error ?? '수정 실패' })
+    return { ok: true }
+  },
+
   deleteBanner: async ({ request, locals }) => {
     const { session: sess3 } = await locals.safeGetSession()
-    if (!sess3) return { ok: false, error: '인증 필요' }
+    if (!sess3) return fail(401, { error: '인증 필요' })
     const cmsRole3 = await getCmsRoleForAction(locals)
-    if (!hasSettingsAccess(cmsRole3 ?? '')) return { ok: false, error: '권한 없음' }
+    if (!hasSettingsAccess(cmsRole3 ?? '')) return fail(403, { error: '권한 없음' })
     const form = await request.formData()
     const id = String(form.get('id'))
 
@@ -340,9 +449,10 @@ export const actions: Actions = {
     const db = locals.supabase as unknown as any
     const { data, error } = await db.rpc('cms_delete_banner', { p_id: id })
 
-    if (error) return { ok: false, error: error.message }
+    if (error) return fail(500, { error: error.message })
     const result = data as { ok: boolean; error?: string } | null
-    if (!result?.ok) return { ok: false, error: result?.error ?? '삭제 실패' }
-    return { ok: true }
+    if (!result?.ok) return fail(400, { error: result?.error ?? '삭제 실패' })
+    // deleted: 삭제 안전 토스트(CmsDeleteButton)가 성공 안내를 직접 띄우므로 화면 공통 토스트와 겹치지 않게 표시
+    return { ok: true, deleted: true }
   },
 }

@@ -3,6 +3,7 @@
   import PriceModeBadge from '$lib/components/products/PriceModeBadge.svelte'
   import { resolveWished } from '$lib/stores/wishState.svelte'
   import { goto } from '$app/navigation'
+  import NoticeBannerPopup from '$lib/components/home/NoticeBannerPopup.svelte'
 
   /** 스크롤해서 화면 안쪽에 충분히 들어올 때 한 번만 '팍' 터지듯 튀어나오는 모션(data-burst=in) — 보이기 전에는 숨겨 두었다가(data-burst=wait) 진입 시 재생. 모션 줄이기 설정이면 바로 표시 */
   function burstIn(node: SVGElement): { destroy: () => void } {
@@ -110,6 +111,8 @@
   // DB 배너 (마이그레이션 #45 적용 후 활성화) — 표시용 (is_active + 날짜 필터)
   const heroPC     = $derived(data.bannerMap?.['hero_pc']     ?? [])
   const heroMobile = $derived(data.bannerMap?.['hero_mobile'] ?? [])
+  // 초기화면 공지배너 — 노출 중인 것 중 첫 번째 1건(CMS 배너 및 배지 관리 > 배너 등록 > 공지배너)
+  const noticeBanner = $derived(data.bannerMap?.['notice_popup']?.[0] ?? null)
 
   // ── 캐러셀 상태 ───────────────────────────────────────────────────
   // PC 히어로 위치(확장 트랙 기준) — 모바일(heroPos)과 같은 방식: [마지막 복제, 1…N장, 첫 장 복제]
@@ -1365,6 +1368,10 @@
   <!-- ⑧ 모바일 하단 탭바 — 공용 BottomTabBar(스크롤 숨김·표시, iOS 하단 영역 처리 포함). 홈 전용 복제본은 제거했다 -->
   <BottomTabBar />
 </div><!-- /mobile-wrap -->
+
+{#if noticeBanner}
+  {#key noticeBanner.id}<NoticeBannerPopup banner={noticeBanner} />{/key}
+{/if}
 
 {#if data.isCms && homeSettingsSection}
   <HomeSettingsModal
