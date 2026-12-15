@@ -2,11 +2,15 @@
   // 보안 관제 — 외부 AI·자동화 공격 탐지 현황 · 차단 관리 · 설정. 열람 manager 이상, 차단·해제·설정은 마스터(superadmin)만.
   import { enhance } from '$app/forms'
   import { goto, invalidateAll } from '$app/navigation'
+  import { tick } from 'svelte'
   import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
+  import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
+  import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
   import type { PageData } from './$types'
+  import type { BotFindingRow, EventSortKey, IpSortKey, ListSort } from './+page.server'
 
   interface Props { data: PageData }
   let { data }: Props = $props()
@@ -64,8 +68,108 @@
   }
 
   function selectPeriod(hours: number): void {
-    void goto(`?hours=${hours}`, { keepFocus: true, noScroll: true })
+    const params = new URLSearchParams(window.location.search)
+    params.set('hours', String(hours))
+    params.delete('ipPage')
+    params.delete('evPage')
+    void goto(`?${params.toString()}`, { keepFocus: true, noScroll: true })
   }
+
+  /** 목록 쪽 이동 — 기간·다른 목록의 쪽은 그대로 두고 화면 위치도 유지한다 */
+  function goToPage(key: 'ipPage' | 'evPage', p: number): void {
+    const params = new URLSearchParams(window.location.search)
+    params.set(key, String(p))
+    void goto(`?${params.toString()}`, { keepFocus: true, noScroll: true })
+  }
+
+  /** 처음 눌렀을 때 작은 값부터 보는 것이 자연스러운 글자 항목 */
+  const TEXT_KEYS = new Set(['ip', 'ip_address', 'category', 'signature', 'path', 'source', 'reason'])
+  /** 같은 머리글을 다시 누르면 방향이 바뀌고, 다른 머리글은 그 항목의 기본 방향으로 시작한다 */
+  function nextSort<K extends string>(cur: ListSort<K>, key: K): ListSort<K> {
+    return cur.key === key ? { key, desc: !cur.desc } : { key, desc: !TEXT_KEYS.has(key) }
+  }
+  /** 쪽으로 나뉜 목록의 정렬은 서버가 전체 자료를 기준으로 한다 — 정렬이 바뀌면 첫 쪽부터 */
+  function sortList(name: 'ip' | 'ev', next: ListSort<string>): void {
+    const params = new URLSearchParams(window.location.search)
+    params.set(`${name}Sort`, `${next.key}-${next.desc ? 'desc' : 'asc'}`)
+    params.delete(`${name}Page`)
+    void goto(`?${params.toString()}`, { keepFocus: true, noScroll: true })
+  }
+  const sortIp = (key: IpSortKey): void => sortList('ip', nextSort(data.ipSort, key))
+  const sortEv = (key: EventSortKey): void => sortList('ev', nextSort(data.evSort, key))
+
+  // 차단 목록은 전체를 한 번에 받으므로 화면에서 정렬하고 나눈다
+  type BlockSortKey = 'blockedAt' | 'ip' | 'source' | 'reason' | 'expiresAt'
+  const BLOCK_PAGE_SIZE = 10
+  let blkSort = $state<ListSort<BlockSortKey>>({ key: 'blockedAt', desc: true })
+  let blkPageWanted = $state(1)
+  function sortBlk(key: BlockSortKey): void {
+    blkSort = nextSort(blkSort, key)
+    blkPageWanted = 1
+  }
+  const blkSorted = $derived.by(() => {
+    const { key, desc } = blkSort
+    // 해제할 때까지 차단(만료 없음)은 가장 늦은 기한으로 본다
+    const val = (b: (typeof data.blocks)[number]): string => (key === 'expiresAt' ? (b.expiresAt ?? '9999') : (b[key] ?? ''))
+    return [...data.blocks].sort((a, b) => val(a).localeCompare(val(b)) * (desc ? -1 : 1))
+  })
+  const blkTotalPages = $derived(Math.max(1, Math.ceil(blkSorted.length / BLOCK_PAGE_SIZE)))
+  const blkPage = $derived(Math.min(blkPageWanted, blkTotalPages))
+  const blkRows = $derived(blkSorted.slice((blkPage - 1) * BLOCK_PAGE_SIZE, blkPage * BLOCK_PAGE_SIZE))
+
+  // 늘려보기 — 한 번에 한 목록만. 늘린 목록이 첫 줄 전체를 쓰고 나머지 둘은 아래 줄로 내려간다
+  type ListKey = 'ip' | 'blk' | 'ev'
+  let expanded = $state<ListKey | null>(null)
+  async function toggleExpand(key: ListKey): Promise<void> {
+    expanded = expanded === key ? null : key
+    await tick()
+    document.getElementById(`sec-list-${key}`)?.scrollIntoView({ block: 'nearest' })
+  }
+
+  // 박스 가장자리를 바깥쪽으로 끌면 늘어나고 안쪽으로 끌면 줄어든다. 끌지 않고 누르기만 해도 전환된다
+  const DRAG_THRESHOLD = 30
+  let drag = $state<{ key: ListKey; side: 'left' | 'right'; x: number } | null>(null)
+  let dragHandled = false
+  function startDrag(e: PointerEvent, key: ListKey, side: 'left' | 'right'): void {
+    if (e.button !== 0) return
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    drag = { key, side, x: e.clientX }
+    dragHandled = false
+  }
+  function moveDrag(e: PointerEvent): void {
+    if (!drag || dragHandled) return
+    const outward = (e.clientX - drag.x) * (drag.side === 'right' ? 1 : -1)
+    if (Math.abs(outward) < DRAG_THRESHOLD) return
+    dragHandled = true // 한 번 끌 때 한 번만 바뀐다
+    if (outward > 0 !== (expanded === drag.key)) void toggleExpand(drag.key)
+  }
+  function endDrag(): void {
+    drag = null
+  }
+  function clickEdge(key: ListKey): void {
+    if (!dragHandled) void toggleExpand(key)
+    dragHandled = false
+  }
+
+  const BOT_AREA_LABEL: Record<BotFindingRow['area'], string> = { db: 'DB 권한·노출', traffic: '트래픽', service: '서비스 흐름', guard: '방어 장치' }
+  const BOT_STATUS_LABEL: Record<BotFindingRow['status'], string> = { open: '확인 필요', executing: '실행 중', executed: '실행함', dismissed: '무시함', resolved: '해결됨' }
+  function botActionLabel(a: NonNullable<BotFindingRow['action']>): string {
+    switch (a.type) {
+      case 'block_ip': return a.minutes === 10080 ? '7일 차단' : '24시간 차단'
+      case 'unblock_ip': return '차단 해제'
+      case 'setting_on': return '켜기'
+      case 'block_threshold': return `차단 기준 ${a.value}점으로`
+      case 'accept_baseline': return '정상으로 확인'
+    }
+  }
+  /** 정상으로 확인할 항목은 줄이지 않고 모두 보여준다(보지 못한 것을 승인하지 않게) */
+  const botDetail = (f: BotFindingRow): string => (f.action?.type === 'accept_baseline' ? f.action.values.join(', ') : f.detail)
+  const BOT_PAGE_SIZE = 10
+  let botPageWanted = $state(1)
+  let botRunning = $state(false)
+  const botTotalPages = $derived(Math.max(1, Math.ceil((data.bot?.findings.length ?? 0) / BOT_PAGE_SIZE)))
+  const botPage = $derived(Math.min(botPageWanted, botTotalPages))
+  const botRows = $derived((data.bot?.findings ?? []).slice((botPage - 1) * BOT_PAGE_SIZE, botPage * BOT_PAGE_SIZE))
 
   const submit: SubmitFunction = () => {
     return async ({ result, update }) => {
@@ -77,6 +181,20 @@
         csToast.error((result.data as { error?: string } | undefined)?.error ?? '처리하지 못했습니다.')
       } else {
         await update()
+      }
+    }
+  }
+
+  /** 지금 점검 — 끝날 때까지 다시 누르지 못하게 한다. 일부 실패여도 저장된 결과는 새로 읽는다 */
+  const submitBotRun: SubmitFunction = (input) => {
+    botRunning = true
+    const done = submit(input)
+    return async (opts) => {
+      try {
+        await (await done)?.(opts)
+        if (opts.result.type === 'failure') await invalidateAll()
+      } finally {
+        botRunning = false
       }
     }
   }
@@ -100,6 +218,23 @@
 </script>
 
 <svelte:head><title>보안 관제 — CMS</title></svelte:head>
+
+{#snippet edges(key: ListKey, name: string)}
+  {#each ['left', 'right'] as const as side (side)}
+    <button type="button" class="edge edge-{side}" class:edge-active={drag?.key === key} tabindex={side === 'left' ? -1 : undefined} aria-hidden={side === 'left'}
+      aria-expanded={expanded === key} aria-label="{name} {expanded === key ? '줄이기' : '늘려보기'}"
+      onpointerdown={(e) => startDrag(e, key, side)} onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={endDrag} onclick={() => clickEdge(key)}></button>
+  {/each}
+{/snippet}
+
+{#snippet sortHead(label: string, active: boolean, desc: boolean, onsort: () => void, extra: string = '')}
+  <span class={extra}>
+    <button type="button" class="th-sort" class:th-sort-active={active} aria-label="{label} 정렬{active ? (desc ? ' (내림차순)' : ' (오름차순)') : ''}" onclick={onsort}>
+      {label}
+      <span class="th-sort-arrow" class:th-sort-arrow-off={!active}><ChevronIcon direction={active && !desc ? 'up' : 'down'} size={5} color={active ? '#3B2F8A' : '#aaaaaa'} /></span>
+    </button>
+  </span>
+{/snippet}
 
 <div class="page-wrap">
   <div class="sections">
@@ -127,6 +262,67 @@
         { label: '자동 차단', value: data.summary.auto_blocks.toLocaleString(), unit: '건', tone: data.summary.auto_blocks > 0 ? 'warn' : 'neutral', sub: `현재 차단 중 ${data.summary.active_blocks.toLocaleString()}곳` },
       ]} />
     </section>
+
+    {#if data.bot}
+      <section class="setting-section">
+        <div class="section-head alert-head">
+          <h3 class="sub-title flat">보안봇</h3>
+          <span class="section-badge">확인 필요 {data.bot.openCount.toLocaleString()}건</span>
+          {#if data.bot.lastRun}<span class="bot-last">마지막 점검 {fmt(data.bot.lastRun.at)}{data.bot.lastRun.status === 'failed' ? ' · 실패' : data.bot.lastRun.status === 'partial' ? ' · 일부 실패' : ''}</span>{/if}
+          {#if data.canManage}
+            <form class="head-act" method="POST" action="?/botRun" use:enhance={submitBotRun}>
+              <button type="submit" class="btn-mini on-white" disabled={botRunning}>{botRunning ? '점검 중…' : '지금 점검'}</button>
+            </form>
+          {/if}
+        </div>
+        {#if !data.bot.enabled}
+          <p class="error-bar" role="alert">정기 점검이 꺼져 있습니다.</p>
+        {:else if data.bot.stale}
+          <p class="error-bar" role="alert">정기 점검이 3시간 넘게 돌지 않았습니다.</p>
+        {/if}
+        {#if data.bot.findings.length === 0}
+          <p class="no-data">확인할 항목이 없습니다.</p>
+        {:else}
+          <div class="rt-list">
+            <div class="rt-row rt-head bot-row"><span>등급</span><span>구분</span><span>내용</span><span>상태</span><span>확인 시각</span><span></span></div>
+            {#each botRows as f (f.id)}
+              <div class="rt-row bot-row" class:bot-closed={f.status !== 'open' && f.status !== 'executing'}>
+                <span><span class="badge {SEVERITY_BADGE[f.severity] ?? 'badge-info'}">{SEVERITY_LABEL[f.severity] ?? '-'}</span></span>
+                <span>{BOT_AREA_LABEL[f.area]}</span>
+                <span class="bot-text"><span class="strong">{f.title}</span>{#if botDetail(f)}<span class="bot-detail">{botDetail(f)}</span>{/if}{#if f.status === 'open' && f.error}<span class="bot-error">{f.error}</span>{/if}</span>
+                <span>{f.status === 'open' && f.cleared_at ? '지나감' : BOT_STATUS_LABEL[f.status]}</span>
+                <span>{fmt(f.decided_at && f.status !== 'open' ? f.decided_at : f.last_seen_at)}</span>
+                <span class="row-act bot-act">
+                  {#if f.status === 'open' && !f.action}<span class="bot-dev">개발 조치 필요</span>{/if}
+                  {#if f.status === 'open' && data.canManage}
+                    {#if f.action && !f.cleared_at}
+                      <form method="POST" action="?/botApprove" use:enhance={submit}>
+                        <input type="hidden" name="id" value={f.id} />
+                        <button type="submit" class="btn-mini btn-mini-main">{botActionLabel(f.action)}</button>
+                      </form>
+                    {/if}
+                    <form method="POST" action="?/botDismiss" use:enhance={submit}>
+                      <input type="hidden" name="id" value={f.id} />
+                      <button type="submit" class="btn-mini">무시</button>
+                    </form>
+                  {/if}
+                </span>
+              </div>
+            {/each}
+          </div>
+          {#if botTotalPages > 1}
+            <CmsPagination page={botPage} totalPages={botTotalPages} onpage={(p) => (botPageWanted = p)} variant="bottom" ariaLabel="보안봇 결과 페이지 탐색" />
+          {/if}
+        {/if}
+        <form class="settings-form alert-form" method="POST" action="?/saveBotSettings" use:enhance={submit}>
+          <label class="check"><input type="checkbox" name="bot_enabled" checked={data.bot.enabled} disabled={!data.canManage} /> 1시간마다 정기 점검</label>
+          <label class="check"><input type="checkbox" name="bot_alert" checked={data.bot.alertEnabled} disabled={!data.canManage} /> 위험 등급이 새로 나오면 긴급 경보(푸시·문자) 발송</label>
+          {#if data.canManage}
+            <div><button type="submit" class="btn-primary">보안봇 설정 저장</button></div>
+          {/if}
+        </form>
+      </section>
+    {/if}
 
     <section class="setting-section">
       <h3 class="sub-title">유형별 · 시간대별</h3>
@@ -163,20 +359,32 @@
       </div>
     </section>
 
-    <section class="setting-section">
-      <h3 class="sub-title">위험 접속지 상위</h3>
-      {#if data.summary.top_ips.length === 0}
+    <div class="list-grid" class:has-expanded={expanded !== null}>
+    <section id="sec-list-ip" class="setting-section list-card" class:expanded={expanded === 'ip'}>
+      {@render edges('ip', '위험 접속지 상위')}
+      <div class="section-head list-head">
+        <h3 class="sub-title flat">위험 접속지 상위</h3>
+        <span class="section-badge">{data.topIps.total.toLocaleString()}곳</span>
+      </div>
+      {#if data.topIps.rows.length === 0}
         <p class="no-data">기간 내 탐지된 접속지가 없습니다.</p>
       {:else}
         <div class="rt-list">
-          <div class="rt-row rt-head ip-row"><span>접속지</span><span>점수</span><span>건수</span><span>유형</span><span>마지막 탐지</span><span></span></div>
-          {#each data.summary.top_ips as r (r.ip)}
+          <div class="rt-row rt-head ip-row">
+            {@render sortHead('접속지', data.ipSort.key === 'ip', data.ipSort.desc, () => sortIp('ip'))}
+            {@render sortHead('점수', data.ipSort.key === 'score', data.ipSort.desc, () => sortIp('score'))}
+            {@render sortHead('건수', data.ipSort.key === 'events', data.ipSort.desc, () => sortIp('events'))}
+            <span class="wide-only">유형</span>
+            {@render sortHead('마지막 탐지', data.ipSort.key === 'last_at', data.ipSort.desc, () => sortIp('last_at'), 'wide-only')}
+            <span></span>
+          </div>
+          {#each data.topIps.rows as r (r.ip)}
             <div class="rt-row ip-row">
-              <span class="mono">{r.ip}</span>
+              <span class="mono reason" title={r.ip}>{r.ip}</span>
               <span class="strong">{r.score}</span>
               <span>{r.events}건</span>
-              <span class="chips">{#each r.categories as c (c)}<span class="chip">{CATEGORY_LABEL[c] ?? c}</span>{/each}</span>
-              <span>{fmt(r.last_at)}</span>
+              <span class="chips wide-only">{#each r.categories as c (c)}<span class="chip">{CATEGORY_LABEL[c] ?? c}</span>{/each}</span>
+              <span class="wide-only">{fmt(r.last_at)}</span>
               <span class="row-act">
                 {#if r.blocked}
                   <span class="badge badge-error">차단 중</span>
@@ -192,21 +400,34 @@
             </div>
           {/each}
         </div>
+        {#if data.topIps.totalPages > 1}
+          <CmsPagination page={data.topIps.page} totalPages={data.topIps.totalPages} onpage={(p) => goToPage('ipPage', p)} variant="bottom" ariaLabel="위험 접속지 페이지 탐색" />
+        {/if}
       {/if}
     </section>
 
-    <section class="setting-section">
-      <h3 class="sub-title">차단 목록</h3>
+    <section id="sec-list-blk" class="setting-section list-card" class:expanded={expanded === 'blk'}>
+      {@render edges('blk', '차단 목록')}
+      <div class="section-head list-head">
+        <h3 class="sub-title flat">차단 목록</h3>
+        <span class="section-badge">{data.blocks.length.toLocaleString()}곳</span>
+      </div>
       {#if data.blocks.length === 0}
         <p class="no-data">현재 차단 중인 접속지가 없습니다.</p>
       {:else}
         <div class="rt-list">
-          <div class="rt-row rt-head blk-row"><span>접속지</span><span>구분</span><span>사유</span><span>기간</span><span></span></div>
-          {#each data.blocks as b (b.ip)}
+          <div class="rt-row rt-head blk-row">
+            {@render sortHead('접속지', blkSort.key === 'ip', blkSort.desc, () => sortBlk('ip'))}
+            {@render sortHead('구분', blkSort.key === 'source', blkSort.desc, () => sortBlk('source'), 'wide-only')}
+            {@render sortHead('사유', blkSort.key === 'reason', blkSort.desc, () => sortBlk('reason'), 'wide-only')}
+            {@render sortHead('기간', blkSort.key === 'expiresAt', blkSort.desc, () => sortBlk('expiresAt'))}
+            <span></span>
+          </div>
+          {#each blkRows as b (b.ip)}
             <div class="rt-row blk-row">
-              <span class="mono">{b.ip}</span>
-              <span><span class="badge {b.source === 'auto' ? 'badge-warn' : 'badge-info'}">{b.source === 'auto' ? '자동' : '수동'}</span></span>
-              <span class="reason">{b.reason ?? '-'}</span>
+              <span class="mono reason" title={b.ip}>{b.ip}</span>
+              <span class="wide-only"><span class="badge {b.source === 'auto' ? 'badge-warn' : 'badge-info'}">{b.source === 'auto' ? '자동' : '수동'}</span></span>
+              <span class="reason wide-only">{b.reason ?? '-'}</span>
               <span>{expiresLabel(b.expiresAt)}</span>
               <span class="row-act">
                 {#if data.canManage}
@@ -219,6 +440,9 @@
             </div>
           {/each}
         </div>
+        {#if blkTotalPages > 1}
+          <CmsPagination page={blkPage} totalPages={blkTotalPages} onpage={(p) => (blkPageWanted = p)} variant="bottom" ariaLabel="차단 목록 페이지 탐색" />
+        {/if}
       {/if}
 
       {#if data.canManage}
@@ -236,26 +460,41 @@
       {/if}
     </section>
 
-    <section class="setting-section">
-      <h3 class="sub-title">최근 탐지 기록</h3>
-      {#if data.events.length === 0}
+    <section id="sec-list-ev" class="setting-section list-card" class:expanded={expanded === 'ev'}>
+      {@render edges('ev', '최근 탐지 기록')}
+      <div class="section-head list-head">
+        <h3 class="sub-title flat">최근 탐지 기록</h3>
+        <span class="section-badge">{data.events.total.toLocaleString()}건</span>
+      </div>
+      {#if data.events.rows.length === 0}
         <p class="no-data">탐지 기록이 없습니다.</p>
       {:else}
         <div class="rt-list">
-          <div class="rt-row rt-head ev-row"><span>시각</span><span>접속지</span><span>유형</span><span>징후</span><span>등급</span><span>경로</span></div>
-          {#each data.events as e (e.id)}
+          <div class="rt-row rt-head ev-row">
+            {@render sortHead('시각', data.evSort.key === 'created_at', data.evSort.desc, () => sortEv('created_at'))}
+            {@render sortHead('접속지', data.evSort.key === 'ip_address', data.evSort.desc, () => sortEv('ip_address'))}
+            {@render sortHead('유형', data.evSort.key === 'category', data.evSort.desc, () => sortEv('category'), 'wide-only')}
+            {@render sortHead('징후', data.evSort.key === 'signature', data.evSort.desc, () => sortEv('signature'), 'wide-only')}
+            {@render sortHead('등급', data.evSort.key === 'severity', data.evSort.desc, () => sortEv('severity'))}
+            {@render sortHead('경로', data.evSort.key === 'path', data.evSort.desc, () => sortEv('path'), 'wide-only')}
+          </div>
+          {#each data.events.rows as e (e.id)}
             <div class="rt-row ev-row">
               <span>{fmt(e.created_at)}</span>
-              <span class="mono">{e.ip_address}</span>
-              <span>{CATEGORY_LABEL[e.category] ?? e.category}</span>
-              <span class="mono small">{e.signature}</span>
+              <span class="mono reason" title={e.ip_address}>{e.ip_address}</span>
+              <span class="wide-only">{CATEGORY_LABEL[e.category] ?? e.category}</span>
+              <span class="mono small wide-only">{e.signature}</span>
               <span><span class="badge {SEVERITY_BADGE[e.severity] ?? 'badge-info'}">{SEVERITY_LABEL[e.severity] ?? '-'}</span></span>
-              <span class="reason mono small">{e.path ?? '-'}</span>
+              <span class="reason mono small wide-only">{e.path ?? '-'}</span>
             </div>
           {/each}
         </div>
+        {#if data.events.totalPages > 1}
+          <CmsPagination page={data.events.page} totalPages={data.events.totalPages} onpage={(p) => goToPage('evPage', p)} variant="bottom" ariaLabel="탐지 기록 페이지 탐색" />
+        {/if}
       {/if}
     </section>
+    </div>
 
     {#if data.alert}
       <section class="setting-section">
@@ -370,11 +609,58 @@
     font: var(--text-pc-body-14); color: var(--cs-text);
   }
   .rt-head { background: transparent; color: var(--cs-text-mid); padding-top: 0; padding-bottom: 0; }
-  .ip-row { grid-template-columns: 150px 60px 70px 1.6fr 110px 110px; }
-  .blk-row { grid-template-columns: 150px 70px 1.6fr 160px 80px; }
-  .ev-row { grid-template-columns: 110px 140px 130px 190px 70px 1fr; }
+
+  /* 목록 3개 병렬 — 늘린 목록은 첫 줄 전체, 나머지 둘은 아래 줄에 나란히 */
+  .list-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 20px; }
+  .list-grid.has-expanded { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .list-card { position: relative; container-type: inline-size; min-width: 0; padding: 34px 24px; scroll-margin: 20px; }
+  .list-card.expanded { grid-column: 1 / -1; order: -1; padding: 34px 32px; }
+  /* 박스 좌우 가장자리 = 늘리기 손잡이(모서리 둥근 부분 제외) */
+  .edge {
+    position: absolute; top: 30px; bottom: 30px; width: 16px; padding: 0; border: none; background: transparent; cursor: ew-resize; touch-action: pan-y;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .edge-left { left: 0; }
+  .edge-right { right: 0; }
+  .edge::after { content: ''; width: 5px; height: 56px; border-radius: var(--radius-full); background: var(--cs-lilac); transition: background 0.15s; }
+  .edge:hover::after, .edge-active::after, .edge:focus-visible::after { background: var(--cs-purple); }
+  /* 좁을 때는 핵심 칸만, 넓을 때(늘려보기) 전체 칸 */
+  .list-card .rt-row { min-width: 0; gap: 10px; padding-left: 12px; padding-right: 12px; }
+  .list-card .wide-only { display: none; }
+  .ip-row { grid-template-columns: minmax(0, 1fr) 44px 44px 76px; }
+  .blk-row { grid-template-columns: minmax(0, 1fr) 126px 44px; }
+  .ev-row { grid-template-columns: 92px minmax(0, 1fr) 50px; }
+  @container (min-width: 900px) {
+    .list-card .rt-row { gap: 12px; padding-left: 18px; padding-right: 18px; }
+    .list-card .wide-only { display: inline; }
+    .list-card .chips.wide-only { display: flex; }
+    .list-card .reason.wide-only { display: block; }
+    .ip-row { grid-template-columns: 150px 60px 70px 1.6fr 110px 110px; }
+    .blk-row { grid-template-columns: 150px 70px 1.6fr 160px 80px; }
+    .ev-row { grid-template-columns: 110px 140px 130px 190px 70px 1fr; }
+  }
+  /* 표 머리글 정렬 버튼 (cms-uiux.md §7-13 표 헤더 정렬) */
+  .th-sort {
+    display: inline-flex; align-items: center; gap: 4px; margin: 0 -6px; padding: 4px 6px; border: none; border-radius: var(--radius-sm);
+    background: transparent; font: inherit; color: inherit; white-space: nowrap; cursor: pointer; transition: background 0.12s;
+  }
+  .th-sort:hover { background: rgba(59,47,138,0.08); }
+  .th-sort-active { color: var(--cs-purple); }
+  .th-sort-arrow { display: inline-flex; align-items: center; }
+  .th-sort-arrow-off { opacity: 0.5; }
   .al-row { grid-template-columns: 110px 70px 1.2fr 150px 1.6fr; }
-  .alert-head { margin-bottom: 18px; }
+  .bot-row { grid-template-columns: 56px 100px minmax(0, 1fr) 76px 96px minmax(150px, auto); }
+  .bot-last { font: var(--text-pc-script-12); color: var(--cs-text-light); }
+  .bot-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .bot-detail { font: var(--text-pc-script-12); color: var(--cs-text-mid); overflow-wrap: anywhere; }
+  .bot-error { font: var(--text-pc-script-12); color: var(--cs-error); }
+  .bot-dev { font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; }
+  .bot-act { gap: 6px; align-items: center; }
+  .bot-closed { opacity: 0.6; }
+  .btn-mini.btn-mini-main { background: var(--cs-purple); color: var(--cs-white); }
+  .btn-mini.btn-mini-main:hover { background: var(--crazy-shot-purple-80); }
+  .btn-mini:disabled { cursor: default; opacity: 0.6; }
+  .alert-head, .list-head { margin-bottom: 18px; }
   .sub-title.flat { margin: 0; }
   .head-act { margin: 0 0 0 auto; }
   .alert-form { margin-top: 24px; }
