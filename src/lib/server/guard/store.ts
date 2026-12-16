@@ -1,6 +1,6 @@
 // guard/store.ts — 보안 관제 DB 접근(서버 전용 service_role 클라이언트를 주입받는다). 모든 조회·기록은 실패해도 요청을 막지 않는다(fail-open).
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { storableText } from './signatures'
+import { pathForRecord, storableText } from './signatures'
 import { DEFAULT_GUARD_SETTINGS, type GuardEvent, type GuardSettings } from './types'
 
 export interface BlockedEntry {
@@ -73,7 +73,7 @@ export async function insertEvents(admin: SupabaseClient, events: GuardEvent[]):
     severity: e.severity,
     score: Math.max(0, Math.min(1000, Math.round(e.score))),
     method: clip(e.method, 10),
-    path: clip(e.path, 500),
+    path: clip(e.path && pathForRecord(e.path), 500),
     user_agent: clip(e.userAgent, 300),
     user_id: e.userId ?? null,
     detail: cleanDetail(e.detail),

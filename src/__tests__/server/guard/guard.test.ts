@@ -4,7 +4,7 @@ import { createGuard } from '$lib/server/guard/guard'
 
 interface Calls { inserts: unknown[][]; blocks: Array<Record<string, unknown>> }
 
-function fakeAdmin(opts: { blocked?: Array<{ ip: string; expiresAt: string | null }>; recent?: number; settings?: Record<string, unknown> } = {}): { admin: SupabaseClient; calls: Calls } {
+function fakeAdmin(opts: { blocked?: Array<{ ip: string; expiresAt: string | null }>; recent?: number | 'sum'; settings?: Record<string, unknown> } = {}): { admin: SupabaseClient; calls: Calls } {
   const calls: Calls = { inserts: [], blocks: [] }
   const settingsRow = { enabled: true, auto_block: true, block_threshold: 100, window_minutes: 10, block_minutes: 60, allow_ips: [], ...opts.settings }
   const from = (table: string) => {
@@ -17,7 +17,10 @@ function fakeAdmin(opts: { blocked?: Array<{ ip: string; expiresAt: string | nul
     throw new Error('unexpected table ' + table)
   }
   const rpc = async (name: string, args: Record<string, unknown>) => {
-    if (name === 'security_recent_score') return { data: opts.recent ?? 0, error: null }
+    if (name === 'security_recent_score') {
+      const sum = (calls.inserts.flat() as Array<{ ip_address: string; score: number }>).filter((r) => r.ip_address === args.p_ip).reduce((s, r) => s + r.score, 0)
+      return { data: opts.recent === 'sum' ? sum : opts.recent ?? 0, error: null }
+    }
     if (name === 'security_block_ip') { calls.blocks.push(args); return { data: null, error: null } }
     return { data: null, error: { message: 'unexpected rpc' } }
   }
@@ -51,6 +54,23 @@ describe('createGuard', () => {
     expect(v.blocked).toBe(true)
     expect((await g.check(req({ path: '/' }))).blocked).toBe(true)
   })
+  it('몇 초 안에 몰아친 탐색도 점수가 기준에 닿는 순간 차단한다 — 차례로 오든 한꺼번에 오든', async () => {
+    const paths = ['/.env', '/.git/config', '/wp-login.php', '/phpmyadmin/', '/x.php', '/backup.sql']
+    const one = fakeAdmin({ recent: 'sum' })
+    const g = createGuard({ getAdmin: () => one.admin, now: () => 1_800_000_000_000 })
+    const seen: boolean[] = []
+    for (const path of paths) seen.push((await g.check(req({ path }))).blocked)
+    expect(seen).toEqual([false, false, false, true, true, true])
+    expect(one.calls.blocks).toHaveLength(1)
+    expect((await g.check(req({ ip: '8.8.8.8' }))).blocked).toBe(false)
+
+    const many = fakeAdmin({ recent: 'sum' })
+    const alerts: string[] = []
+    const h = createGuard({ getAdmin: () => many.admin, onAlert: async (a) => { alerts.push(a.reason) } })
+    await Promise.all(paths.map((path) => h.check(req({ path }))))
+    expect((await h.check(req({}))).blocked).toBe(true)
+    expect(alerts).toEqual(['auto_block'])
+  })
   it('점수가 모자라면 기록만', async () => {
     const { admin, calls } = fakeAdmin({ recent: 30 })
     const g = createGuard({ getAdmin: () => admin })
@@ -80,6 +100,15 @@ describe('createGuard', () => {
     expect(calls.inserts.length).toBe(2)
     expect(JSON.stringify(calls.inserts)).not.toMatch(/\\u0000|\\ud83d/)
     expect(JSON.stringify(calls.inserts)).toContain('<script>')
+  })
+  it('계약서·점검표 링크 값은 경로에서 가리고 기록한다', async () => {
+    const { admin, calls } = fakeAdmin()
+    const g = createGuard({ getAdmin: () => admin })
+    const token = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    const paths = [`/contract/${token}`, `/api/contracts/${token}/sign`, `/issue-report/${token}`, `/%63ontract/${token}`, `/contract/signed`, `/products/${token}`]
+    for (let i = 0; i < paths.length; i++) await g.check(req({ ip: `8.8.5.${i + 1}`, path: paths[i], userAgent: 'GPTBot' }))
+    await vi.waitFor(() => expect(calls.inserts).toHaveLength(paths.length))
+    expect(calls.inserts.map((r) => (r[0] as { path: string }).path)).toEqual(['/contract/***', '/api/contracts/***/sign', '/issue-report/***', '/contract/***', '/contract/signed', `/products/${token}`])
   })
   it('차단된 접속지의 평범한 요청은 주소 뒤쪽 내용을 남기지 않는다', async () => {
     const { admin, calls } = fakeAdmin({ blocked: [{ ip: '9.9.9.9', expiresAt: null }, { ip: '9.9.9.8', expiresAt: null }] })
