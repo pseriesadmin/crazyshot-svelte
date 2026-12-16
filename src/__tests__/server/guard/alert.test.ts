@@ -109,6 +109,14 @@ describe('보안 경보 — 매니저 이상 전원 푸시+문자', () => {
     expect(calls.deliveries.filter((x) => x.channel === 'sms').every((x) => x.status === 'skipped' && x.detail === 'no_config')).toBe(true)
   })
 
+  it('일반 알림은 실제로 도착한 건수와 요약 여부를 알려준다', async () => {
+    const n = { subject: 'x', reason: 'security_bot', pushTitle: 't', pushBody: 'b', smsText: 's' }
+    expect(await setup({ pushDelivered: ['m1'] }).alerter.notice(n)).toMatchObject({ sent: true, delivered: 3, summary: false })
+    expect(await setup({ pushDelivered: [], smsConfigured: false }).alerter.notice(n)).toMatchObject({ sent: true, delivered: 0 })
+    expect(await setup({ pushThrows: true, smsThrows: true }).alerter.notice(n)).toMatchObject({ sent: true, delivered: 0 })
+    expect(await setup({ claim: [{ mode: 'summary', alert_id: 12 }] }).alerter.notice(n)).toMatchObject({ sent: true, summary: true })
+  })
+
   it('A6: 푸시가 통째로 실패해도 문자는 나간다(채널 독립) · 문자 실패 기록에 번호가 남지 않는다', async () => {
     const a = setup({ pushThrows: true })
     await a.alerter.handle(ATTACK)
