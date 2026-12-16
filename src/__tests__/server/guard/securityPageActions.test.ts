@@ -219,15 +219,13 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
     expect(await hoursOf('168')).toBe(168)
     expect(await hoursOf('720')).toBe(24)
   })
-  it('매니저에게는 DB 약점 이름과 직원 개인이 드러나는 보안봇 결과를 조회 단계에서 뺀다', async () => {
-    const filters = async (cmsRole: string) => {
+  it('매니저도 보안봇 결과 전부를 본다(2026-12-16) — 조회에서 거르지 않고, 조작 권한은 주지 않는다', async () => {
+    for (const cmsRole of ['manager', 'superadmin']) {
       state.filters = []
-      await load({ parent: async () => ({ cmsRole }), url: new URL('http://x/') } as never)
-      return state.filters.filter((f) => f.startsWith('security_bot_findings'))
+      const r = (await load({ parent: async () => ({ cmsRole }), url: new URL('http://x/') } as never)) as { canManage: boolean; bot: unknown }
+      expect(r.bot).not.toBeNull()
+      expect(r.canManage).toBe(cmsRole === 'superadmin')
+      expect(state.filters.filter((f) => f.startsWith('security_bot_findings'))).toEqual([])
     }
-    const manager = await filters('manager')
-    expect(manager.filter((f) => f.includes('neq:area,db'))).toHaveLength(2)
-    expect(manager.filter((f) => f.includes('not:fingerprint,like,service:pii:%'))).toHaveLength(2)
-    expect(await filters('superadmin')).toEqual([])
   })
 })

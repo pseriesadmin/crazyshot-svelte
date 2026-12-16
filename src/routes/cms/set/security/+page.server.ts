@@ -8,7 +8,7 @@ import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { requireTrueSuperadmin } from '$lib/server/requireTrueSuperadmin'
 import { approveFinding, dismissFinding } from '$lib/server/securityBot/actions'
-import { parseAction, PII_PREFIX, type BotAction, type BotArea } from '$lib/server/securityBot/checks'
+import { parseAction, type BotAction, type BotArea } from '$lib/server/securityBot/checks'
 import { fetchBotSettings, runSecurityBot } from '$lib/server/securityBot/run'
 import { ROLE_LEVEL, getRoleLevel, hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import type { IpProfile } from '$lib/utils/securityIpProfile'
@@ -119,15 +119,13 @@ const BOT_COLUMNS = 'id,area,severity,title,detail,action,status,last_seen_at,cl
 const BOT_STALE_MS = 3 * 3600_000
 
 /**
- * 마스터가 아니면 DB 약점 이름과 직원 개인이 드러나는 결과를 보내지 않는다(악용·감시 대상 본인 열람 방지).
+ * 열람 권한(매니저 이상)이면 결과 전부를 보낸다 — 승인·무시·설정은 마스터만(actions 의 gate).
  * 보안봇 구역 — 경보 구역과 같이 분리 조회(마이그레이션 #907 이 없으면 null → 구역만 숨는다)
  */
-async function loadBotPanel(admin: NonNullable<ReturnType<typeof getGuardAdmin>>, isMaster: boolean): Promise<BotPanel | null> {
+async function loadBotPanel(admin: NonNullable<ReturnType<typeof getGuardAdmin>>): Promise<BotPanel | null> {
   try {
-    const findings = (columns: string, count?: 'exact') => {
-      const q = admin.from('security_bot_findings').select(columns, count ? { count } : undefined)
-      return isMaster ? q : q.neq('area', 'db').not('fingerprint', 'like', `${PII_PREFIX}%`)
-    }
+    const findings = (columns: string, count?: 'exact') =>
+      admin.from('security_bot_findings').select(columns, count ? { count } : undefined)
     const [settings, openRes, closedRes, runRes, cronRes] = await Promise.all([
       fetchBotSettings(admin),
       findings(BOT_COLUMNS, 'exact').in('status', ['open', 'executing']).order('severity', { ascending: false }).order('last_seen_at', { ascending: false }).order('id', { ascending: false }).limit(200),
@@ -255,7 +253,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   if (!admin) return { ...empty, loadError: '서버 설정 오류입니다.' }
   try {
     const alertPromise = loadAlertPanel(admin)
-    const botPromise = loadBotPanel(admin, canManage)
+    const botPromise = loadBotPanel(admin)
     const [summaryRes, blocks, settings, events, rateRes, topIps] = await Promise.all([
       admin.rpc('cms_security_summary', { p_hours: hours }),
       loadBlocks(admin),

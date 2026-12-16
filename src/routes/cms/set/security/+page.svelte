@@ -419,6 +419,8 @@
                       <input type="hidden" name="id" value={f.id} />
                       <button type="submit" class="btn-mini">무시</button>
                     </form>
+                  {:else if f.status === 'open' && f.action && !f.cleared_at}
+                    <span class="bot-dev">제안: {botActionLabel(f.action)}</span>
                   {/if}
                 </span>
               </div>
