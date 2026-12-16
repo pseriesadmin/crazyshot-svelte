@@ -35,7 +35,7 @@ async function fetchHistory(admin: SupabaseClient): Promise<BotHistoryEntry[]> {
     .map((r) => ({ at: new Date(r.started_at).getTime(), service: r.metrics.service ?? {}, tables: r.metrics.tables ?? {} }))
 }
 
-/** 아직 알리지 않은 위험 결과를 한 번에 알린다. 실제로 나갔을 때만 '알림'으로 기록해, 막히거나 실패하면 다음 점검이 다시 보낸다. 실패해도 점검 결과는 유지한다 */
+/** 아직 알리지 않은 위험 결과를 한 번에 알린다. 한 명이라도 실제로 받았을 때만 '알림'으로 기록해, 막히거나 아무도 못 받거나 다른 경보 요약으로 바뀌면 다음 점검이 다시 보낸다. 실패해도 점검 결과는 유지한다 */
 async function alertSevere(admin: SupabaseClient, severe: Array<{ id: number; title: string }>, runId: number, notify: (n: AlertNotice) => Promise<AlertOutcome>): Promise<void> {
   try {
     // 받는 사람에 매니저도 있어 내용은 넣지 않는다(무엇인지는 마스터만 화면에서 본다)
@@ -43,8 +43,8 @@ async function alertSevere(admin: SupabaseClient, severe: Array<{ id: number; ti
       subject: `run:${runId}`, reason: 'security_bot', pushTitle: '보안봇 위험 감지', pushBody: `위험 ${severe.length}건 — CMS 보안관제 확인`,
       smsText: '[크레이지샷] 보안봇: 위험 감지. CMS 보안관제 확인',
     })
-    if (!outcome.sent) {
-      console.warn('[securityBot] 긴급 알림이 나가지 않음:', outcome.reason ?? 'unknown')
+    if (!outcome.sent || !outcome.delivered || outcome.summary) {
+      console.warn('[securityBot] 긴급 알림이 전달되지 않음:', outcome.reason ?? (outcome.summary ? 'summary' : 'nobody_received'))
       return
     }
     const { error } = await admin.from('security_bot_findings').update({ alerted_at: new Date().toISOString() }).in('id', severe.map((x) => x.id))
