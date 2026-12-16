@@ -21,16 +21,16 @@
   // 로그인 직후 새로고침이 반복되는 CS가 있었다(2026-10-30, 갤럭시·네이버 인앱). 이런 환경에서는 서비스워커 등록·알림 권한 요청을 건너뛴다.
   const IN_APP_BROWSER_UA = /NAVER\(inapp|KAKAOTALK|Instagram|FBAN|FBAV|FB_IAB|\bLine\/|DaumApps|; wv\)/i
 
-  let initialized = false
+  // 사용자 id 만 추적한다 — 로그인 정보 갱신(토큰 재발급)에는 다시 실행되지 않고, 로그아웃·계정 전환에는 다시 실행된다.
+  const userId = $derived($authState.user?.id ?? null)
 
   $effect(() => {
-    const userId = $authState.user?.id
-    if (!browser || !userId || initialized) return
+    if (!browser || !userId) return
     if (!('serviceWorker' in navigator) || !('Notification' in window)) return
     if (IN_APP_BROWSER_UA.test(navigator.userAgent)) return
-    initialized = true
 
     let disposeOnMessage: (() => void) | undefined
+    let disposed = false
 
     ;(async () => {
       try {
@@ -62,14 +62,16 @@
           serviceWorkerRegistration: registration,
         })
 
+        if (disposed) return
+
+        // 접속·로그인할 때마다 등록한다 — 서버가 기기 등록을 끄거나 다른 계정으로 옮겨도 브라우저는 알 수 없어,
+        // "이미 등록함" 기억으로 건너뛰면 로그아웃 전까지 알림이 끊긴 채 남는다. 저장해 두는 값은 로그아웃 해지용이다.
         if (token) {
-          const lastRegistered = window.localStorage.getItem(PUSH_TOKEN_STORAGE_KEY)
-          if (lastRegistered !== token) {
-            const { error } = await callTypedRpc(supabase, 'register_push_token', { p_token: token, p_platform: 'web' })
-            if (!error) window.localStorage.setItem(PUSH_TOKEN_STORAGE_KEY, token)
-          }
+          const { error } = await callTypedRpc(supabase, 'register_push_token', { p_token: token, p_platform: 'web' })
+          if (!error) window.localStorage.setItem(PUSH_TOKEN_STORAGE_KEY, token)
         }
 
+        if (disposed) return
         disposeOnMessage = onMessage(messaging, (payload) => {
           // 개별 push 문구(title/body)를 그대로 노출하지 않고 3종 표준 안내 문구로 단일화
           // (신규대화/답변/중요알림 — pushToastMessage.ts 참고, Stephen 확정)
@@ -85,6 +87,7 @@
     })()
 
     return () => {
+      disposed = true
       disposeOnMessage?.()
     }
   })
