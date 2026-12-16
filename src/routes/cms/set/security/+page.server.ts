@@ -5,11 +5,13 @@ import { fail, redirect } from '@sveltejs/kit'
 import { getGuardAdmin, guard, guardAlerter } from '$lib/server/guard/instance'
 import { blockIp, fetchActiveBlocks, fetchSettings, isPrivateIp, normalizeIp, parseIpList, unblockIp, type AlertSettings, type AlertStatus, type BlockedEntry, type GuardSettings } from '$lib/server/guard'
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
+import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { requireTrueSuperadmin } from '$lib/server/requireTrueSuperadmin'
 import { approveFinding, dismissFinding } from '$lib/server/securityBot/actions'
 import { parseAction, PII_PREFIX, type BotAction, type BotArea } from '$lib/server/securityBot/checks'
 import { fetchBotSettings, runSecurityBot } from '$lib/server/securityBot/run'
 import { ROLE_LEVEL, getRoleLevel, hasSettingsAccess } from '$lib/utils/cmsPermissions'
+import type { IpProfile } from '$lib/utils/securityIpProfile'
 import type { Actions, PageServerLoad } from './$types'
 
 export interface TopIpRow { ip: string; events: number; score: number; last_at: string; categories: string[]; blocked: boolean }
@@ -204,6 +206,28 @@ async function loadEvents(admin: GuardAdmin, requested: number, sort: ListSort<E
   return toPaged((data ?? []) as RecentEvent[], total, page)
 }
 
+/** 차단 목록 한 줄 — 접속지마다 하나. endedAt 이 있으면 기간이 끝났거나 해제된 차단 */
+export interface BlockRow extends BlockedEntry { endedAt: string | null; released: boolean }
+
+/** 차단 중인 접속지 전부 + 끝난 차단(최근 500건, 접속지별 마지막 것). 끝난 차단도 행위 기록을 볼 수 있게 남긴다 */
+async function loadBlocks(admin: GuardAdmin): Promise<BlockRow[]> {
+  const [active, res] = await Promise.all([
+    fetchActiveBlocks(admin),
+    admin.from('security_blocked_ips').select('ip_address,reason,source,score,blocked_at,expires_at,released_at').order('blocked_at', { ascending: false }).limit(500),
+  ])
+  if (res.error) throw new Error(res.error.message)
+  const rows = new Map<string, BlockRow>(active.map((b) => [b.ip, { ...b, endedAt: null, released: false }]))
+  type Raw = { ip_address: string; reason: string | null; source: 'auto' | 'manual'; score: number; blocked_at: string; expires_at: string | null; released_at: string | null }
+  for (const r of (res.data ?? []) as Raw[]) {
+    if (rows.has(r.ip_address)) continue
+    // 만료된 뒤 다시 차단할 때 정리하며 찍힌 해제 시각은 실제 해제가 아니다 — 먼저 온 쪽이 끝난 시각
+    const released = r.released_at !== null && (r.expires_at === null || Date.parse(r.released_at) < Date.parse(r.expires_at))
+    const endedAt = released ? r.released_at : r.expires_at
+    rows.set(r.ip_address, { ip: r.ip_address, reason: r.reason, source: r.source, score: r.score, blockedAt: r.blocked_at, expiresAt: r.expires_at, endedAt, released })
+  }
+  return [...rows.values()]
+}
+
 const TEST_ALERT_ERROR: Record<string, string> = {
   not_recipient: '경보 수신 대상(매니저 이상) 계정이 아닙니다.',
   disabled: '경보 기능이 아직 준비되지 않았습니다.',
@@ -225,7 +249,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const canManage = getRoleLevel(cmsRole) === ROLE_LEVEL.superadmin
   const ipSort = parseSort(url.searchParams.get('ipSort'), IP_SORT_KEYS)
   const evSort = parseSort(url.searchParams.get('evSort'), EVENT_SORT_KEYS)
-  const empty = { hours, canManage, ipSort, evSort, summary: EMPTY_SUMMARY, blocks: [] as BlockedEntry[], topIps: toPaged<TopIpRow>([], 0, 1), events: toPaged<RecentEvent>([], 0, 1), settings: null as GuardSettings | null, rateLimitEnabled: true, alert: null as AlertPanel | null, bot: null as BotPanel | null, loadError: null as string | null }
+  const empty = { hours, canManage, ipSort, evSort, summary: EMPTY_SUMMARY, blocks: [] as BlockRow[], topIps: toPaged<TopIpRow>([], 0, 1), events: toPaged<RecentEvent>([], 0, 1), settings: null as GuardSettings | null, rateLimitEnabled: true, alert: null as AlertPanel | null, bot: null as BotPanel | null, loadError: null as string | null }
 
   const admin = getGuardAdmin()
   if (!admin) return { ...empty, loadError: '서버 설정 오류입니다.' }
@@ -234,7 +258,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     const botPromise = loadBotPanel(admin, canManage)
     const [summaryRes, blocks, settings, events, rateRes, topIps] = await Promise.all([
       admin.rpc('cms_security_summary', { p_hours: hours }),
-      fetchActiveBlocks(admin),
+      loadBlocks(admin),
       fetchSettings(admin),
       loadEvents(admin, parsePage(url.searchParams.get('evPage')), evSort),
       // 횟수 제한 스위치(Migration #901) — 관제 코어(이식 키트)의 설정 조회와 분리해 읽는다. 못 읽으면 켜진 것으로 표시한다.
@@ -276,6 +300,21 @@ function parseFindingId(form: FormData): number | null {
 }
 
 export const actions: Actions = {
+  /** 차단 접속지의 행위 기록(#913) — 읽기 전용이라 화면 열람 권한(매니저 이상)과 같다 */
+  ipDetail: async ({ request, locals }) => {
+    if (!hasSettingsAccess((await getCmsRoleForAction(locals)) ?? '')) return fail(403, { error: '권한이 없습니다.' })
+    const admin = getGuardAdmin()
+    const ip = normalizeIp(String((await request.formData()).get('ip') ?? ''))
+    if (!ip) return fail(400, { error: 'IP 주소 형식이 올바르지 않습니다.' })
+    if (!admin) return fail(500, { error: '서버 설정 오류입니다.' })
+    const { data, error } = await admin.rpc('cms_security_ip_profile', { p_ip: ip })
+    if (error) {
+      console.error('[cms/set/security] 접속지 기록 조회 실패:', error.message)
+      return fail(500, { error: '행위 기록을 불러오지 못했습니다.' })
+    }
+    return { ok: true, profile: data as IpProfile }
+  },
+
   /** 보안봇 지금 점검 — 화면을 보고 있으므로 긴급 알림은 보내지 않는다 */
   botRun: async ({ locals }) => {
     const g = await gate(locals)
@@ -366,6 +405,35 @@ export const actions: Actions = {
     guard.markBlocked(ip, minutes === 0 ? null : Date.now() + minutes * 60_000)
     await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'block', ip, minutes, reason } })
     return { ok: true, message: `${ip} 접속지를 차단했습니다.` }
+  },
+
+  /** 차단 중인 접속지의 기간을 지금부터 다시 정한다. 차단 함수는 연장만 하므로(짧게 못 줄임) 한 문장으로 직접 바꾼다 — 바꾸는 동안 차단이 풀리지 않는다 */
+  changeBlock: async ({ request, locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const form = await request.formData()
+    const ip = normalizeIp(String(form.get('ip') ?? ''))
+    const minutesRaw = String(form.get('minutes') ?? '').trim()
+    const minutes = minutesRaw === '' ? Number.NaN : Number(minutesRaw)
+    if (!ip) return fail(400, { error: 'IP 주소 형식이 올바르지 않습니다.' })
+    if (!BLOCK_MINUTES_CHOICES.has(minutes)) return fail(400, { error: '차단 기간이 올바르지 않습니다.' })
+    const now = Date.now()
+    const until = minutes === 0 ? null : now + minutes * 60_000
+    const { data, error } = await g.admin
+      .from('security_blocked_ips')
+      .update({ expires_at: until === null ? null : new Date(until).toISOString(), source: 'manual', blocked_by: g.actorId })
+      .eq('ip_address', ip)
+      .is('released_at', null)
+      .or(`expires_at.is.null,expires_at.gt.${new Date(now).toISOString()}`)
+      .select('ip_address')
+    if (error) {
+      console.error('[cms/set/security] 차단 기간 변경 실패:', error.message)
+      return fail(500, { error: '차단 기간을 바꾸지 못했습니다.' })
+    }
+    if (!data || data.length === 0) return fail(409, { error: '이미 끝난 차단입니다.' })
+    guard.markBlocked(ip, until)
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'change_block', ip, minutes } })
+    return { ok: true, message: `${ip} 차단 기간을 바꿨습니다.` }
   },
 
   unblock: async ({ request, locals }) => {

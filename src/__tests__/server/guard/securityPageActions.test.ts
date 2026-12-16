@@ -4,26 +4,47 @@ const state = vi.hoisted(() => ({
   denied: null as string | null,
   blockCalls: [] as Array<Record<string, unknown>>,
   updates: [] as Array<Record<string, unknown>>,
+  blockUpdates: [] as Array<{ row: Record<string, unknown>; filters: string[] }>,
+  blockUpdated: [{ ip_address: '5.5.5.5' }] as unknown[],
   testCalls: [] as string[],
+  botCalls: [] as string[],
+  filters: [] as string[],
+  role: 'manager' as string | null,
+  rpcCalls: [] as unknown[],
+  blockRows: [] as unknown[],
+  active: [] as unknown[],
   testOutcome: { sent: true } as { sent: boolean; reason?: string },
   settings: { enabled: true, autoBlock: true, blockThreshold: 100, windowMinutes: 10, blockMinutes: 60, allowIps: ['7.7.7.7'] },
 }))
 
 vi.mock('$lib/server/guard/instance', () => ({
-  getGuardAdmin: () => ({ from: () => ({ update: (row: Record<string, unknown>) => ({ eq: async () => { state.updates.push(row); return { error: null } } }) }) }),
+  getGuardAdmin: () => ({ rpc: async (fn: string, args: Record<string, unknown>) => { state.rpcCalls.push([fn, args]); return { data: { total: 0 }, error: null } }, from: (table: string) => ({ select: () => {
+    const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve({ data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
+    for (const k of ['in', 'eq', 'is', 'gte', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
+    for (const k of ['neq', 'not']) q[k] = (...args: string[]) => { state.filters.push(`${table} ${k}:${args.join(',')}`); return q }
+    return q
+  }, update: (row: Record<string, unknown>) => {
+    if (table !== 'security_blocked_ips') return { eq: async () => { state.updates.push(row); return { error: null } } }
+    const call = { row, filters: [] as string[] }
+    state.blockUpdates.push(call)
+    const q: Record<string, unknown> = { select: async () => ({ data: state.blockUpdated, error: null }) }
+    for (const k of ['eq', 'is', 'or']) q[k] = (...args: unknown[]) => { call.filters.push(`${k}:${args.join(',')}`); return q }
+    return q
+  } }) }),
   guard: { markBlocked: vi.fn(), markUnblocked: vi.fn(), invalidateState: vi.fn() },
   guardAlerter: { sendTest: async (id: string) => { state.testCalls.push(id); return state.testOutcome }, invalidateSettings: vi.fn(), getStatus: async () => null },
 }))
 vi.mock('$lib/server/guard', () => ({
   blockIp: async (_a: unknown, args: Record<string, unknown>) => { state.blockCalls.push(args) },
   unblockIp: async () => 1,
-  fetchActiveBlocks: async () => [],
+  fetchActiveBlocks: async () => state.active,
   fetchSettings: async () => state.settings,
   normalizeIp: (v: string) => v.trim(),
   isPrivateIp: (v: string) => v.startsWith('10.') || v === '127.0.0.1',
   parseIpList: (v: string) => v.split(/[\s,]+/).filter(Boolean),
 }))
 vi.mock('$lib/server/requireTrueSuperadmin', () => ({ requireTrueSuperadmin: async () => state.denied }))
+vi.mock('$lib/server/getCmsRoleForAction', () => ({ getCmsRoleForAction: async () => state.role }))
 vi.mock('$lib/server/cmsAdminAuditLog', () => ({ insertCmsAdminAuditLog: async () => {} }))
 
 const { actions, load } = await import('../../../routes/cms/set/security/+page.server')
@@ -34,23 +55,92 @@ const ev = (fields: Record<string, string>, myIp = '1.1.1.1') => {
   for (const [k, v] of Object.entries(fields)) fd.set(k, v)
   return { request: { formData: async () => fd }, locals, getClientAddress: () => myIp } as never
 }
-type ActionResult = { status?: number; data?: { error?: string; ok?: boolean } } | { ok: boolean }
-const run = (name: 'block' | 'unblock' | 'saveSettings' | 'saveAlertSettings' | 'testAlert', e: unknown) => (actions[name] as (e: unknown) => Promise<ActionResult>)(e)
+vi.mock('$lib/server/securityBot/run', () => ({ fetchBotSettings: async () => ({ enabled: true, alertEnabled: false, baseline: {} }), fetchStaffIps: async () => [], runSecurityBot: async () => { state.botCalls.push('run'); return { status: 'done', open: 2, created: 0, failedAreas: [] } } }))
+vi.mock('$lib/server/securityBot/actions', () => ({ approveFinding: async (_a: unknown, x: { id: number }) => { state.botCalls.push(`approve:${x.id}`); return { ok: true, title: 't' } }, dismissFinding: async (_a: unknown, x: { id: number }) => { state.botCalls.push(`dismiss:${x.id}`); return { ok: true, title: 't' } } }))
 
-beforeEach(() => { state.denied = null; state.blockCalls = []; state.updates = []; state.testCalls = []; state.testOutcome = { sent: true } })
+type ActionResult = { status?: number; data?: { error?: string; ok?: boolean } } | { ok: boolean }
+const run = (name: 'ipDetail' | 'block' | 'changeBlock' | 'unblock' | 'saveSettings' | 'saveAlertSettings' | 'testAlert' | 'botRun' | 'botApprove' | 'botDismiss' | 'saveBotSettings', e: unknown) => (actions[name] as (e: unknown) => Promise<ActionResult>)(e)
+
+beforeEach(() => { state.denied = null; state.rpcCalls = []; state.blockCalls = []; state.updates = []; state.blockUpdates = []; state.blockUpdated = [{ ip_address: '5.5.5.5' }]; state.testCalls = []; state.botCalls = []; state.testOutcome = { sent: true } })
 
 describe('보안 관제 대시보드 — 권한·입력 검증', () => {
   it('열람은 manager 이상 — partner 는 리다이렉트, 로그인 전은 로그인으로', async () => {
     await expect(load({ parent: async () => ({ cmsRole: 'partner' }), url: new URL('http://x/') } as never)).rejects.toMatchObject({ status: 303 })
     await expect(load({ parent: async () => ({ cmsRole: null }), url: new URL('http://x/') } as never)).rejects.toMatchObject({ status: 303 })
   })
+  it('끝난 차단도 접속지마다 한 줄로 남고, 차단 중이면 그 상태가 우선한다', async () => {
+    const row = (ip: string, blocked: string, expires: string | null, released: string | null) => ({ ip_address: ip, reason: null, source: 'auto', score: 110, blocked_at: blocked, expires_at: expires, released_at: released })
+    state.active = [{ ip: '1.1.1.1', reason: null, source: 'auto', score: 0, blockedAt: '2026-12-16T05:00:00Z', expiresAt: null }]
+    state.blockRows = [
+      row('1.1.1.1', '2026-12-16T05:00:00Z', null, null),
+      row('2.2.2.2', '2026-12-16T04:00:00Z', '2026-12-16T05:00:00Z', null),
+      row('3.3.3.3', '2026-12-16T03:00:00Z', '2026-12-16T04:00:00Z', '2026-12-16T03:10:00+00:00'),
+      row('4.4.4.4', '2026-12-16T02:30:00Z', '2026-12-16T03:00:00Z', '2026-12-16T09:00:00+00:00'),
+      row('2.2.2.2', '2026-12-15T04:00:00Z', '2026-12-15T05:00:00Z', '2026-12-15T04:10:00Z'),
+    ]
+    const r = (await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)) as { blocks: Array<{ ip: string; endedAt: string | null; released: boolean }>; loadError: string | null }
+    state.active = []
+    state.blockRows = []
+    expect(r.loadError).toBeNull()
+    expect(r.blocks.map((b) => [b.ip, b.endedAt, b.released])).toEqual([
+      ['1.1.1.1', null, false],
+      ['2.2.2.2', '2026-12-16T05:00:00Z', false],
+      ['3.3.3.3', '2026-12-16T03:10:00+00:00', true],
+      ['4.4.4.4', '2026-12-16T03:00:00Z', false],
+    ])
+  })
   it('superadmin 이 아니면 차단·해제·설정 모두 403', async () => {
     state.denied = '이 작업은 마스터(superadmin) 계정만 실행할 수 있습니다.'
-    for (const name of ['block', 'unblock', 'saveSettings'] as const) {
+    for (const name of ['block', 'changeBlock', 'unblock', 'saveSettings'] as const) {
       const r = (await run(name, ev({ ip: '5.5.5.5', minutes: '60' }))) as { status: number }
       expect(r.status).toBe(403)
     }
     expect(state.blockCalls).toHaveLength(0)
+    expect(state.blockUpdates).toHaveLength(0)
+  })
+  it('행위 기록은 매니저 이상만 — 파트너·비로그인은 조회조차 하지 않는다', async () => {
+    for (const role of ['partner', null]) {
+      state.role = role
+      expect(((await run('ipDetail', ev({ ip: '5.5.5.5' }))) as { status: number }).status).toBe(403)
+    }
+    expect(state.rpcCalls).toEqual([])
+    state.role = 'manager'
+    expect(((await run('ipDetail', ev({ ip: ' ' }))) as { status: number }).status).toBe(400)
+    expect(await run('ipDetail', ev({ ip: '5.5.5.5' }))).toMatchObject({ ok: true, profile: { total: 0 } })
+    expect(state.rpcCalls).toEqual([['cms_security_ip_profile', { p_ip: '5.5.5.5' }]])
+  })
+  it('보안봇 점검·승인·무시·설정도 마스터만 — 아니면 아무것도 실행하지 않는다', async () => {
+    state.denied = '마스터만'
+    for (const name of ['botRun', 'botApprove', 'botDismiss', 'saveBotSettings'] as const) expect(((await run(name, ev({ id: '3' }))) as { status: number }).status).toBe(403)
+    expect([state.botCalls, state.updates]).toEqual([[], []])
+    state.denied = null
+    for (const name of ['botRun', 'botApprove', 'botDismiss'] as const) await run(name, ev({ id: '3' }))
+    expect(((await run('botApprove', ev({ id: '1 or 1' }))) as { status: number }).status).toBe(400)
+    expect(state.botCalls).toEqual(['run', 'approve:3', 'dismiss:3'])
+    await run('saveBotSettings', ev({ bot_enabled: 'on' }))
+    expect(state.updates[0]).toMatchObject({ enabled: true, alert_enabled: false })
+  })
+  it('차단 기간 변경 — 지금부터 다시 세고(줄이기도 가능), 지속은 만료 없음, 사유·점수는 그대로 둔다', async () => {
+    const before = Date.now()
+    expect(await run('changeBlock', ev({ ip: '5.5.5.5', minutes: '60' }))).toMatchObject({ ok: true })
+    const { row, filters } = state.blockUpdates[0]
+    const ms = Date.parse(String(row.expires_at)) - before
+    expect(ms).toBeGreaterThanOrEqual(3_600_000)
+    expect(ms).toBeLessThan(3_610_000)
+    expect(Object.keys(row).sort()).toEqual(['blocked_by', 'expires_at', 'source'])
+    expect(row).toMatchObject({ blocked_by: 'u1', source: 'manual' })
+    expect(filters.slice(0, 2)).toEqual(['eq:ip_address,5.5.5.5', 'is:released_at,'])
+    await run('changeBlock', ev({ ip: '5.5.5.5', minutes: '0' }))
+    expect(state.blockUpdates[1].row.expires_at).toBeNull()
+  })
+  it('차단 기간 변경 — 잘못된 값은 거절하고, 이미 끝난 차단은 되살리지 않는다', async () => {
+    for (const f of [{ ip: '5.5.5.5', minutes: '' }, { ip: '5.5.5.5', minutes: '31' }, { ip: '', minutes: '60' }]) {
+      expect(((await run('changeBlock', ev(f))) as { status: number }).status).toBe(400)
+    }
+    expect(state.blockUpdates).toHaveLength(0)
+    state.blockUpdated = []
+    expect(((await run('changeBlock', ev({ ip: '5.5.5.5', minutes: '60' }))) as { status: number }).status).toBe(409)
+    expect(state.blockUpdates[0].filters[2]).toMatch(/^or:expires_at\.is\.null,expires_at\.gt\./)
   })
   it('정상 수동 차단', async () => {
     const r = (await run('block', ev({ ip: '5.5.5.5', minutes: '1440', reason: '테스트' }))) as { ok: boolean }
@@ -128,5 +218,16 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
     expect(await hoursOf('336')).toBe(336)
     expect(await hoursOf('168')).toBe(168)
     expect(await hoursOf('720')).toBe(24)
+  })
+  it('매니저에게는 DB 약점 이름과 직원 개인이 드러나는 보안봇 결과를 조회 단계에서 뺀다', async () => {
+    const filters = async (cmsRole: string) => {
+      state.filters = []
+      await load({ parent: async () => ({ cmsRole }), url: new URL('http://x/') } as never)
+      return state.filters.filter((f) => f.startsWith('security_bot_findings'))
+    }
+    const manager = await filters('manager')
+    expect(manager.filter((f) => f.includes('neq:area,db'))).toHaveLength(2)
+    expect(manager.filter((f) => f.includes('not:fingerprint,like,service:pii:%'))).toHaveLength(2)
+    expect(await filters('superadmin')).toEqual([])
   })
 })

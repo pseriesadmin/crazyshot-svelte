@@ -31,6 +31,53 @@ export function normalizePathForMatch(path: string): string {
   return safeDecode(path).replace(/\\/g, '/').replace(/\/{2,}/g, '/').toLowerCase()
 }
 
+/** DB 가 거절하는 글자(제어문자·반쪽 이모지)와 화면에서 글자 순서를 뒤바꾸는 보이지 않는 글자를 뺀다 — 앞의 것이 섞이면 기록·점수·차단이 통째로 빠진다 */
+export function storableText(v: string): string {
+  return v.replace(/[\p{Cc}\p{Cs}\p{Cf}]/gu, '')
+}
+
+/** 기록용 풀기 — 잘못된 % 가 섞여 있어도 나머지는 풀어서 가림 규칙이 적용되게 한다 */
+function decodeForRecord(v: string): string {
+  let out = v.replace(/\+/g, ' ')
+  for (let i = 0; i < 3; i++) {
+    let next: string
+    try { next = decodeURIComponent(out) } catch { next = out.replace(/%([0-7][0-9a-f])/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))) }
+    if (next === out) break
+    out = next
+  }
+  return storableText(out)
+}
+
+const SECRET_NAME = /token|code|secret|passw|pwd|key|auth|session|email|phone|mobile|username|full_?name|address|birth|signature|otp|jwt|invite|recover/i
+const SECRET_NAME_EXACT = new Set(['name', 'nm', 'tel', 'hp', 'pass', 'pin', 'sig', 'addr', 'user'])
+const isSecretName = (name: string): boolean => SECRET_NAME.test(name) || name.toLowerCase().split(/[^a-z0-9]+/).some((w) => SECRET_NAME_EXACT.has(w))
+
+function maskPair(pair: string): string {
+  const eq = pair.indexOf('=')
+  return eq >= 0 && isSecretName(pair.slice(0, eq)) ? `${pair.slice(0, eq)}=***` : pair
+}
+
+/**
+ * 기록용 쿼리 — 개인정보·인증값으로 보이는 부분은 가리고 500자까지만. 공격 징후가 있는 요청에만 남긴다.
+ * 모든 요청이 지나는 길이라 먼저 2000자로 자르고, 항목별로 나눠 길이에 비례하는 시간만 쓴다.
+ */
+export function queryForRecord(search: string): string {
+  return storableText(
+    search.slice(0, 2000).replace(/^\?/, '').split('&').map((raw) => {
+      const eq = raw.indexOf('=')
+      const name = decodeForRecord(eq >= 0 ? raw.slice(0, eq) : raw)
+      if (eq >= 0 && isSecretName(name)) return `${name}=***`
+      // 값 안에 다른 주소가 들어 있으면 그 안의 항목도 같은 규칙으로 가린다
+      return decodeForRecord(raw).split(/([?&])/).map(maskPair).join('')
+    }).join('&')
+      .replace(/^/, '?')
+      .replace(/eyJ[\w.-]+/g, '***')
+      .replace(/[^\s@=&?/]{1,64}@[^\s@=&?/]{1,100}\.[a-z]{2,20}/gi, '***')
+      .replace(/(?:\+?82[-\s.]?|0)\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}/g, '***')
+      .slice(0, 500),
+  )
+}
+
 interface PathRule { signature: string; re: RegExp }
 
 const PROBE_RULES: PathRule[] = [

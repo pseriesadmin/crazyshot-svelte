@@ -7,6 +7,7 @@
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
+  import { agentLabel, describeAct, gapLabel, judge, type IpProfile } from '$lib/utils/securityIpProfile'
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
   import type { PageData } from './$types'
@@ -57,6 +58,7 @@
   const maxTimeline = $derived(Math.max(1, ...data.summary.timeline.map((t) => t.events)))
 
   const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+  const kstSec = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
   const kstHour = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', hour12: false })
   function fmt(dt: string | null, f: Intl.DateTimeFormat = kst): string {
     if (!dt) return '-'
@@ -110,12 +112,36 @@
   const blkSorted = $derived.by(() => {
     const { key, desc } = blkSort
     // 해제할 때까지 차단(만료 없음)은 가장 늦은 기한으로 본다
-    const val = (b: (typeof data.blocks)[number]): string => (key === 'expiresAt' ? (b.expiresAt ?? '9999') : (b[key] ?? ''))
-    return [...data.blocks].sort((a, b) => val(a).localeCompare(val(b)) * (desc ? -1 : 1))
+    const val = (b: (typeof data.blocks)[number]): string => (key === 'expiresAt' ? (b.endedAt ?? b.expiresAt ?? '9999') : (b[key] ?? ''))
+    // 차단 중인 접속지가 항상 먼저, 끝난 차단은 그 아래
+    return [...data.blocks].sort((a, b) => Number(a.endedAt !== null) - Number(b.endedAt !== null) || val(a).localeCompare(val(b)) * (desc ? -1 : 1))
   })
   const blkTotalPages = $derived(Math.max(1, Math.ceil(blkSorted.length / BLOCK_PAGE_SIZE)))
   const blkPage = $derived(Math.min(blkPageWanted, blkTotalPages))
   const blkRows = $derived(blkSorted.slice((blkPage - 1) * BLOCK_PAGE_SIZE, blkPage * BLOCK_PAGE_SIZE))
+
+  // 차단 접속지 행위 기록 — 펼칠 때 불러온다(한 번에 하나)
+  let openIp = $state<string | null>(null)
+  let openProfile = $state<IpProfile | null>(null)
+  const submitDetail: SubmitFunction = ({ formData, cancel }) => {
+    const ip = String(formData.get('ip'))
+    openProfile = null
+    if (openIp === ip) {
+      openIp = null
+      return cancel()
+    }
+    openIp = ip
+    return async ({ result }) => {
+      if (openIp !== ip) return
+      if (result.type === 'success') {
+        openProfile = (result.data as { profile: IpProfile }).profile
+      } else {
+        openIp = null
+        csToast.error((result.type === 'failure' && (result.data as { error?: string } | undefined)?.error) || '행위 기록을 불러오지 못했습니다.')
+      }
+    }
+  }
+  const staffName = (name: string | null): string => (name ? ` (${name})` : '')
 
   // 늘려보기 — 한 번에 한 목록만. 늘린 목록이 첫 줄 전체를 쓰고 나머지 둘은 아래 줄로 내려간다
   type ListKey = 'ip' | 'blk' | 'ev'
@@ -185,6 +211,33 @@
     }
   }
 
+  // 차단 목록 [해제] 드롭다운 — 목록이 가로로 잘리는 상자 안이라 화면 맨 위 층(popover)에 띄우고 버튼 아래에 맞춘다
+  const BLOCK_MENU = [{ minutes: 60, label: '1시간' }, { minutes: 1440, label: '24시간' }, { minutes: 0, label: '지속' }]
+  const BLOCK_MENU_HEIGHT = 210
+  function placeBlockMenu(e: ToggleEvent): void {
+    if (e.newState !== 'open') return
+    const menu = e.currentTarget as HTMLElement
+    const btn = menu.previousElementSibling?.getBoundingClientRect()
+    if (!btn) return
+    const below = btn.bottom + 4 + BLOCK_MENU_HEIGHT <= window.innerHeight
+    menu.style.top = below ? `${btn.bottom + 4}px` : 'auto'
+    menu.style.bottom = below ? 'auto' : `${window.innerHeight - btn.top + 4}px`
+    menu.style.right = `${document.documentElement.clientWidth - btn.right}px`
+    window.addEventListener('scroll', () => menu.hidePopover(), { capture: true, once: true })
+  }
+  const submitBlockMenu: SubmitFunction = (input) => {
+    input.formElement.hidePopover()
+    const ip = String(input.formData.get('ip'))
+    const done = submit(input) as (opts: Parameters<Exclude<Awaited<ReturnType<SubmitFunction>>, void>>[0]) => Promise<void>
+    return async (opts) => {
+      await done(opts)
+      // 펼쳐 둔 행위 기록의 차단 이력도 바뀐 내용으로 다시 불러온다
+      if (opts.result.type !== 'success' || openIp !== ip) return
+      openIp = null
+      document.querySelector<HTMLFormElement>(`form[data-detail="${CSS.escape(ip)}"]`)?.requestSubmit()
+    }
+  }
+
   /** 지금 점검 — 끝날 때까지 다시 누르지 못하게 한다. 일부 실패여도 저장된 결과는 새로 읽는다 */
   const submitBotRun: SubmitFunction = (input) => {
     botRunning = true
@@ -227,6 +280,67 @@
   {/each}
 {/snippet}
 
+{#snippet ipDetail(p: IpProfile)}
+  <div class="ipd">
+    <p class="ipd-judge">{judge(p)}</p>
+    <dl class="ipd-facts">
+      <div><dt>첫 탐지</dt><dd>{fmt(p.first_at, kstSec)}</dd></div>
+      <div><dt>마지막 탐지</dt><dd>{fmt(p.last_at, kstSec)}</dd></div>
+      <div><dt>탐지 건수</dt><dd>{p.total.toLocaleString()}건 · 합계 {p.score_sum.toLocaleString()}점</dd></div>
+      <div><dt>공격 시도</dt><dd>{p.attack_count.toLocaleString()}건</dd></div>
+      <div><dt>차단 후 재시도</dt><dd>{p.blocked_retries.toLocaleString()}건</dd></div>
+      <div><dt>접속한 경로</dt><dd>{p.path_count.toLocaleString()}곳</dd></div>
+      <div><dt>기기·브라우저 정보</dt><dd>{p.agent_count.toLocaleString()}가지</dd></div>
+      <div><dt>로그인한 회원</dt><dd>{p.member_count.toLocaleString()}명</dd></div>
+      <div><dt>직원 로그인</dt><dd>{p.staff_logins.toLocaleString()}회{p.staff_login_last ? ` · 마지막 ${fmt(p.staff_login_last, kstSec)}` : ''}</dd></div>
+      <div><dt>직원 로그인 실패</dt><dd>{p.staff_failures.toLocaleString()}회</dd></div>
+      <div><dt>자동 차단 기준</dt><dd>{p.window_minutes}분 안에 {p.block_threshold}점</dd></div>
+    </dl>
+    {#if p.by_category.length > 0}
+      <div class="chips">{#each p.by_category as c (c.category)}<span class="chip ipd-chip">{CATEGORY_LABEL[c.category] ?? c.category} {c.events}건 · {c.score}점</span>{/each}</div>
+    {/if}
+
+    {#if p.events.length > 0}
+      <h4 class="ipd-title">한 일{p.total > p.events.length ? ` (최근 ${p.events.length}건)` : ''}</h4>
+      <ol class="ipd-list">
+        {#each p.events as e, i (e.id)}
+          <li>
+            <div class="ipd-when"><b>{fmt(e.at, kstSec)}</b><span>{gapLabel(p.events[i - 1]?.at, e.at)}</span></div>
+            <div class="ipd-what">
+              <b>{describeAct(e.signature, e.category)}</b>
+              <span class="mono small">{e.method ?? ''} {e.path ?? '-'}</span>
+              {#if typeof e.detail.query === 'string' && e.detail.query}<span class="mono small">{e.detail.query}</span>{/if}
+              {#if typeof e.detail.count === 'number'}<span>{e.detail.windowSec}초 동안 {e.detail.count}회</span>{/if}
+              <span title={e.user_agent ?? ''}>{agentLabel(e.user_agent)}</span>
+              {#if e.user_agent}<span class="mono small ipd-raw">{e.user_agent}</span>{/if}
+              <span class="mono small ipd-raw">{CATEGORY_LABEL[e.category] ?? e.category} · {e.signature} · 기록번호 {e.id}</span>
+            </div>
+            <div class="ipd-score">
+              <span class="badge {SEVERITY_BADGE[e.severity] ?? 'badge-info'}">{SEVERITY_LABEL[e.severity] ?? '-'}</span>
+              <span><b>+{e.score}점</b> · 누적 {e.running}점</span>
+              <span>{e.action === 'blocked' ? '접속을 막음' : '기록만 함'}</span>
+            </div>
+          </li>
+        {/each}
+      </ol>
+    {/if}
+
+    <h4 class="ipd-title">차단 이력</h4>
+    <ol class="ipd-list ipd-blocks">
+      {#each p.blocks as b (b.blocked_at)}
+        <li>
+          <div class="ipd-when"><b>{fmt(b.blocked_at, kstSec)}</b><span>{b.source === 'auto' ? '자동 차단' : `수동 차단${staffName(b.blocked_by)}`}</span></div>
+          <div class="ipd-what">
+            <span>{b.reason ?? '-'}</span>
+            <span>{b.expires_at ? `${fmt(b.expires_at, kstSec)}까지` : '해제 전까지'}</span>
+            {#if b.released_at}<span>{fmt(b.released_at, kstSec)} 해제{staffName(b.released_by)}</span>{/if}
+          </div>
+        </li>
+      {/each}
+    </ol>
+  </div>
+{/snippet}
+
 {#snippet sortHead(label: string, active: boolean, desc: boolean, onsort: () => void, extra: string = '')}
   <span class={extra}>
     <button type="button" class="th-sort" class:th-sort-active={active} aria-label="{label} 정렬{active ? (desc ? ' (내림차순)' : ' (오름차순)') : ''}" onclick={onsort}>
@@ -241,7 +355,7 @@
     <section class="setting-section">
       <div class="section-head">
         <h2 class="section-title">보안 관제</h2>
-        <span class="section-badge">차단 중 {data.blocks.length}곳</span>
+        <span class="section-badge">차단 중 {data.blocks.filter((b) => b.endedAt === null).length}곳</span>
       </div>
       {#each offWarnings as w (w)}
         <p class="error-bar" role="alert">{w}</p>
@@ -413,7 +527,7 @@
         <span class="section-badge">{data.blocks.length.toLocaleString()}곳</span>
       </div>
       {#if data.blocks.length === 0}
-        <p class="no-data">현재 차단 중인 접속지가 없습니다.</p>
+        <p class="no-data">차단한 접속지가 없습니다.</p>
       {:else}
         <div class="rt-list">
           <div class="rt-row rt-head blk-row">
@@ -428,16 +542,30 @@
               <span class="mono reason" title={b.ip}>{b.ip}</span>
               <span class="wide-only"><span class="badge {b.source === 'auto' ? 'badge-warn' : 'badge-info'}">{b.source === 'auto' ? '자동' : '수동'}</span></span>
               <span class="reason wide-only">{b.reason ?? '-'}</span>
-              <span>{expiresLabel(b.expiresAt)}</span>
+              <span class:blk-ended={b.endedAt !== null}>{b.endedAt ? `${fmt(b.endedAt)} ${b.released ? '해제' : '종료'}` : expiresLabel(b.expiresAt)}</span>
               <span class="row-act">
-                {#if data.canManage}
-                  <form method="POST" action="?/unblock" use:enhance={submit}>
+                {#if data.canManage && b.endedAt === null}
+                  <button type="button" class="btn-mini" popovertarget="blk-menu-{b.ip}">해제</button>
+                  <form id="blk-menu-{b.ip}" class="blk-menu" popover="auto" method="POST" action="?/changeBlock" use:enhance={submitBlockMenu} onbeforetoggle={placeBlockMenu}>
                     <input type="hidden" name="ip" value={b.ip} />
-                    <button type="submit" class="btn-mini">해제</button>
+                    <button type="submit" class="blk-menu-item" formaction="?/unblock">해제</button>
+                    <span class="blk-menu-label">차단</span>
+                    {#each BLOCK_MENU as m (m.minutes)}
+                      <button type="submit" class="blk-menu-item" name="minutes" value={m.minutes}>{m.label}</button>
+                    {/each}
                   </form>
                 {/if}
+                <form method="POST" action="?/ipDetail" data-detail={b.ip} use:enhance={submitDetail}>
+                  <input type="hidden" name="ip" value={b.ip} />
+                  <button type="submit" class="blk-toggle" aria-expanded={openIp === b.ip} aria-label="{b.ip} 행위 기록">
+                    <ChevronIcon direction={openIp === b.ip ? 'up' : 'down'} size={5} color="#3B2F8A" />
+                  </button>
+                </form>
               </span>
             </div>
+            {#if openIp === b.ip}
+              {#if openProfile}{@render ipDetail(openProfile)}{:else}<p class="no-data">불러오는 중입니다.</p>{/if}
+            {/if}
           {/each}
         </div>
         {#if blkTotalPages > 1}
@@ -480,7 +608,7 @@
           </div>
           {#each data.events.rows as e (e.id)}
             <div class="rt-row ev-row">
-              <span>{fmt(e.created_at)}</span>
+              <span>{fmt(e.created_at, kstSec)}</span>
               <span class="mono reason" title={e.ip_address}>{e.ip_address}</span>
               <span class="wide-only">{CATEGORY_LABEL[e.category] ?? e.category}</span>
               <span class="mono small wide-only">{e.signature}</span>
@@ -628,8 +756,8 @@
   .list-card .rt-row { min-width: 0; gap: 10px; padding-left: 12px; padding-right: 12px; }
   .list-card .wide-only { display: none; }
   .ip-row { grid-template-columns: minmax(0, 1fr) 44px 44px 76px; }
-  .blk-row { grid-template-columns: minmax(0, 1fr) 126px 44px; }
-  .ev-row { grid-template-columns: 92px minmax(0, 1fr) 50px; }
+  .blk-row { grid-template-columns: minmax(0, 1fr) 116px 62px; white-space: nowrap; }
+  .ev-row { grid-template-columns: 114px minmax(0, 1fr) 50px; }
   @container (min-width: 900px) {
     .list-card .rt-row { gap: 12px; padding-left: 18px; padding-right: 18px; }
     .list-card .wide-only { display: inline; }
@@ -637,7 +765,7 @@
     .list-card .reason.wide-only { display: block; }
     .ip-row { grid-template-columns: 150px 60px 70px 1.6fr 110px 110px; }
     .blk-row { grid-template-columns: 150px 70px 1.6fr 160px 80px; }
-    .ev-row { grid-template-columns: 110px 140px 130px 190px 70px 1fr; }
+    .ev-row { grid-template-columns: 130px 140px 130px 190px 70px 1fr; }
   }
   /* 표 머리글 정렬 버튼 (cms-uiux.md §7-13 표 헤더 정렬) */
   .th-sort {
@@ -672,6 +800,40 @@
   .chip { background: var(--cs-white); border-radius: var(--radius-sm); padding: 1px 8px; font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; }
   .row-act { display: flex; justify-content: flex-end; }
   .row-act form { margin: 0; }
+  /* 차단 접속지 행위 기록(아코디언) — 좁으면 세로로 쌓고, 늘려보면 한 줄에 시각·한 일·점수 */
+  .blk-menu {
+    position: fixed; inset: auto; margin: 0; min-width: 96px; padding: 4px; border: none; border-radius: var(--cms-radius-sm);
+    background: var(--cs-white); box-shadow: 0 8px 24px rgba(16, 11, 50, 0.12);
+  }
+  .blk-menu:popover-open { display: flex; flex-direction: column; }
+  .blk-menu-item {
+    padding: 8px 10px; border: none; border-radius: var(--cms-radius-sm); background: transparent; font: var(--text-pc-script-12); color: var(--cs-text);
+    text-align: left; white-space: nowrap; cursor: pointer; transition: background 0.1s;
+  }
+  .blk-menu-item:hover { background: var(--cs-lilac); }
+  .blk-menu-label { padding: 8px 10px 2px; font: var(--text-pc-script-12); color: var(--cs-text-mid); }
+  .blk-ended { color: var(--cs-text-mid); }
+  .blk-toggle {
+    display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-right: -6px; padding: 0; border: none; border-radius: var(--radius-sm);
+    background: transparent; cursor: pointer; transition: background 0.12s;
+  }
+  .blk-toggle:hover { background: rgba(59,47,138,0.08); }
+  .ipd { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--cms-radius-sm); background: var(--cs-surface-gray); font: var(--text-pc-script-12); line-height: 1.6; color: var(--cs-text); }
+  .ipd p, .ipd dl, .ipd dd, .ipd ol, .ipd h4 { margin: 0; padding: 0; }
+  .ipd-judge, .ipd-title { font-size: 13px; font-weight: 700; }
+  .ipd-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px 12px; }
+  .ipd-facts dt { color: var(--cs-text-mid); }
+  .ipd-facts dd { font-weight: 700; }
+  .ipd-chip { line-height: 1.8; }
+  .ipd-list { display: flex; flex-direction: column; gap: 6px; list-style: none; }
+  .ipd-list li { display: grid; gap: 6px 14px; padding: 12px; border-radius: var(--cms-radius-sm); background: var(--cs-white); }
+  .ipd-when, .ipd-score { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+  .ipd-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  .ipd-raw { color: var(--cs-text-mid); }
+  @container (min-width: 900px) {
+    .ipd-list li { grid-template-columns: 130px minmax(0, 1fr) 130px; }
+    .ipd-when, .ipd-score { flex-direction: column; align-items: flex-start; }
+  }
   .badge {
     display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm);
     font: var(--text-pc-script-12); white-space: nowrap; line-height: 1.6;

@@ -8,7 +8,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createBurstDetector, type BurstRule } from './burst'
 import { isPrivateIp, normalizeIp, parseIpList } from './ip'
-import { detectRequest, isExemptPath } from './signatures'
+import { detectRequest, isExemptPath, queryForRecord } from './signatures'
 import { blockIp, fetchActiveBlocks, fetchSettings, insertEvents, recentScore, type BlockedEntry } from './store'
 import { DEFAULT_GUARD_SETTINGS, type Detection, type GuardAlert, type GuardEvent, type GuardSettings, type RequestInfo } from './types'
 
@@ -58,6 +58,9 @@ export interface GuardVerdict {
 }
 
 const PASS: GuardVerdict = { blocked: false, detections: [] }
+
+/** 주소 뒤쪽(쿼리)까지 기록할 만큼 뚜렷한 공격 징후인가 */
+const showsAttack = (d: Detection): boolean => ['injection', 'probe', 'scanner'].includes(d.category) && d.severity >= 2
 
 export function createGuard(deps: GuardDeps) {
   const now = deps.now ?? Date.now
@@ -300,14 +303,20 @@ export function createGuard(deps: GuardDeps) {
         if (!settings.enabled || isAllowed(ip)) return PASS
 
         if (isCurrentlyBlocked(ip)) {
-          await dispatch([{ ip, category: 'blocked', signature: 'blocked_ip_retry', severity: 0, score: 0, method: info.method, path: info.path, userAgent: info.userAgent, action: 'blocked' }])
+          // 같은 접속지를 쓰는 일반 손님의 평범한 요청 내용은 남기지 않는다
+          const suspicious = info.search !== '' && detectRequest({ ...info, ip, path: info.path.slice(0, 2000), userAgent: info.userAgent?.slice(0, 500) }).some(showsAttack)
+          await dispatch([{ ip, category: 'blocked', signature: 'blocked_ip_retry', severity: 0, score: 0, method: info.method, path: info.path, userAgent: info.userAgent, action: 'blocked', ...(suspicious ? { detail: { query: queryForRecord(info.search) } } : {}) }])
           return { blocked: true, detections: [] }
         }
 
         const basePath = info.path.split('?')[0]
         const detections = [...detectRequest({ ...info, ip }), ...(isExemptPath(basePath) ? [] : burst.check(ip, basePath))]
         if (detections.length === 0) return PASS
-        const events: GuardEvent[] = detections.map((d) => ({ ...d, ip, method: info.method, path: info.path.split('?')[0], userAgent: info.userAgent }))
+        const events: GuardEvent[] = detections.map((d) => ({
+          ...d, ip, method: info.method, path: info.path.split('?')[0], userAgent: info.userAgent,
+          // 공격 문자열은 주소 뒤쪽에 실려 오는 일이 많아 경로만으로는 무엇을 했는지 알 수 없다
+          ...(info.search && showsAttack(d) ? { detail: { ...d.detail, query: queryForRecord(info.search) } } : {}),
+        }))
         await dispatch(events)
         return { blocked: isCurrentlyBlocked(ip), detections }
       } catch (err) {
