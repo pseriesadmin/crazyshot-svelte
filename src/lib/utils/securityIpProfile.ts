@@ -113,6 +113,20 @@ export function gapLabel(prev: string | undefined, at: string): string {
   return `${Math.floor(sec / 86_400)}일 ${Math.floor((sec % 86_400) / 3600)}시간 뒤`
 }
 
+/** 탐지 기록 목록의 한 줄 */
+export type DetectionRow = Omit<IpEvent, 'at' | 'running'> & { created_at: string }
+export interface EventDetail { event: Omit<IpEvent, 'running'>; running: number | null; gap: string | null }
+
+/** 탐지 기록 한 건의 상세 — 누적 점수·간격은 접속지 기록을 불러온 뒤에만 붙는다(모르는 값은 비운다) */
+export function eventDetail(row: DetectionRow, profile: Pick<IpProfile, 'total' | 'events'> | null): EventDetail {
+  const { created_at, ...rest } = row
+  const i = profile?.events.findIndex((e) => e.id === row.id) ?? -1
+  const found = i >= 0 ? profile?.events[i] : undefined
+  // 일부만 불러온 접속지의 맨 앞 기록은 그 앞에 무엇이 있었는지 알 수 없다
+  const cut = i === 0 && (profile?.total ?? 0) > (profile?.events.length ?? 0)
+  return { event: { ...rest, at: created_at }, running: found?.running ?? null, gap: found && !cut ? gapLabel(profile?.events[i - 1]?.at, created_at) : null }
+}
+
 /** 기록에서 확인되는 사실만으로 낸 판단 — 정상 이용 흔적이 있으면 그쪽을 먼저 알린다 */
 export function judge(p: IpProfile): string {
   if (p.staff_logins > 0 || p.member_count > 0) return '직원이나 회원이 로그인한 적 있는 접속지입니다. 정상 사용자가 섞여 있을 수 있습니다.'
