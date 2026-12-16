@@ -72,6 +72,23 @@ describe('createGuard', () => {
     expect((await g.check(req({ path: '/.env' }))).blocked).toBe(false)
     expect(calls.blocks).toHaveLength(0)
   })
+  it('제어문자·반쪽 이모지가 섞인 공격도 저장 가능한 글자로 기록한다', async () => {
+    const { admin, calls } = fakeAdmin()
+    const g = createGuard({ getAdmin: () => admin })
+    await g.check(req({ search: '?q=<script>alert(1)</script>&z=%00', userAgent: 'sqlmap\u0000\ud83d' }))
+    await g.report({ ip: '8.8.4.4', category: 'injection', signature: 'x', severity: 2, score: 1, detail: { a: { b: 'v\u0000' } } })
+    expect(calls.inserts.length).toBe(2)
+    expect(JSON.stringify(calls.inserts)).not.toMatch(/\\u0000|\\ud83d/)
+    expect(JSON.stringify(calls.inserts)).toContain('<script>')
+  })
+  it('차단된 접속지의 평범한 요청은 주소 뒤쪽 내용을 남기지 않는다', async () => {
+    const { admin, calls } = fakeAdmin({ blocked: [{ ip: '9.9.9.9', expiresAt: null }, { ip: '9.9.9.8', expiresAt: null }] })
+    const g = createGuard({ getAdmin: () => admin })
+    await g.check(req({ ip: '9.9.9.9', search: '?q=카메라' }))
+    await g.check(req({ ip: '9.9.9.8', search: '?q=<script>alert(1)</script>' }))
+    expect(JSON.stringify(calls.inserts[0])).not.toContain('카메라')
+    expect(JSON.stringify(calls.inserts[1])).toContain('<script>')
+  })
   it('전체 스위치가 꺼져 있으면 통과', async () => {
     const { admin, calls } = fakeAdmin({ blocked: [{ ip: '9.9.9.9', expiresAt: null }], settings: { enabled: false } })
     const g = createGuard({ getAdmin: () => admin })

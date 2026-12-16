@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { queryForRecord } from '$lib/server/guard/signatures'
+import { agentLabel, describeAct, gapLabel, judge, type IpProfile } from '$lib/utils/securityIpProfile'
+
+const base = { total: 4, attack_count: 3, staff_logins: 0, member_count: 0 } as IpProfile
+
+describe('차단 접속지 행위 기록 문구', () => {
+  it('판단 — 로그인 흔적이 있으면 공격 기록이 있어도 정상 사용자 가능성을 먼저 알린다', () => {
+    expect(judge(base)).toContain('실수로 보기 어렵습니다')
+    expect(judge({ ...base, member_count: 1 })).toContain('정상 사용자')
+    expect(judge({ ...base, staff_logins: 1 })).toContain('정상 사용자')
+    expect(judge({ ...base, attack_count: 0 })).toContain('판단하기 어렵습니다')
+    expect(judge({ ...base, total: 0, attack_count: 0 })).toContain('기록이 없어')
+  })
+  it('탐지 규칙마다 쉬운 설명이 있다', () => {
+    const src = ['signatures', 'burst'].map((f) => readFileSync(`src/lib/server/guard/${f}.ts`, 'utf8')).join('\n')
+    const names = [...src.matchAll(/signature: '([a-z0-9_]+)'/g)].map((m) => m[1])
+    expect(names.length).toBeGreaterThan(20)
+    expect(names.filter((n) => describeAct(n, '') === '의심 행동이 기록됨')).toEqual([])
+    expect(describeAct('ai_gptbot', 'ai_agent')).toContain('AI')
+  })
+  it('기기 정보와 간격을 읽기 쉽게 바꾼다', () => {
+    expect(agentLabel('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')).toBe('Chrome 131 · 맥')
+    expect(agentLabel('')).toBe('정보 없음')
+    expect(gapLabel(undefined, '2026-12-16T03:50:16Z')).toBe('첫 행동')
+    expect(gapLabel('2026-12-16T03:50:16Z', '2026-12-16T03:50:21Z')).toBe('5초 뒤')
+    expect(gapLabel('2026-12-16T03:50:16Z', '2026-12-16T05:52:16Z')).toBe('2시간 2분 뒤')
+  })
+})
+
+describe('공격 요청의 쿼리 기록', () => {
+  it('공격 문자열은 남기고 개인정보·인증값은 가린다', () => {
+    expect(queryForRecord('?filename=..%2f..%2fetc%2fpasswd')).toBe('?filename=../../etc/passwd')
+    const out = queryForRecord('?access_token=abc123&q=a%40b.com&t=010-1234-5678&email=x&f=../')
+    for (const leak of ['abc123', 'a@b.com', '1234-5678', 'email=x']) expect(out).not.toContain(leak)
+    expect(out).toContain('f=../')
+    expect(queryForRecord(`?q=${'a'.repeat(900)}`).length).toBe(500)
+  })
+  it('어떤 주소가 와도 처리 시간이 길어지지 않는다', () => {
+    for (const unit of ['?key', '?', '&key', 'a', '@', 'a@', '0', '01', '%', '%25', '%00', '.a', '010-']) {
+      const q = `?q=<script>${unit.repeat(Math.floor(16000 / unit.length))}`
+      const t = performance.now()
+      queryForRecord(q)
+      expect(performance.now() - t, unit).toBeLessThan(50)
+    }
+  })
+  it('DB 가 거절하는 글자(제어문자·반쪽 이모지)를 남기지 않는다', () => {
+    const bad = /[\p{Cc}\p{Cs}]/u
+    expect(queryForRecord('?q=a%E2%80%AEb')).toBe('?q=ab')
+    expect(queryForRecord('?q=<script>&z=%00%1f')).toBe('?q=<script>&z=')
+    for (let pad = 480; pad < 510; pad++) {
+      const out = queryForRecord(`?q=${'a'.repeat(pad)}${encodeURIComponent('😀😀😀')}`)
+      expect(bad.test(out)).toBe(false)
+      expect(out.length).toBeLessThanOrEqual(500)
+    }
+    expect(bad.test(queryForRecord(`?q=${'a'.repeat(1990)}${'😀'.repeat(20)}`))).toBe(false)
+  })
+  it('이름·전화·인증값은 깨진 주소나 다른 주소 안에 들어 있어도 가린다', () => {
+    const cases: [string, string][] = [
+      ['?name=홍길동', '홍길동'], ['?tel=0212345678', '0212345678'], ['?otp=123456', '123456'], ['?pass=hello', 'hello'], ['?jwt=abcdef', 'abcdef'], ['?pin=9876', '9876'],
+      ['?x=%&q=010%2D1234%2D5678', '5678'], ['?x=%&e=a%40b.com', 'b.com'], ['?q=010+1234+5678', '5678'],
+      ['?%74oken=abcdef', 'abcdef'], ['?next=%2Fa%3Ftoken%3Dabcdef', 'abcdef'], ['?email=aa%26secretpart', 'secretpart'], ['?user[name]=홍길동', '홍길동'],
+      ['?invite=INVITEVALUE', 'INVITEVALUE'], ['?recover=RECOVERVALUE', 'RECOVERVALUE'], ['?returnTo=%2Fcms%2Flogin%3Frecover%3DRECOVERVALUE', 'RECOVERVALUE'],
+      ['?to\u200bken=abcdef', 'abcdef'], ['?x=Bearer eyJhbGciOi.eyJzdWIi.c2ln', 'eyJzdWIi'],
+    ]
+    for (const [q, leak] of cases) expect(queryForRecord(q), q).not.toContain(leak)
+    expect(queryForRecord('?filename=../x&productName=소니&q=카메라')).toBe('?filename=../x&productName=소니&q=카메라')
+  })
+})

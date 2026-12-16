@@ -42,6 +42,30 @@ afterAll(async () => {
   if (createdIds.length > 0) await admin.from('managed_persons').delete().in('id', createdIds)
 })
 
+/**
+ * 목록에서 빠지는 "빈 임시 계정" id(Migration #905) — 익명 계정이면서 프로필의 이름·휴대폰이 비어 있고 탈회 표시가 없는 행.
+ * 번호·이름·탈회 표시가 있는 임시 계정은 계속 목록에 나온다. auth 계정 목록에서 익명만 골라 프로필과 대조한다.
+ */
+async function anonymousProfileIds(): Promise<string[]> {
+  const anon: string[] = []
+  for (let page = 1; page <= 50; page++) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 })
+    expect(error).toBeNull()
+    for (const u of data.users) if (u.is_anonymous === true) anon.push(u.id)
+    if (data.users.length < 1000) break
+  }
+  if (anon.length === 0) return []
+  const found: string[] = []
+  for (let i = 0; i < anon.length; i += 200) {
+    const { data, error } = await admin.from('user_profiles').select('id, full_name, phone, withdrawal_status').in('id', anon.slice(i, i + 200)).is('deleted_at', null)
+    expect(error).toBeNull()
+    for (const r of (data ?? []) as Array<{ id: string; full_name: string | null; phone: string | null; withdrawal_status: string | null }>) {
+      if (!r.full_name && !r.phone && (r.withdrawal_status ?? 'none') === 'none') found.push(r.id)
+    }
+  }
+  return found
+}
+
 describe('관리대상 등록 RPC', () => {
   let personId = ''
   let memberCode = ''
@@ -95,7 +119,20 @@ describe('관리대상 등록 RPC', () => {
     expect(rows).toHaveLength(1)
     const { count: members } = await admin.from('user_profiles').select('id', { count: 'exact', head: true }).is('deleted_at', null)
     const { count: managed } = await admin.from('managed_persons').select('id', { count: 'exact', head: true }).is('deleted_at', null)
-    expect(Number(rows[0].total_count)).toBe((members ?? 0) + (managed ?? 0))
+    // 가입을 끝내지 않은 빈 임시(익명) 계정의 프로필은 목록·총건수에서 빠진다(Migration #905)
+    const anonIds = await anonymousProfileIds()
+    expect(Number(rows[0].total_count)).toBe((members ?? 0) + (managed ?? 0) - anonIds.length)
+  })
+
+  it('가입 미완료 빈 임시(익명) 계정은 목록에 나오지 않고, 한 명 직접 조회는 된다 (#905)', async () => {
+    const anonIds = await anonymousProfileIds()
+    if (anonIds.length === 0) return // Stage 에 임시 계정 프로필이 없으면 확인할 대상이 없다
+    const { data: all, error } = await admin.rpc('get_customer_list', { p_page: 1, p_limit: 10000 })
+    expect(error).toBeNull()
+    const listed = new Set((all as Array<{ user_id: string }>).map(r => r.user_id))
+    expect(anonIds.filter(id => listed.has(id))).toEqual([])
+    const { data: one } = await admin.rpc('get_customer_list', { p_page: 1, p_limit: 1, p_user_id: anonIds[0] })
+    expect((one as Array<{ user_id: string }>).map(r => r.user_id)).toEqual([anonIds[0]])
   })
 
   it('중복 전화 거부(existing_id 반환)', async () => {
