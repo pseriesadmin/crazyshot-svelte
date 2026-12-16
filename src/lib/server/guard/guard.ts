@@ -76,7 +76,6 @@ export function createGuard(deps: GuardDeps) {
   const MAP_CAP = 5000
   /** 기록 예산은 등급별로 따로 센다 — [0] 가벼운 징후(등급 1 이하) · [1] 주의 이상(등급 2~3). 가벼운 신호를 쏟아부어 위험 징후의 기록·차단·경보를 막는 것을 방지 */
   const budgets = [{ start: 0, used: 0 }, { start: 0, used: 0 }]
-  const scoreCheckedAt = new Map<string, number>()
   const burst = createBurstDetector(deps.burstRules, now)
   const envAllow = parseIpList(deps.envAllowIps)
 
@@ -157,7 +156,6 @@ export function createGuard(deps: GuardDeps) {
   function sweepDedupe(t: number): void {
     if (dedupe.size > 3000) for (const [k, v] of dedupe) if (t - v >= DEDUPE_MS) dedupe.delete(k)
     if (dedupe.size > MAP_CAP) dedupe.clear() // 하드 상한 — 신선한 키만 쌓이는 공격에도 메모리가 커지지 않게
-    if (scoreCheckedAt.size > MAP_CAP) scoreCheckedAt.clear()
     if (alertedAt.size > MAP_CAP) alertedAt.clear()
   }
 
@@ -189,11 +187,9 @@ export function createGuard(deps: GuardDeps) {
     if (!settings.autoBlock || isCurrentlyBlocked(ip) || isAllowed(ip)) return null
     await loadProtected(admin)
     if (protectedIps.has(ip)) return null
-    const lastCheck = scoreCheckedAt.get(ip)
-    if (lastCheck !== undefined && now() - lastCheck < 10_000) return null // IP당 10초에 한 번만 점수 합계 조회
-    scoreCheckedAt.set(ip, now())
+    // 기록할 때마다 합계를 본다 — 간격을 두면 몇 초 만에 끝나는 공격을 놓친다. 조회 수는 기록 횟수 제한(같은 징후 1분 1회·분당 예산)이 함께 막는다
     const total = await recentScore(admin, ip, settings.windowMinutes)
-    if (total < settings.blockThreshold) return null
+    if (total < settings.blockThreshold || isCurrentlyBlocked(ip)) return null // 동시에 온 요청이 먼저 차단했으면 끝
     await blockIp(admin, {
       ip,
       reason: `자동 차단 — 최근 ${settings.windowMinutes}분 위험 점수 ${total}`,
@@ -304,7 +300,7 @@ export function createGuard(deps: GuardDeps) {
 
         if (isCurrentlyBlocked(ip)) {
           // 같은 접속지를 쓰는 일반 손님의 평범한 요청 내용은 남기지 않는다
-          const suspicious = info.search !== '' && detectRequest({ ...info, ip, path: info.path.slice(0, 2000), userAgent: info.userAgent?.slice(0, 500) }).some(showsAttack)
+          const suspicious = info.search !== '' && detectRequest({ ...info, ip }).some(showsAttack)
           await dispatch([{ ip, category: 'blocked', signature: 'blocked_ip_retry', severity: 0, score: 0, method: info.method, path: info.path, userAgent: info.userAgent, action: 'blocked', ...(suspicious ? { detail: { query: queryForRecord(info.search) } } : {}) }])
           return { blocked: true, detections: [] }
         }

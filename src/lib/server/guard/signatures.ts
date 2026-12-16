@@ -7,22 +7,33 @@ import type { Detection, RequestInfo } from './types'
 /** 탐지에서 제외하는 경로 — 정적 자원·결제 웹훅·크론(서명·토큰으로 보호되는 서버 간 호출) */
 const EXEMPT_PREFIXES = ['/_app/', '/favicon', '/robots.txt', '/sitemap', '/api/webhooks', '/api/cron/']
 
+const isExemptPrefix = (path: string): boolean => EXEMPT_PREFIXES.some((x) => path.toLowerCase().startsWith(x))
+
 export function isExemptPath(path: string): boolean {
   const p = path.toLowerCase()
-  return EXEMPT_PREFIXES.some((x) => p.startsWith(x)) || /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|map|woff2?|ttf|mp4|webm)$/.test(p)
+  return isExemptPrefix(p) || /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|map|woff2?|ttf|mp4|webm)$/.test(p)
+}
+
+/** 검사할 최대 길이 — 실제 주소 상한(약 14KB)보다 넉넉하게 잡아, 앞을 채워 넣는 요청도 끝까지 본다 */
+const MAX_SCAN = 16000
+const MAX_UA = 1000
+
+const utf8 = new TextDecoder('utf-8', { ignoreBOM: true })
+
+/** 풀 수 있는 부분만 푼다(깨진 글자는 �) — 잘못된 % 하나 때문에 나머지까지 풀지 않은 채 검사하면 공격이 통째로 빠진다 */
+function decodeOnce(v: string): string {
+  return v.replace(/(?:%[0-9a-f]{2})+/gi, (run) =>
+    utf8.decode(Uint8Array.from({ length: run.length / 3 }, (_, i) => parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16))),
+  )
 }
 
 function safeDecode(v: string): string {
   let out = v
   // 이중 인코딩 우회까지 3번 정도만 풀어 본다
   for (let i = 0; i < 3; i++) {
-    try {
-      const next = decodeURIComponent(out)
-      if (next === out) break
-      out = next
-    } catch {
-      break
-    }
+    const next = decodeOnce(out)
+    if (next === out) break
+    out = next
   }
   return out
 }
@@ -36,17 +47,7 @@ export function storableText(v: string): string {
   return v.replace(/[\p{Cc}\p{Cs}\p{Cf}]/gu, '')
 }
 
-/** 기록용 풀기 — 잘못된 % 가 섞여 있어도 나머지는 풀어서 가림 규칙이 적용되게 한다 */
-function decodeForRecord(v: string): string {
-  let out = v.replace(/\+/g, ' ')
-  for (let i = 0; i < 3; i++) {
-    let next: string
-    try { next = decodeURIComponent(out) } catch { next = out.replace(/%([0-7][0-9a-f])/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))) }
-    if (next === out) break
-    out = next
-  }
-  return storableText(out)
-}
+const decodeForRecord = (v: string): string => storableText(safeDecode(v.replace(/\+/g, ' ')))
 
 const SECRET_NAME = /token|code|secret|passw|pwd|key|auth|session|email|phone|mobile|username|full_?name|address|birth|signature|otp|jwt|invite|recover/i
 const SECRET_NAME_EXACT = new Set(['name', 'nm', 'tel', 'hp', 'pass', 'pin', 'sig', 'addr', 'user'])
@@ -72,10 +73,18 @@ export function queryForRecord(search: string): string {
     }).join('&')
       .replace(/^/, '?')
       .replace(/eyJ[\w.-]+/g, '***')
+      .replace(/(\/(?:contracts?|issue-report)\/+)[^/?&\s]{16,}/gi, '$1***')
       .replace(/[^\s@=&?/]{1,64}@[^\s@=&?/]{1,100}\.[a-z]{2,20}/gi, '***')
       .replace(/(?:\+?82[-\s.]?|0)\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}/g, '***')
       .slice(0, 500),
   )
+}
+
+/** 주소 자체가 열람 권한인 링크(계약서·점검표) — 값 부분은 가리고 기록한다 */
+const LINK_PATH = /^(\/+(?:api\/+)?(?:contracts?|issue-report)\/+)[^/]{16,}/i
+export function pathForRecord(path: string): string {
+  const decoded = safeDecode(path.slice(0, 2000))
+  return LINK_PATH.test(decoded) ? decoded.replace(LINK_PATH, '$1***') : path
 }
 
 interface PathRule { signature: string; re: RegExp }
@@ -93,16 +102,17 @@ const PROBE_RULES: PathRule[] = [
   { signature: 'probe_vendor_exploit', re: /\/(?:vendor\/phpunit|boaform|hnap1|solr\/admin|jenkins|manager\/html|owa\/auth)/ },
 ]
 
+// 상품 검색어에도 나오는 낱말(cat·nc·sh·drop·sleep·javascript)은 뒤에 실제 명령 모양이 이어질 때만 잡는다 — 손님이 검색만으로 막히지 않게
 const INJECTION_RULES: PathRule[] = [
   { signature: 'inj_sql_union', re: /\bunion\b[\s\S]{0,20}\bselect\b/i },
   { signature: 'inj_sql_schema', re: /\binformation_schema\b|\bpg_catalog\b|\bsqlite_master\b/i },
   { signature: 'inj_sql_tautology', re: /['"]\s*(?:or|and)\s+['"]?\d+['"]?\s*=\s*['"]?\d|\bor\s+1\s*=\s*1\b/i },
-  { signature: 'inj_sql_stacked', re: /;\s*(?:drop|truncate|delete\s+from|insert\s+into|update\s+\w+\s+set)\b/i },
-  { signature: 'inj_sql_time', re: /\b(?:pg_sleep|sleep|benchmark)\s*\(\s*\d|waitfor\s+delay/i },
-  { signature: 'inj_xss_script', re: /<\s*script\b|<\s*img[^>]+onerror|<\s*svg[^>]+onload|javascript\s*:/i },
+  { signature: 'inj_sql_stacked', re: /;\s*(?:(?:drop|truncate)\s+(?:table|database|schema|view|function|trigger|policy|index|user|role)|delete\s+from|insert\s+into|update\s+\w+\s+set)\b/i },
+  { signature: 'inj_sql_time', re: /\b(?:pg_sleep|sleep|benchmark)\s*\(\s*\d+(?:\.\d+)?\s*[),]|waitfor\s+delay/i },
+  { signature: 'inj_xss_script', re: /<\s*script\b|<\s*img(?:[^<>]+|[^>]{1,200})onerror|<\s*svg(?:[^<>]+|[^>]{1,200})onload|javascript:[^&가-힣]{0,80}[(=`]/i },
   { signature: 'inj_path_traversal', re: /\.\.\/|\.\.\\|\/etc\/(?:passwd|shadow)|\/proc\/self|c:\/windows\/system32/i },
   { signature: 'inj_ssrf_internal', re: /169\.254\.169\.254|metadata\.google\.internal|\b(?:file|gopher|dict|ldap|jar):\/\//i },
-  { signature: 'inj_cmd_exec', re: /[;|&]\s*(?:cat|wget|curl|bash|sh|nc|powershell)\b\s+\S|\$\(\s*(?:cat|curl|wget|id|whoami)\b/i },
+  { signature: 'inj_cmd_exec', re: /[;|&]\s*(?:cat|wget|curl|bash|sh|nc|powershell)\s+(?:-[a-z]|[~.]{0,2}\/[\w.]|\.\w|https?:|[\w.-]{1,80}\.[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})|\$\(\s*(?:cat|curl|wget|id|whoami)\b/i },
   { signature: 'inj_log4shell', re: /\$\{\s*jndi\s*:/i },
   { signature: 'inj_template', re: /\{\{\s*(?:constructor|__proto__|config|self)\b|\$\{\s*(?:7\s*\*\s*7|process\.)/i },
 ]
@@ -133,13 +143,17 @@ const AUTOMATION_UA: Array<[string, RegExp]> = [
 
 export function detectRequest(info: RequestInfo): Detection[] {
   const out: Detection[] = []
-  if (isExemptPath(info.path)) return out
+  // 그림·스크립트 파일처럼 보이는 주소는 건너뛰되, 뒤에 붙은 쿼리의 공격 문자열은 본다(파일 이름으로 꾸민 요청)
+  const staticFile = isExemptPath(info.path)
+  if (isExemptPrefix(info.path) || (staticFile && !info.search)) return out
 
-  const decodedPath = normalizePathForMatch(info.path)
-  const decodedSearch = safeDecode(info.search).slice(0, 2000)
+  const rawPath = info.path.slice(0, MAX_SCAN)
+  const rawSearch = info.search.slice(0, MAX_SCAN)
+  const decodedPath = normalizePathForMatch(rawPath)
+  const decodedSearch = safeDecode(rawSearch.replace(/\+/g, ' '))
   const isApiOrCms = decodedPath.startsWith('/api/') || decodedPath.startsWith('/cms')
 
-  for (const r of PROBE_RULES) {
+  for (const r of staticFile ? [] : PROBE_RULES) {
     if (r.re.test(decodedPath)) {
       out.push({ category: 'probe', signature: r.signature, severity: 2, score: 30 })
       break // 같은 요청에서 탐색 규칙은 가장 먼저 맞은 하나만
@@ -147,7 +161,7 @@ export function detectRequest(info: RequestInfo): Detection[] {
   }
 
   const haystack = `${decodedPath}${decodedSearch.toLowerCase()}`
-  const rawLower = `${info.path}${info.search}`.toLowerCase()
+  const rawLower = `${rawPath}${rawSearch}`.toLowerCase()
   for (const r of INJECTION_RULES) {
     if (r.re.test(haystack) || (r.signature === 'inj_path_traversal' && /%2e%2e(?:%2f|%5c|\/)/.test(rawLower))) {
       out.push({ category: 'injection', signature: r.signature, severity: 3, score: 40 })
@@ -155,7 +169,9 @@ export function detectRequest(info: RequestInfo): Detection[] {
     }
   }
 
-  const ua = info.userAgent ?? ''
+  if (staticFile) return out
+
+  const ua = (info.userAgent ?? '').slice(0, MAX_UA)
   if (SCANNER_UA.test(ua)) {
     out.push({ category: 'scanner', signature: 'scanner_tool_ua', severity: 3, score: 50 })
   } else {
