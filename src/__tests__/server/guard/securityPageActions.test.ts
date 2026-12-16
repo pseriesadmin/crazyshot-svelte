@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   testCalls: [] as string[],
   botCalls: [] as string[],
   filters: [] as string[],
+  columns: {} as Record<string, string>,
   role: 'manager' as string | null,
   rpcCalls: [] as unknown[],
   blockRows: [] as unknown[],
@@ -18,7 +19,8 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('$lib/server/guard/instance', () => ({
-  getGuardAdmin: () => ({ rpc: async (fn: string, args: Record<string, unknown>) => { state.rpcCalls.push([fn, args]); return { data: { total: 0 }, error: null } }, from: (table: string) => ({ select: () => {
+  getGuardAdmin: () => ({ rpc: async (fn: string, args: Record<string, unknown>) => { state.rpcCalls.push([fn, args]); return { data: { total: 0 }, error: null } }, from: (table: string) => ({ select: (cols = '', opts?: { head?: boolean }) => {
+    if (!opts?.head) state.columns[table] = cols
     const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve({ data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
     for (const k of ['in', 'eq', 'is', 'gte', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
     for (const k of ['neq', 'not']) q[k] = (...args: string[]) => { state.filters.push(`${table} ${k}:${args.join(',')}`); return q }
@@ -88,6 +90,12 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
       ['3.3.3.3', '2026-12-16T03:10:00+00:00', true],
       ['4.4.4.4', '2026-12-16T03:00:00Z', false],
     ])
+  })
+  it('탐지 기록은 상세 보기에 필요한 항목까지 읽고, 회원 번호는 화면으로 보내지 않는다', async () => {
+    await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)
+    const cols = state.columns.security_events.split(',')
+    for (const c of ['method', 'user_agent', 'detail', 'path', 'score', 'action']) expect(cols).toContain(c)
+    expect(cols).not.toContain('user_id')
   })
   it('superadmin 이 아니면 차단·해제·설정 모두 403', async () => {
     state.denied = '이 작업은 마스터(superadmin) 계정만 실행할 수 있습니다.'

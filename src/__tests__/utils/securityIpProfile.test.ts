@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { queryForRecord } from '$lib/server/guard/signatures'
-import { agentLabel, describeAct, gapLabel, judge, type IpProfile } from '$lib/utils/securityIpProfile'
+import { agentLabel, describeAct, gapLabel, judge, type IpProfile, eventDetail } from '$lib/utils/securityIpProfile'
 
 const base = { total: 4, attack_count: 3, staff_logins: 0, member_count: 0 } as IpProfile
 
@@ -66,5 +66,23 @@ describe('공격 요청의 쿼리 기록', () => {
     ]
     for (const [q, leak] of cases) expect(queryForRecord(q), q).not.toContain(leak)
     expect(queryForRecord('?filename=../x&productName=소니&q=카메라')).toBe('?filename=../x&productName=소니&q=카메라')
+  })
+})
+
+describe('탐지 기록 한 건의 상세', () => {
+  const row = { id: 7, created_at: '2026-12-16T08:14:16Z', category: 'probe', signature: 'probe_php_script', severity: 2, score: 30, method: 'GET', path: '/a.php', user_agent: 'x', detail: { query: 'a=1' }, action: 'observed' }
+  const past = (id: number, at: string, running: number) => ({ id, at, category: 'probe', signature: 'probe_php_script', severity: 2, score: 30, running, method: 'GET', path: '/a.php', user_agent: 'x', detail: {}, action: 'observed' })
+  it('접속지 기록을 불러오기 전에도 그 건의 내용을 보여주고, 누적 점수·간격은 비워 둔다', () => {
+    expect(eventDetail(row, null)).toMatchObject({ event: { id: 7, at: row.created_at, method: 'GET', detail: { query: 'a=1' } }, running: null, gap: null })
+  })
+  it('접속지 기록이 있으면 누적 점수와 앞 행동과의 간격을 붙인다', () => {
+    const p = { total: 2, events: [past(6, '2026-12-16T08:14:06Z', 30), past(7, row.created_at, 60)] }
+    expect(eventDetail(row, p)).toMatchObject({ running: 60, gap: '10초 뒤' })
+    expect(eventDetail({ ...row, id: 6, created_at: '2026-12-16T08:14:06Z' }, p)).toMatchObject({ running: 30, gap: '첫 행동' })
+  })
+  it('최근 200건만 불러온 접속지의 맨 앞 기록·목록에 없는 기록은 첫 행동이라고 하지 않는다', () => {
+    const p = { total: 300, events: [past(7, row.created_at, 30)] }
+    expect(eventDetail(row, p).gap).toBeNull()
+    expect(eventDetail({ ...row, id: 1 }, p)).toMatchObject({ running: null, gap: null })
   })
 })

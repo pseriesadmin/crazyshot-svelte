@@ -11,7 +11,7 @@ import { approveFinding, dismissFinding } from '$lib/server/securityBot/actions'
 import { parseAction, type BotAction, type BotArea } from '$lib/server/securityBot/checks'
 import { fetchBotSettings, runSecurityBot } from '$lib/server/securityBot/run'
 import { ROLE_LEVEL, getRoleLevel, hasSettingsAccess } from '$lib/utils/cmsPermissions'
-import type { IpProfile } from '$lib/utils/securityIpProfile'
+import type { DetectionRow, IpProfile } from '$lib/utils/securityIpProfile'
 import type { Actions, PageServerLoad } from './$types'
 
 export interface TopIpRow { ip: string; events: number; score: number; last_at: string; categories: string[]; blocked: boolean }
@@ -31,17 +31,7 @@ export interface SecuritySummary {
   timeline: Array<{ bucket: string; events: number; high: number }>
 }
 
-export interface RecentEvent {
-  id: number
-  created_at: string
-  ip_address: string
-  category: string
-  signature: string
-  severity: number
-  score: number
-  path: string | null
-  action: string
-}
+export interface RecentEvent extends DetectionRow { ip_address: string }
 
 export interface AlertLogRow {
   id: number
@@ -195,7 +185,7 @@ async function loadEvents(admin: GuardAdmin, requested: number, sort: ListSort<E
   const page = Math.min(requested, Math.max(1, Math.ceil(total / PAGE_SIZE)))
   const { data, error } = await admin
     .from('security_events')
-    .select('id,created_at,ip_address,category,signature,severity,score,path,action')
+    .select('id,created_at,ip_address,category,signature,severity,score,method,path,user_agent,detail,action')
     .order(sort.key, { ascending: !sort.desc, nullsFirst: false })
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
@@ -298,7 +288,7 @@ function parseFindingId(form: FormData): number | null {
 }
 
 export const actions: Actions = {
-  /** 차단 접속지의 행위 기록(#913) — 읽기 전용이라 화면 열람 권한(매니저 이상)과 같다 */
+  /** 접속지의 행위 기록(#913, 차단 목록·최근 탐지 기록 공용) — 읽기 전용이라 화면 열람 권한(매니저 이상)과 같다 */
   ipDetail: async ({ request, locals }) => {
     if (!hasSettingsAccess((await getCmsRoleForAction(locals)) ?? '')) return fail(403, { error: '권한이 없습니다.' })
     const admin = getGuardAdmin()

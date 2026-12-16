@@ -7,7 +7,7 @@
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
-  import { agentLabel, describeAct, gapLabel, judge, type IpProfile } from '$lib/utils/securityIpProfile'
+  import { agentLabel, describeAct, eventDetail, gapLabel, judge, type IpEvent, type IpProfile } from '$lib/utils/securityIpProfile'
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
   import type { PageData } from './$types'
@@ -120,23 +120,23 @@
   const blkPage = $derived(Math.min(blkPageWanted, blkTotalPages))
   const blkRows = $derived(blkSorted.slice((blkPage - 1) * BLOCK_PAGE_SIZE, blkPage * BLOCK_PAGE_SIZE))
 
-  // 차단 접속지 행위 기록 — 펼칠 때 불러온다(한 번에 하나)
-  let openIp = $state<string | null>(null)
+  // 접속지 행위 기록 — 펼칠 때 불러온다(차단 목록·최근 탐지 기록을 통틀어 한 번에 하나). 줄 이름은 'blk:접속지' / 'ev:기록번호'
+  let openRow = $state<string | null>(null)
   let openProfile = $state<IpProfile | null>(null)
-  const submitDetail: SubmitFunction = ({ formData, cancel }) => {
-    const ip = String(formData.get('ip'))
+  const submitDetail: SubmitFunction = ({ formElement, cancel }) => {
+    const row = formElement.dataset.detail ?? null
     openProfile = null
-    if (openIp === ip) {
-      openIp = null
+    if (openRow === row) {
+      openRow = null
       return cancel()
     }
-    openIp = ip
+    openRow = row
     return async ({ result }) => {
-      if (openIp !== ip) return
+      if (openRow !== row) return
       if (result.type === 'success') {
         openProfile = (result.data as { profile: IpProfile }).profile
       } else {
-        openIp = null
+        openRow = null
         csToast.error((result.type === 'failure' && (result.data as { error?: string } | undefined)?.error) || '행위 기록을 불러오지 못했습니다.')
       }
     }
@@ -227,14 +227,14 @@
   }
   const submitBlockMenu: SubmitFunction = (input) => {
     input.formElement.hidePopover()
-    const ip = String(input.formData.get('ip'))
+    const row = `blk:${String(input.formData.get('ip'))}`
     const done = submit(input) as (opts: Parameters<Exclude<Awaited<ReturnType<SubmitFunction>>, void>>[0]) => Promise<void>
     return async (opts) => {
       await done(opts)
       // 펼쳐 둔 행위 기록의 차단 이력도 바뀐 내용으로 다시 불러온다
-      if (opts.result.type !== 'success' || openIp !== ip) return
-      openIp = null
-      document.querySelector<HTMLFormElement>(`form[data-detail="${CSS.escape(ip)}"]`)?.requestSubmit()
+      if (opts.result.type !== 'success' || openRow !== row) return
+      openRow = null
+      document.querySelector<HTMLFormElement>(`form[data-detail="${CSS.escape(row)}"]`)?.requestSubmit()
     }
   }
 
@@ -280,6 +280,35 @@
   {/each}
 {/snippet}
 
+{#snippet actItem(e: Omit<IpEvent, 'running'>, running: number | null, gap: string | null)}
+  <li>
+    <div class="ipd-when"><b>{fmt(e.at, kstSec)}</b>{#if gap}<span>{gap}</span>{/if}</div>
+    <div class="ipd-what">
+      <b>{describeAct(e.signature, e.category)}</b>
+      <span class="mono small">{e.method ?? ''} {e.path ?? '-'}</span>
+      {#if typeof e.detail.query === 'string' && e.detail.query}<span class="mono small">{e.detail.query}</span>{/if}
+      {#if typeof e.detail.count === 'number'}<span>{e.detail.windowSec}초 동안 {e.detail.count}회</span>{/if}
+      <span title={e.user_agent ?? ''}>{agentLabel(e.user_agent)}</span>
+      {#if e.user_agent}<span class="mono small ipd-raw">{e.user_agent}</span>{/if}
+      <span class="mono small ipd-raw">{CATEGORY_LABEL[e.category] ?? e.category} · {e.signature} · 기록번호 {e.id}</span>
+    </div>
+    <div class="ipd-score">
+      <span class="badge {SEVERITY_BADGE[e.severity] ?? 'badge-info'}">{SEVERITY_LABEL[e.severity] ?? '-'}</span>
+      <span><b>+{e.score}점</b>{running === null ? '' : ` · 누적 ${running}점`}</span>
+      <span>{e.action === 'blocked' ? '접속을 막음' : '기록만 함'}</span>
+    </div>
+  </li>
+{/snippet}
+
+{#snippet detailToggle(row: string, ip: string)}
+  <form method="POST" action="?/ipDetail" data-detail={row} use:enhance={submitDetail}>
+    <input type="hidden" name="ip" value={ip} />
+    <button type="submit" class="blk-toggle" aria-expanded={openRow === row} aria-label="{ip} 행위 기록">
+      <ChevronIcon direction={openRow === row ? 'up' : 'down'} size={5} color="#3B2F8A" />
+    </button>
+  </form>
+{/snippet}
+
 {#snippet ipDetail(p: IpProfile)}
   <div class="ipd">
     <p class="ipd-judge">{judge(p)}</p>
@@ -304,40 +333,26 @@
       <h4 class="ipd-title">한 일{p.total > p.events.length ? ` (최근 ${p.events.length}건)` : ''}</h4>
       <ol class="ipd-list">
         {#each p.events as e, i (e.id)}
+          {@render actItem(e, e.running, gapLabel(p.events[i - 1]?.at, e.at))}
+        {/each}
+      </ol>
+    {/if}
+
+    {#if p.blocks.length > 0}
+      <h4 class="ipd-title">차단 이력</h4>
+      <ol class="ipd-list ipd-blocks">
+        {#each p.blocks as b (b.blocked_at)}
           <li>
-            <div class="ipd-when"><b>{fmt(e.at, kstSec)}</b><span>{gapLabel(p.events[i - 1]?.at, e.at)}</span></div>
+            <div class="ipd-when"><b>{fmt(b.blocked_at, kstSec)}</b><span>{b.source === 'auto' ? '자동 차단' : `수동 차단${staffName(b.blocked_by)}`}</span></div>
             <div class="ipd-what">
-              <b>{describeAct(e.signature, e.category)}</b>
-              <span class="mono small">{e.method ?? ''} {e.path ?? '-'}</span>
-              {#if typeof e.detail.query === 'string' && e.detail.query}<span class="mono small">{e.detail.query}</span>{/if}
-              {#if typeof e.detail.count === 'number'}<span>{e.detail.windowSec}초 동안 {e.detail.count}회</span>{/if}
-              <span title={e.user_agent ?? ''}>{agentLabel(e.user_agent)}</span>
-              {#if e.user_agent}<span class="mono small ipd-raw">{e.user_agent}</span>{/if}
-              <span class="mono small ipd-raw">{CATEGORY_LABEL[e.category] ?? e.category} · {e.signature} · 기록번호 {e.id}</span>
-            </div>
-            <div class="ipd-score">
-              <span class="badge {SEVERITY_BADGE[e.severity] ?? 'badge-info'}">{SEVERITY_LABEL[e.severity] ?? '-'}</span>
-              <span><b>+{e.score}점</b> · 누적 {e.running}점</span>
-              <span>{e.action === 'blocked' ? '접속을 막음' : '기록만 함'}</span>
+              <span>{b.reason ?? '-'}</span>
+              <span>{b.expires_at ? `${fmt(b.expires_at, kstSec)}까지` : '해제 전까지'}</span>
+              {#if b.released_at}<span>{fmt(b.released_at, kstSec)} 해제{staffName(b.released_by)}</span>{/if}
             </div>
           </li>
         {/each}
       </ol>
     {/if}
-
-    <h4 class="ipd-title">차단 이력</h4>
-    <ol class="ipd-list ipd-blocks">
-      {#each p.blocks as b (b.blocked_at)}
-        <li>
-          <div class="ipd-when"><b>{fmt(b.blocked_at, kstSec)}</b><span>{b.source === 'auto' ? '자동 차단' : `수동 차단${staffName(b.blocked_by)}`}</span></div>
-          <div class="ipd-what">
-            <span>{b.reason ?? '-'}</span>
-            <span>{b.expires_at ? `${fmt(b.expires_at, kstSec)}까지` : '해제 전까지'}</span>
-            {#if b.released_at}<span>{fmt(b.released_at, kstSec)} 해제{staffName(b.released_by)}</span>{/if}
-          </div>
-        </li>
-      {/each}
-    </ol>
   </div>
 {/snippet}
 
@@ -557,15 +572,10 @@
                     {/each}
                   </form>
                 {/if}
-                <form method="POST" action="?/ipDetail" data-detail={b.ip} use:enhance={submitDetail}>
-                  <input type="hidden" name="ip" value={b.ip} />
-                  <button type="submit" class="blk-toggle" aria-expanded={openIp === b.ip} aria-label="{b.ip} 행위 기록">
-                    <ChevronIcon direction={openIp === b.ip ? 'up' : 'down'} size={5} color="#3B2F8A" />
-                  </button>
-                </form>
+                {@render detailToggle(`blk:${b.ip}`, b.ip)}
               </span>
             </div>
-            {#if openIp === b.ip}
+            {#if openRow === `blk:${b.ip}`}
               {#if openProfile}{@render ipDetail(openProfile)}{:else}<p class="no-data">불러오는 중입니다.</p>{/if}
             {/if}
           {/each}
@@ -607,6 +617,7 @@
             {@render sortHead('징후', data.evSort.key === 'signature', data.evSort.desc, () => sortEv('signature'), 'wide-only')}
             {@render sortHead('등급', data.evSort.key === 'severity', data.evSort.desc, () => sortEv('severity'))}
             {@render sortHead('경로', data.evSort.key === 'path', data.evSort.desc, () => sortEv('path'), 'wide-only')}
+            <span></span>
           </div>
           {#each data.events.rows as e (e.id)}
             <div class="rt-row ev-row">
@@ -616,7 +627,13 @@
               <span class="mono small wide-only">{e.signature}</span>
               <span><span class="badge {SEVERITY_BADGE[e.severity] ?? 'badge-info'}">{SEVERITY_LABEL[e.severity] ?? '-'}</span></span>
               <span class="reason mono small wide-only">{e.path ?? '-'}</span>
+              <span class="row-act">{@render detailToggle(`ev:${e.id}`, e.ip_address)}</span>
             </div>
+            {#if openRow === `ev:${e.id}`}
+              {@const d = eventDetail(e, openProfile)}
+              <div class="ipd"><ol class="ipd-list">{@render actItem(d.event, d.running, d.gap)}</ol></div>
+              {#if openProfile}{@render ipDetail(openProfile)}{:else}<p class="no-data">불러오는 중입니다.</p>{/if}
+            {/if}
           {/each}
         </div>
         {#if data.events.totalPages > 1}
@@ -759,7 +776,7 @@
   .list-card .wide-only { display: none; }
   .ip-row { grid-template-columns: minmax(0, 1fr) 44px 44px 76px; }
   .blk-row { grid-template-columns: minmax(0, 1fr) 116px 62px; white-space: nowrap; }
-  .ev-row { grid-template-columns: 114px minmax(0, 1fr) 50px; }
+  .ev-row { grid-template-columns: 114px minmax(0, 1fr) 50px 26px; }
   @container (min-width: 900px) {
     .list-card .rt-row { gap: 12px; padding-left: 18px; padding-right: 18px; }
     .list-card .wide-only { display: inline; }
@@ -767,7 +784,7 @@
     .list-card .reason.wide-only { display: block; }
     .ip-row { grid-template-columns: 150px 60px 70px 1.6fr 110px 110px; }
     .blk-row { grid-template-columns: 150px 70px 1.6fr 160px 80px; }
-    .ev-row { grid-template-columns: 130px 140px 130px 190px 70px 1fr; }
+    .ev-row { grid-template-columns: 130px 140px 130px 190px 70px minmax(0, 1fr) 26px; }
   }
   /* 표 머리글 정렬 버튼 (cms-uiux.md §7-13 표 헤더 정렬) */
   .th-sort {
