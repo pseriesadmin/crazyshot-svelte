@@ -159,15 +159,16 @@
   // 보안 관제 상단 입체 원형 그래프 — 이미 읽은 집계값에서만 만든다(새 조회 없음)
   const RING_COLORS = ['var(--cs-purple-light)', 'var(--cs-info)', 'var(--cs-warning)', 'var(--cs-red-badge)', 'var(--cs-success)', 'var(--cs-purple-dark)', 'var(--cs-text-light)', 'var(--cs-purple)']
   const detectSegments = $derived(view.summary.by_category.map((c, i) => ({ label: CATEGORY_LABEL[c.category] ?? c.category, value: c.events, color: RING_COLORS[i % RING_COLORS.length] })))
-  // 위험 등급 카드 — 위험도 3(위험)에 더해, 차단된 접속지에서 나온 주의 탐지도 '위험' 구간에 넣는다(차단까지 간 공격이라서). 나머지 주의만 '주의' 구간. 합계는 그대로
+  // 위험 등급 카드 — 위험 접속지·탐지 기록과 같은 기준: 차단된 접속지 수 + 차단 안 된 접속지의 위험도 3 탐지 = '위험', 차단 안 된 접속지의 주의 탐지 = '주의'. (차단된 접속지의 탐지 횟수는 접속지 1곳으로 묶어 중복 가산하지 않는다)
   const blockedWarn = $derived(Math.min(view.summary.blocked_warn, view.summary.warn_severity))
   const warnOpen = $derived(view.summary.warn_severity - blockedWarn)
-  const riskHigh = $derived(view.summary.high_severity + blockedWarn)
+  const highOpen = $derived(Math.max(0, view.summary.high_severity - view.summary.blocked_high))
+  const riskHigh = $derived(highOpen + view.summary.auto_blocks)
   const riskSegments = $derived([
     { label: '주의', value: warnOpen, color: 'var(--cs-warning)' },
     { label: '위험', value: riskHigh, color: 'var(--cs-red-badge)' },
   ])
-  const riskCount = $derived(view.summary.warn_severity + view.summary.high_severity)
+  const riskCount = $derived(warnOpen + riskHigh)
   const ratioPct = (part: number, whole: number): number => (whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0)
 
   const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
