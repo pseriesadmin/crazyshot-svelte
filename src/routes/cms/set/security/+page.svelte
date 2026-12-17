@@ -211,6 +211,39 @@
     }
   }
 
+  // 설정 저장 버튼 — 저장된 값에서 바뀐 것이 있을 때만 켠다(폼 입력값을 처음 상태와 비교, 저장 뒤 서버 값이 바뀌면 처음 상태를 다시 잡는다)
+  function formSnapshot(form: HTMLFormElement): string {
+    return JSON.stringify([...new FormData(form).entries()].map(([k, v]) => [k, typeof v === 'string' ? v : '']))
+  }
+  function trackDirty(form: HTMLFormElement, param: { key: string; set: (dirty: boolean) => void }) {
+    let current = param
+    let base = formSnapshot(form)
+    const check = (): void => current.set(formSnapshot(form) !== base)
+    form.addEventListener('input', check)
+    form.addEventListener('change', check)
+    return {
+      update(next: { key: string; set: (dirty: boolean) => void }): void {
+        const changed = next.key !== current.key
+        current = next
+        if (!changed) return
+        void tick().then(() => {
+          base = formSnapshot(form)
+          current.set(false)
+        })
+      },
+      destroy(): void {
+        form.removeEventListener('input', check)
+        form.removeEventListener('change', check)
+      },
+    }
+  }
+  let botDirty = $state(false)
+  let alertDirty = $state(false)
+  let defenseDirty = $state(false)
+  const botKey = $derived(JSON.stringify(data.bot ? [data.bot.enabled, data.bot.alertEnabled] : null))
+  const alertKey = $derived(JSON.stringify(data.alert?.settings ?? null))
+  const defenseKey = $derived(JSON.stringify([data.settings ?? null, data.rateLimitEnabled]))
+
   // 차단 목록 [해제] 드롭다운 — 목록이 가로로 잘리는 상자 안이라 화면 맨 위 층(popover)에 띄우고 버튼 아래에 맞춘다
   const BLOCK_MENU = [{ minutes: 60, label: '1시간' }, { minutes: 1440, label: '24시간' }, { minutes: 0, label: '지속' }]
   const BLOCK_MENU_HEIGHT = 210
@@ -445,11 +478,11 @@
             <CmsPagination page={botPage} totalPages={botTotalPages} onpage={(p) => (botPageWanted = p)} variant="bottom" ariaLabel="보안봇 결과 페이지 탐색" />
           {/if}
         {/if}
-        <form class="settings-form alert-form" method="POST" action="?/saveBotSettings" use:enhance={submit}>
+        <form class="settings-form alert-form" method="POST" action="?/saveBotSettings" use:enhance={submit} use:trackDirty={{ key: botKey, set: (d) => (botDirty = d) }}>
           <label class="check"><input type="checkbox" name="bot_enabled" checked={data.bot.enabled} disabled={!data.canManage} /> 1시간마다 정기 점검</label>
           <label class="check"><input type="checkbox" name="bot_alert" checked={data.bot.alertEnabled} disabled={!data.canManage} /> 위험 등급이 새로 나오면 긴급 경보(푸시·문자) 발송</label>
           {#if data.canManage}
-            <div><button type="submit" class="btn-primary">보안봇 설정 저장</button></div>
+            <div class="form-actions"><button type="submit" class="btn-primary" disabled={!botDirty}>보안봇 설정 저장</button></div>
           {/if}
         </form>
       </section>
@@ -673,7 +706,7 @@
             {/each}
           </div>
         {/if}
-        <form class="settings-form alert-form" method="POST" action="?/saveAlertSettings" use:enhance={submit}>
+        <form class="settings-form alert-form" method="POST" action="?/saveAlertSettings" use:enhance={submit} use:trackDirty={{ key: alertKey, set: (d) => (alertDirty = d) }}>
           <label class="check"><input type="checkbox" name="alert_enabled" checked={data.alert.settings.enabled} disabled={!data.canManage} /> 공격 의심 시 매니저 이상 전원에게 경보</label>
           <label class="check"><input type="checkbox" name="alert_push" checked={data.alert.settings.push} disabled={!data.canManage} /> 푸시</label>
           <label class="check"><input type="checkbox" name="alert_sms" checked={data.alert.settings.sms} disabled={!data.canManage} /> 문자</label>
@@ -681,7 +714,7 @@
             <label>같은 접속지 재경보 간격(분)<input class="field" type="number" name="alert_cooldown_minutes" min="10" max="1440" value={data.alert.settings.cooldownMinutes} disabled={!data.canManage} /></label>
           </div>
           {#if data.canManage}
-            <div><button type="submit" class="btn-primary">경보 설정 저장</button></div>
+            <div class="form-actions"><button type="submit" class="btn-primary" disabled={!alertDirty}>경보 설정 저장</button></div>
           {/if}
         </form>
       </section>
@@ -690,7 +723,7 @@
     {#if data.settings}
       <section class="setting-section">
         <h3 class="sub-title">방어 설정</h3>
-        <form class="settings-form" method="POST" action="?/saveSettings" use:enhance={submit}>
+        <form class="settings-form" method="POST" action="?/saveSettings" use:enhance={submit} use:trackDirty={{ key: defenseKey, set: (d) => (defenseDirty = d) }}>
           <label class="check"><input type="checkbox" name="enabled" checked={data.settings.enabled} disabled={!data.canManage} /> 보안 관제 사용</label>
           <label class="check"><input type="checkbox" name="auto_block" checked={data.settings.autoBlock} disabled={!data.canManage} /> 위험 접속지 자동 차단</label>
           <input type="hidden" name="rate_limit_field" value="1" />
@@ -704,7 +737,7 @@
             <textarea class="field" name="allow_ips" rows="2" disabled={!data.canManage}>{data.settings.allowIps.join(', ')}</textarea>
           </label>
           {#if data.canManage}
-            <div><button type="submit" class="btn-primary">설정 저장</button></div>
+            <div class="form-actions"><button type="submit" class="btn-primary" disabled={!defenseDirty}>설정 저장</button></div>
           {/if}
         </form>
       </section>
@@ -882,7 +915,9 @@
   }
   textarea.field { height: auto; padding: 10px 14px; width: 100%; resize: vertical; }
   .field.grow { flex: 1; min-width: 180px; }
-  .settings-form { display: flex; flex-direction: column; gap: 16px; max-width: 720px; }
+  .settings-form { display: flex; flex-direction: column; gap: 16px; }
+  .settings-form > :not(.form-actions) { max-width: 720px; }
+  .form-actions { display: flex; justify-content: flex-end; }
   .check { display: flex; align-items: center; gap: 8px; font: var(--text-pc-body-14); color: var(--cs-text); }
   .num-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
   @media (max-width: 700px) { .num-grid { grid-template-columns: 1fr; } }
