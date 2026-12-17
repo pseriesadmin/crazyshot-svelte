@@ -255,6 +255,8 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     ])
     if (summaryRes.error) throw new Error(summaryRes.error.message)
     const summary: SecuritySummary = { ...EMPTY_SUMMARY, ...(summaryRes.data as Partial<SecuritySummary>) }
+    const allBlocks = await countBlocksSince(admin, hours)
+    if (allBlocks !== null) summary.auto_blocks = allBlocks
     return {
       ...empty,
       summary,
@@ -283,6 +285,13 @@ export type LivePayload =
   | { block: 'bot'; bot: BotPanel }
   | { block: 'alert'; alert: AlertPanel }
 
+/** 조회 기간 안에 걸린 차단 건수(자동+수동). 화면의 '자동 차단' 숫자가 수동 차단도 포함하도록 RPC 값 대신 쓴다. 못 읽으면 null → RPC 값 유지 */
+async function countBlocksSince(admin: NonNullable<ReturnType<typeof getGuardAdmin>>, hours: number): Promise<number | null> {
+  const since = new Date(Date.now() - hours * 3600_000).toISOString()
+  const { count, error } = await admin.from('security_blocked_ips').select('id', { count: 'exact', head: true }).gte('blocked_at', since)
+  return error ? null : (count ?? 0)
+}
+
 /** 블록 하나만 읽는다(읽기 전용). 권한 확인은 부르는 쪽(live/+server.ts)이 한다. 못 읽으면 null → 화면은 보던 값을 그대로 둔다 */
 export async function _loadLiveBlock(block: LiveBlock, url: URL): Promise<LivePayload | null> {
   const admin = getGuardAdmin()
@@ -293,7 +302,10 @@ export async function _loadLiveBlock(block: LiveBlock, url: URL): Promise<LivePa
       case 'summary': {
         const { data, error } = await admin.rpc('cms_security_summary', { p_hours: hours })
         if (error) throw new Error(error.message)
-        return { block, summary: { ...EMPTY_SUMMARY, ...(data as Partial<SecuritySummary>) } }
+        const summary: SecuritySummary = { ...EMPTY_SUMMARY, ...(data as Partial<SecuritySummary>) }
+        const allBlocks = await countBlocksSince(admin, hours)
+        if (allBlocks !== null) summary.auto_blocks = allBlocks
+        return { block, summary }
       }
       case 'ips': {
         const topIps = await loadTopIps(admin, hours, parsePage(url.searchParams.get('ipPage')), parseSort(url.searchParams.get('ipSort'), IP_SORT_KEYS))
