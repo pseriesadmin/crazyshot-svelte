@@ -13,16 +13,21 @@ const state = vi.hoisted(() => ({
   role: 'manager' as string | null,
   rpcCalls: [] as unknown[],
   blockRows: [] as unknown[],
+  blockCount: 0 as number,
+  blockCountError: null as { message: string } | null,
+  rpcAutoBlocks: undefined as number | undefined,
+  gteCalls: [] as string[],
   active: [] as unknown[],
   testOutcome: { sent: true } as { sent: boolean; reason?: string },
   settings: { enabled: true, autoBlock: true, blockThreshold: 100, windowMinutes: 10, blockMinutes: 60, allowIps: ['7.7.7.7'] },
 }))
 
 vi.mock('$lib/server/guard/instance', () => ({
-  getGuardAdmin: () => ({ rpc: async (fn: string, args: Record<string, unknown>) => { state.rpcCalls.push([fn, args]); return { data: { total: 0 }, error: null } }, from: (table: string) => ({ select: (cols = '', opts?: { head?: boolean }) => {
+  getGuardAdmin: () => ({ rpc: async (fn: string, args: Record<string, unknown>) => { state.rpcCalls.push([fn, args]); return { data: { total: 0, ...(state.rpcAutoBlocks === undefined ? {} : { auto_blocks: state.rpcAutoBlocks }) }, error: null } }, from: (table: string) => ({ select: (cols = '', opts?: { head?: boolean }) => {
     if (!opts?.head) state.columns[table] = cols
-    const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve({ data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
-    for (const k of ['in', 'eq', 'is', 'gte', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
+    const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve(opts?.head && table === 'security_blocked_ips' ? { data: null, count: state.blockCount, error: state.blockCountError } : { data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
+    for (const k of ['in', 'eq', 'is', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
+    q.gte = (col: string, val: string) => { if (opts?.head && table === 'security_blocked_ips') state.gteCalls.push(`${col}:${val}`); return q }
     for (const k of ['neq', 'not']) q[k] = (...args: string[]) => { state.filters.push(`${table} ${k}:${args.join(',')}`); return q }
     return q
   }, update: (row: Record<string, unknown>) => {
@@ -91,6 +96,47 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
       ['3.3.3.3', '2026-12-16T03:10:00+00:00', true],
       ['4.4.4.4', '2026-12-16T03:00:00Z', false],
     ])
+  })
+  it("'자동 차단' 숫자는 수동 차단도 합산한다 — DB 요약이 자동만 센 값이어도 기간 안 전체 차단 수로 덮어쓴다", async () => {
+    state.rpcAutoBlocks = 1
+    state.blockCount = 4
+    state.blockCountError = null
+    const r = (await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)) as { summary: { auto_blocks: number } }
+    expect(r.summary.auto_blocks).toBe(4)
+    state.rpcAutoBlocks = undefined
+    state.blockCount = 0
+  })
+  it('차단 수를 읽지 못하면 DB 요약의 값을 그대로 둔다', async () => {
+    state.rpcAutoBlocks = 7
+    state.blockCountError = { message: 'boom' }
+    const r = (await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)) as { summary: { auto_blocks: number } }
+    const live = (await _loadLiveBlock('summary', new URL('http://x/'))) as { summary: { auto_blocks: number } }
+    expect(r.summary.auto_blocks).toBe(7)
+    expect(live.summary.auto_blocks).toBe(7)
+    state.rpcAutoBlocks = undefined
+    state.blockCountError = null
+  })
+  it('처음 열 때와 자동 갱신이 같은 기간·같은 값으로 센다', async () => {
+    state.rpcAutoBlocks = 1
+    state.blockCount = 5
+    state.blockCountError = null
+    state.gteCalls = []
+    const url = new URL('http://x/?hours=168')
+    const first = (await load({ parent: async () => ({ cmsRole: 'manager' }), url } as never)) as { summary: { auto_blocks: number } }
+    const live = (await _loadLiveBlock('summary', url)) as { summary: { auto_blocks: number } }
+    expect(live.summary.auto_blocks).toBe(first.summary.auto_blocks)
+    expect(live.summary.auto_blocks).toBe(5)
+    expect(state.gteCalls).toHaveLength(2)
+    for (const g of state.gteCalls) {
+      const [col, since] = [g.slice(0, g.indexOf(':')), g.slice(g.indexOf(':') + 1)]
+      expect(col).toBe('blocked_at')
+      const hoursAgo = (Date.now() - new Date(since).getTime()) / 3600_000
+      expect(hoursAgo).toBeGreaterThan(167.9)
+      expect(hoursAgo).toBeLessThan(168.1)
+    }
+    state.rpcAutoBlocks = undefined
+    state.blockCount = 0
+    state.gteCalls = []
   })
   it('탐지 기록은 상세 보기에 필요한 항목까지 읽고, 회원 번호는 화면으로 보내지 않는다', async () => {
     await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)
