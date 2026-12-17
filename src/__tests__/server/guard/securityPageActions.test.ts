@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   rpcAutoBlocks: undefined as number | undefined,
   gteCalls: [] as string[],
   warnCount: 0 as number,
+  blockedWarn: 0 as number,
+  blockedHigh: 0 as number,
   eqCalls: [] as string[],
   active: [] as unknown[],
   testOutcome: { sent: true } as { sent: boolean; reason?: string },
@@ -27,10 +29,13 @@ const state = vi.hoisted(() => ({
 vi.mock('$lib/server/guard/instance', () => ({
   getGuardAdmin: () => ({ rpc: async (fn: string, args: Record<string, unknown>) => { state.rpcCalls.push([fn, args]); return { data: { total: 0, ...(state.rpcAutoBlocks === undefined ? {} : { auto_blocks: state.rpcAutoBlocks }) }, error: null } }, from: (table: string) => ({ select: (cols = '', opts?: { head?: boolean }) => {
     if (!opts?.head) state.columns[table] = cols
-    const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve(opts?.head && table === 'security_blocked_ips' ? { data: null, count: state.blockCount, error: state.blockCountError } : opts?.head && table === 'security_events' ? { data: null, count: state.warnCount, error: null } : { data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
-    for (const k of ['in', 'is', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
-    q.eq = (col: string, val: unknown) => { if (opts?.head && table === 'security_events') state.eqCalls.push(`${col}:${String(val)}`); return q }
-    q.gte = (col: string, val: string) => { if (opts?.head && table === 'security_blocked_ips') state.gteCalls.push(`${col}:${val}`); return q }
+    let usedIn = false
+    let sev: 'warn' | 'high' | null = null
+    const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve(opts?.head && table === 'security_blocked_ips' ? { data: null, count: state.blockCount, error: state.blockCountError } : opts?.head && table === 'security_events' ? { data: null, count: usedIn ? (sev === 'high' ? state.blockedHigh : state.blockedWarn) : state.warnCount, error: null } : { data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
+    q.in = () => { usedIn = true; return q }
+    for (const k of ['is', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
+    q.eq = (col: string, val: unknown) => { if (opts?.head && table === 'security_events') { if (usedIn) sev = 'warn'; else state.eqCalls.push(`${col}:${String(val)}`) } return q }
+    q.gte = (col: string, val: string) => { if (opts?.head && table === 'security_blocked_ips') state.gteCalls.push(`${col}:${val}`); if (opts?.head && table === 'security_events' && col === 'severity') sev = 'high'; return q }
     for (const k of ['neq', 'not']) q[k] = (...args: string[]) => { state.filters.push(`${table} ${k}:${args.join(',')}`); return q }
     return q
   }, update: (row: Record<string, unknown>) => {
@@ -152,6 +157,23 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
     expect(state.eqCalls).toEqual(['severity:2', 'severity:2'])
     state.warnCount = 0
     state.eqCalls = []
+  })
+  it("'위험 등급' 카드는 차단된 접속지에서 나온 주의·위험 탐지 수도 따로 세어 보낸다 — 두 경로 동일, 차단 접속지가 없으면 0", async () => {
+    const url = new URL('http://x/')
+    type S = { summary: { blocked_warn: number; blocked_high: number } }
+    state.blockRows = []
+    const none = (await load({ parent: async () => ({ cmsRole: 'manager' }), url } as never)) as S
+    expect([none.summary.blocked_warn, none.summary.blocked_high]).toEqual([0, 0])
+    state.blockRows = [{ ip_address: '1.1.1.1' }, { ip_address: '1.1.1.1' }]
+    state.blockedWarn = 4
+    state.blockedHigh = 2
+    const first = (await load({ parent: async () => ({ cmsRole: 'manager' }), url } as never)) as S
+    const live = (await _loadLiveBlock('summary', url)) as S
+    expect([first.summary.blocked_warn, first.summary.blocked_high]).toEqual([4, 2])
+    expect([live.summary.blocked_warn, live.summary.blocked_high]).toEqual([4, 2])
+    state.blockRows = []
+    state.blockedWarn = 0
+    state.blockedHigh = 0
   })
   it('탐지 기록은 상세 보기에 필요한 항목까지 읽고, 회원 번호는 화면으로 보내지 않는다', async () => {
     await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)
