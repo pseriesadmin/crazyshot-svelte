@@ -23,6 +23,8 @@ export interface SecuritySummary {
   total: number
   unique_ips: number
   high_severity: number
+  /** 위험도 2(주의) 탐지 건수 — DB 요약은 3 이상만 세므로 앱이 따로 센다. 못 읽으면 0 */
+  warn_severity: number
   active_blocks: number
   auto_blocks: number
   by_category: Array<{ category: string; events: number; ips: number }>
@@ -222,7 +224,7 @@ const TEST_ALERT_ERROR: Record<string, string> = {
   no_admin: '서버 설정 오류입니다.',
 }
 
-const EMPTY_SUMMARY: SecuritySummary = { total: 0, unique_ips: 0, high_severity: 0, active_blocks: 0, auto_blocks: 0, by_category: [], top_signatures: [], top_ips: [], timeline: [] }
+const EMPTY_SUMMARY: SecuritySummary = { total: 0, unique_ips: 0, high_severity: 0, warn_severity: 0, active_blocks: 0, auto_blocks: 0, by_category: [], top_signatures: [], top_ips: [], timeline: [] }
 /** 집계 기간(시간) — 최대는 탐지 기록 보관 기간(14일)과 같다 */
 const PERIODS: Record<string, number> = { '24': 24, '168': 168, '336': 336 }
 /** 수동 차단 기간(분) — 0 = 해제할 때까지 */
@@ -255,8 +257,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     ])
     if (summaryRes.error) throw new Error(summaryRes.error.message)
     const summary: SecuritySummary = { ...EMPTY_SUMMARY, ...(summaryRes.data as Partial<SecuritySummary>) }
-    const allBlocks = await countBlocksSince(admin, hours)
-    if (allBlocks !== null) summary.auto_blocks = allBlocks
+    await applyAppCounts(admin, summary, hours)
     return {
       ...empty,
       summary,
@@ -286,10 +287,24 @@ export type LivePayload =
   | { block: 'alert'; alert: AlertPanel }
 
 /** 조회 기간 안에 걸린 차단 건수(자동+수동). 화면의 '자동 차단' 숫자가 수동 차단도 포함하도록 RPC 값 대신 쓴다. 못 읽으면 null → RPC 값 유지 */
-async function countBlocksSince(admin: NonNullable<ReturnType<typeof getGuardAdmin>>, hours: number): Promise<number | null> {
+async function countBlocksSince(admin: GuardAdmin, hours: number): Promise<number | null> {
   const since = new Date(Date.now() - hours * 3600_000).toISOString()
   const { count, error } = await admin.from('security_blocked_ips').select('id', { count: 'exact', head: true }).gte('blocked_at', since)
   return error ? null : (count ?? 0)
+}
+
+/** 조회 기간 안의 위험도 2(주의) 탐지 건수. '위험 등급' 카드가 주의·위험 두 구간을 함께 보이도록 쓴다(DB 요약의 high_severity 는 3 이상). 못 읽으면 null */
+async function countWarnSince(admin: GuardAdmin, hours: number): Promise<number | null> {
+  const since = new Date(Date.now() - hours * 3600_000).toISOString()
+  const { count, error } = await admin.from('security_events').select('id', { count: 'exact', head: true }).eq('severity', 2).gte('created_at', since)
+  return error ? null : (count ?? 0)
+}
+
+/** DB 요약에 앱이 따로 센 값(전체 차단 수·주의 탐지 수)을 얹는다. 둘 다 읽기 전용이고, 못 읽으면 요약 값을 그대로 둔다 */
+async function applyAppCounts(admin: GuardAdmin, summary: SecuritySummary, hours: number): Promise<void> {
+  const [blocks, warn] = await Promise.all([countBlocksSince(admin, hours), countWarnSince(admin, hours)])
+  if (blocks !== null) summary.auto_blocks = blocks
+  if (warn !== null) summary.warn_severity = warn
 }
 
 /** 블록 하나만 읽는다(읽기 전용). 권한 확인은 부르는 쪽(live/+server.ts)이 한다. 못 읽으면 null → 화면은 보던 값을 그대로 둔다 */
@@ -303,8 +318,7 @@ export async function _loadLiveBlock(block: LiveBlock, url: URL): Promise<LivePa
         const { data, error } = await admin.rpc('cms_security_summary', { p_hours: hours })
         if (error) throw new Error(error.message)
         const summary: SecuritySummary = { ...EMPTY_SUMMARY, ...(data as Partial<SecuritySummary>) }
-        const allBlocks = await countBlocksSince(admin, hours)
-        if (allBlocks !== null) summary.auto_blocks = allBlocks
+        await applyAppCounts(admin, summary, hours)
         return { block, summary }
       }
       case 'ips': {

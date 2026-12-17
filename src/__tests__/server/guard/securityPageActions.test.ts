@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   blockCountError: null as { message: string } | null,
   rpcAutoBlocks: undefined as number | undefined,
   gteCalls: [] as string[],
+  warnCount: 0 as number,
+  eqCalls: [] as string[],
   active: [] as unknown[],
   testOutcome: { sent: true } as { sent: boolean; reason?: string },
   settings: { enabled: true, autoBlock: true, blockThreshold: 100, windowMinutes: 10, blockMinutes: 60, allowIps: ['7.7.7.7'] },
@@ -25,8 +27,9 @@ const state = vi.hoisted(() => ({
 vi.mock('$lib/server/guard/instance', () => ({
   getGuardAdmin: () => ({ rpc: async (fn: string, args: Record<string, unknown>) => { state.rpcCalls.push([fn, args]); return { data: { total: 0, ...(state.rpcAutoBlocks === undefined ? {} : { auto_blocks: state.rpcAutoBlocks }) }, error: null } }, from: (table: string) => ({ select: (cols = '', opts?: { head?: boolean }) => {
     if (!opts?.head) state.columns[table] = cols
-    const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve(opts?.head && table === 'security_blocked_ips' ? { data: null, count: state.blockCount, error: state.blockCountError } : { data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
-    for (const k of ['in', 'eq', 'is', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
+    const q: Record<string, unknown> = { then: (f: (v: unknown) => unknown) => Promise.resolve(opts?.head && table === 'security_blocked_ips' ? { data: null, count: state.blockCount, error: state.blockCountError } : opts?.head && table === 'security_events' ? { data: null, count: state.warnCount, error: null } : { data: table === 'security_blocked_ips' ? state.blockRows : [], count: 0, error: null }).then(f) }
+    for (const k of ['in', 'is', 'order', 'limit', 'range', 'single', 'maybeSingle']) q[k] = () => q
+    q.eq = (col: string, val: unknown) => { if (opts?.head && table === 'security_events') state.eqCalls.push(`${col}:${String(val)}`); return q }
     q.gte = (col: string, val: string) => { if (opts?.head && table === 'security_blocked_ips') state.gteCalls.push(`${col}:${val}`); return q }
     for (const k of ['neq', 'not']) q[k] = (...args: string[]) => { state.filters.push(`${table} ${k}:${args.join(',')}`); return q }
     return q
@@ -137,6 +140,18 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
     state.rpcAutoBlocks = undefined
     state.blockCount = 0
     state.gteCalls = []
+  })
+  it("'위험 등급' 카드는 위험도 2(주의) 탐지 수를 따로 세어 요약에 실어 보낸다 — 처음 열 때와 자동 갱신 모두", async () => {
+    state.warnCount = 5
+    state.eqCalls = []
+    const url = new URL('http://x/')
+    const first = (await load({ parent: async () => ({ cmsRole: 'manager' }), url } as never)) as { summary: { warn_severity: number } }
+    const live = (await _loadLiveBlock('summary', url)) as { summary: { warn_severity: number } }
+    expect(first.summary.warn_severity).toBe(5)
+    expect(live.summary.warn_severity).toBe(5)
+    expect(state.eqCalls).toEqual(['severity:2', 'severity:2'])
+    state.warnCount = 0
+    state.eqCalls = []
   })
   it('탐지 기록은 상세 보기에 필요한 항목까지 읽고, 회원 번호는 화면으로 보내지 않는다', async () => {
     await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)
