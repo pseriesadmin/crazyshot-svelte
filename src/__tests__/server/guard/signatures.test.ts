@@ -20,6 +20,15 @@ describe('detectRequest', () => {
     expect(sigs({ path: '/%2e%65nv' })).toContain('probe_env_file')
     expect(sigs({ path: '/backup.sql' })).toContain('probe_backup_dump')
   })
+  it('AI 개발 도구 로그인 정보·구글 서비스 계정 파일 탐색 (2026-12-17 실제 시도)', () => {
+    for (const path of ['/.claude/.credentials.json', '/.claude', '/app/.claude/settings.json', '/%2eclaude/.credentials.json', '/service-account.json', '/config/service_account.json', '/serviceAccountKey.json']) {
+      expect(sigs({ path }), path).toEqual(['probe_cloud_creds'])
+    }
+    // 이름이 비슷한 정상 주소는 걸리지 않는다
+    for (const path of ['/claude', '/crazylog/view/claude-후기', '/products/x.claude', '/account', '/service-account', '/help/service-account.json-guide', '/manifest.json', '/cart/__data.json', '/account/__data.json']) {
+      expect(sigs({ path }), path).toEqual([])
+    }
+  })
   it('공격 문자열', () => {
     expect(sigs({ search: '?id=1 UNION SELECT password FROM users' })).toContain('inj_sql_union')
     expect(sigs({ search: "?q=' or 1=1 --" })).toContain('inj_sql_tautology')
