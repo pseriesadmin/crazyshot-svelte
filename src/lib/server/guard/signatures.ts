@@ -92,7 +92,7 @@ interface PathRule { signature: string; re: RegExp }
 const PROBE_RULES: PathRule[] = [
   { signature: 'probe_env_file', re: /(?:^|\/)\.env(?:\.|$|\/)/ },
   { signature: 'probe_git_dir', re: /(?:^|\/)\.(?:git|svn|hg)(?:\/|$)/ },
-  { signature: 'probe_cloud_creds', re: /(?:^|\/)\.(?:aws|ssh|docker|kube)(?:\/|$)|\/(?:id_rsa|credentials)$/ },
+  { signature: 'probe_cloud_creds', re: /(?:^|\/)\.(?:aws|ssh|docker|kube|claude)(?:\/|$)|\/(?:id_rsa|credentials|service[-_]?account(?:key|[-_]key)?\.json)$/ },
   { signature: 'probe_wordpress', re: /\/(?:wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php)/ },
   { signature: 'probe_db_admin', re: /\/(?:phpmyadmin|pma|adminer|myadmin)(?:\/|\.|$)/ },
   { signature: 'probe_php_script', re: /\.php\d?(?:$|\/)/ },
