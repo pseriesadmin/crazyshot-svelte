@@ -25,6 +25,9 @@ export interface SecuritySummary {
   high_severity: number
   /** 위험도 2(주의) 탐지 건수 — DB 요약은 3 이상만 세므로 앱이 따로 센다. 못 읽으면 0 */
   warn_severity: number
+  /** 차단된 접속지에서 나온 위험도 2(주의)·3(위험) 탐지 건수 — 위 두 값에 포함돼 있다. '위험 등급' 카드가 이 몫을 '차단' 구간으로 따로 보인다. 못 읽으면 0 */
+  blocked_warn: number
+  blocked_high: number
   active_blocks: number
   auto_blocks: number
   by_category: Array<{ category: string; events: number; ips: number }>
@@ -224,7 +227,7 @@ const TEST_ALERT_ERROR: Record<string, string> = {
   no_admin: '서버 설정 오류입니다.',
 }
 
-const EMPTY_SUMMARY: SecuritySummary = { total: 0, unique_ips: 0, high_severity: 0, warn_severity: 0, active_blocks: 0, auto_blocks: 0, by_category: [], top_signatures: [], top_ips: [], timeline: [] }
+const EMPTY_SUMMARY: SecuritySummary = { total: 0, unique_ips: 0, high_severity: 0, warn_severity: 0, blocked_warn: 0, blocked_high: 0, active_blocks: 0, auto_blocks: 0, by_category: [], top_signatures: [], top_ips: [], timeline: [] }
 /** 집계 기간(시간) — 최대는 탐지 기록 보관 기간(14일)과 같다 */
 const PERIODS: Record<string, number> = { '24': 24, '168': 168, '336': 336 }
 /** 수동 차단 기간(분) — 0 = 해제할 때까지 */
@@ -300,11 +303,25 @@ async function countWarnSince(admin: GuardAdmin, hours: number): Promise<number 
   return error ? null : (count ?? 0)
 }
 
-/** DB 요약에 앱이 따로 센 값(전체 차단 수·주의 탐지 수)을 얹는다. 둘 다 읽기 전용이고, 못 읽으면 요약 값을 그대로 둔다 */
+/** 조회 기간 안에 차단된 접속지에서 나온 위험도 2·3 탐지 건수. 차단 접속지가 없으면 0, 못 읽으면 null */
+async function countBlockedEventsSince(admin: GuardAdmin, hours: number): Promise<{ warn: number; high: number } | null> {
+  const since = new Date(Date.now() - hours * 3600_000).toISOString()
+  const { data, error } = await admin.from('security_blocked_ips').select('ip_address').gte('blocked_at', since).limit(200)
+  if (error) return null
+  const ips = [...new Set((data ?? []).map((r: { ip_address?: unknown }) => String(r.ip_address ?? '')).filter(Boolean))]
+  if (ips.length === 0) return { warn: 0, high: 0 }
+  const base = () => admin.from('security_events').select('id', { count: 'exact', head: true }).in('ip_address', ips).gte('created_at', since)
+  const [w, h] = await Promise.all([base().eq('severity', 2), base().gte('severity', 3)])
+  if (w.error || h.error) return null
+  return { warn: w.count ?? 0, high: h.count ?? 0 }
+}
+
+/** DB 요약에 앱이 따로 센 값(전체 차단 수·주의 탐지 수·차단 접속지의 탐지 수)을 얹는다. 모두 읽기 전용이고, 못 읽으면 요약 값을 그대로 둔다 */
 async function applyAppCounts(admin: GuardAdmin, summary: SecuritySummary, hours: number): Promise<void> {
-  const [blocks, warn] = await Promise.all([countBlocksSince(admin, hours), countWarnSince(admin, hours)])
+  const [blocks, warn, blocked] = await Promise.all([countBlocksSince(admin, hours), countWarnSince(admin, hours), countBlockedEventsSince(admin, hours)])
   if (blocks !== null) summary.auto_blocks = blocks
   if (warn !== null) summary.warn_severity = warn
+  if (blocked !== null) { summary.blocked_warn = blocked.warn; summary.blocked_high = blocked.high }
 }
 
 /** 블록 하나만 읽는다(읽기 전용). 권한 확인은 부르는 쪽(live/+server.ts)이 한다. 못 읽으면 null → 화면은 보던 값을 그대로 둔다 */

@@ -159,10 +159,13 @@
   // 보안 관제 상단 입체 원형 그래프 — 이미 읽은 집계값에서만 만든다(새 조회 없음)
   const RING_COLORS = ['var(--cs-purple-light)', 'var(--cs-info)', 'var(--cs-warning)', 'var(--cs-red-badge)', 'var(--cs-success)', 'var(--cs-purple-dark)', 'var(--cs-text-light)', 'var(--cs-purple)']
   const detectSegments = $derived(view.summary.by_category.map((c, i) => ({ label: CATEGORY_LABEL[c.category] ?? c.category, value: c.events, color: RING_COLORS[i % RING_COLORS.length] })))
-  // 위험 등급 카드 — 위험도 2(주의)와 3(위험) 두 구간을 함께 세어 보인다
+  // 위험 등급 카드 — 위험도 3(위험)에 더해, 차단된 접속지에서 나온 주의 탐지도 '위험' 구간에 넣는다(차단까지 간 공격이라서). 나머지 주의만 '주의' 구간. 합계는 그대로
+  const blockedWarn = $derived(Math.min(view.summary.blocked_warn, view.summary.warn_severity))
+  const warnOpen = $derived(view.summary.warn_severity - blockedWarn)
+  const riskHigh = $derived(view.summary.high_severity + blockedWarn)
   const riskSegments = $derived([
-    { label: '주의', value: view.summary.warn_severity, color: 'var(--cs-warning)' },
-    { label: '위험', value: view.summary.high_severity, color: 'var(--cs-red-badge)' },
+    { label: '주의', value: warnOpen, color: 'var(--cs-warning)' },
+    { label: '위험', value: riskHigh, color: 'var(--cs-red-badge)' },
   ])
   const riskCount = $derived(view.summary.warn_severity + view.summary.high_severity)
   const ratioPct = (part: number, whole: number): number => (whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0)
@@ -536,12 +539,12 @@
       <div class="ring-grid">
         {#if chartView === 'bars'}
           <CmsStatBars3D label="탐지된 징후" unit="건" centerValue={view.summary.total} segments={detectSegments} sub={`접속지 ${view.summary.unique_ips.toLocaleString()}곳`} />
-          <CmsStatBars3D label="위험 등급" unit="건" centerValue={riskCount} segments={riskSegments} max={view.summary.total} alert={view.summary.high_severity > 0} sub={`주의 ${view.summary.warn_severity.toLocaleString()}건 · 위험 ${view.summary.high_severity.toLocaleString()}건`} note={`전체 탐지의 ${ratioPct(riskCount, view.summary.total)}%`} />
-          <CmsStatBars3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-warning)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
+          <CmsStatBars3D label="위험 등급" unit="건" centerValue={riskCount} segments={riskSegments} max={view.summary.total} alert={riskHigh > 0} sub={`주의 ${warnOpen.toLocaleString()}건 · 위험 ${riskHigh.toLocaleString()}건`} note={`전체 탐지의 ${ratioPct(riskCount, view.summary.total)}%`} />
+          <CmsStatBars3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-red-badge)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
         {:else}
           <CmsStatRing3D label="탐지된 징후" unit="건" centerValue={view.summary.total} segments={detectSegments} sub={`접속지 ${view.summary.unique_ips.toLocaleString()}곳`} />
-          <CmsStatRing3D label="위험 등급" unit="건" centerValue={riskCount} segments={riskSegments} max={view.summary.total} alert={view.summary.high_severity > 0} sub={`주의 ${view.summary.warn_severity.toLocaleString()}건 · 위험 ${view.summary.high_severity.toLocaleString()}건`} note={`전체 탐지의 ${ratioPct(riskCount, view.summary.total)}%`} />
-          <CmsStatRing3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-warning)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
+          <CmsStatRing3D label="위험 등급" unit="건" centerValue={riskCount} segments={riskSegments} max={view.summary.total} alert={riskHigh > 0} sub={`주의 ${warnOpen.toLocaleString()}건 · 위험 ${riskHigh.toLocaleString()}건`} note={`전체 탐지의 ${ratioPct(riskCount, view.summary.total)}%`} />
+          <CmsStatRing3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-red-badge)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
         {/if}
       </div>
     </section>
