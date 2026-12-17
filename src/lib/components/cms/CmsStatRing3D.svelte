@@ -78,11 +78,15 @@
       return { ...s, i, ang: ((start + full / 2) / circ) * Math.PI * 2, len: ready ? Math.max(0, full - gap) : 0, start: start + gap / 2 }
     })
   })
-  // 가운데 숫자 크기 — 기본 76px(기존 25px의 3배 이상). 자리수가 늘어 홈 안에 안 들어가면 그 자리수에 맞춰 줄인다
+  // 가운데 숫자 크기 — 기본 76px(기존 25px의 3배 이상). 쉼표·단위까지 포함한 글자 폭이 안쪽 흰 원(돔)을 벗어나면 그 폭에 맞춰 줄인다
+  // 글자 폭은 숫자 폰트 기준 어림값(숫자 0.56em·쉼표 0.28em, 단위는 12px 글자 + 여백). 세어 올리는 중에는 흔들리지 않게 최종 값 기준으로 계산한다
   const numSize = (n: number): number => {
-    const digits = String(Math.round(n)).length
     const base = 76 * k
-    return digits <= 3 ? Math.round(base) : Math.floor((base * 3) / digits)
+    const text = Math.round(n).toLocaleString('ko-KR')
+    const em = [...text].reduce((sum, ch) => sum + (ch === ',' ? 0.28 : 0.56), 0)
+    const unitW = unit ? (unit.length * 12 + 2) * k : 0
+    const avail = 2 * (radius - thickness / 2 - 1) * 0.9 - unitW
+    return Math.max(Math.round(18 * k), Math.floor(Math.min(base, avail / em)))
   }
   const hotArc = $derived(hot !== null ? (arcs[hot] ?? null) : null)
   // 옆면(두께)이 비치는 방향 — 마우스 위치를 따라 조금씩 바뀐다(px, 화면 기준)
@@ -252,7 +256,9 @@
         </g>
       </svg>
 
-      <div class="sweep" aria-hidden="true" style:--sweep={segments[0]?.color ?? 'var(--cs-purple-light)'} style:--in="{bandIn}%" style:--out="{bandOut}%"></div>
+      {#if arcs.length > 0}
+        <div class="sweep" aria-hidden="true" style:--sweep={segments[0]?.color ?? 'var(--cs-purple-light)'} style:--in="{bandIn}%" style:--out="{bandOut}%"></div>
+      {/if}
 
       <div class="center">
         {#if hotArc}
