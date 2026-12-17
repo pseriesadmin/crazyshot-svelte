@@ -49,7 +49,8 @@ vi.mock('$lib/server/requireTrueSuperadmin', () => ({ requireTrueSuperadmin: asy
 vi.mock('$lib/server/getCmsRoleForAction', () => ({ getCmsRoleForAction: async () => state.role }))
 vi.mock('$lib/server/cmsAdminAuditLog', () => ({ insertCmsAdminAuditLog: async () => {} }))
 
-const { actions, load } = await import('../../../routes/cms/set/security/+page.server')
+const { actions, load, _loadLiveBlock } = await import('../../../routes/cms/set/security/+page.server')
+const { GET: liveGet } = await import('../../../routes/cms/set/security/live/+server')
 
 const locals = { safeGetSession: async () => ({ session: { user: { id: 'u1' } } }) }
 const ev = (fields: Record<string, string>, myIp = '1.1.1.1') => {
@@ -235,5 +236,35 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
       expect(r.canManage).toBe(cmsRole === 'superadmin')
       expect(state.filters.filter((f) => f.startsWith('security_bot_findings'))).toEqual([])
     }
+  })
+})
+
+describe('보안 관제 자동 갱신 조회(live) — 권한·입력 검증', () => {
+  const liveEv = (qs: string) => ({ url: new URL(`http://x/cms/set/security/live?${qs}`), locals }) as never
+  it('매니저 미만(파트너·비로그인)은 403, 알 수 없는 블록은 400', async () => {
+    for (const role of ['partner', null]) {
+      state.role = role
+      expect((await liveGet(liveEv('block=summary'))).status).toBe(403)
+    }
+    state.role = 'manager'
+    expect((await liveGet(liveEv('block=nope'))).status).toBe(400)
+    expect((await liveGet(liveEv(''))).status).toBe(400)
+  })
+  it('블록마다 그 블록 데이터만 돌려주고 캐시하지 않는다', async () => {
+    state.role = 'manager'
+    state.active = []
+    state.blockRows = []
+    const blocks = await liveGet(liveEv('block=blocks'))
+    expect(blocks.headers.get('cache-control')).toBe('no-store')
+    expect(await blocks.json()).toEqual({ block: 'blocks', blocks: [] })
+    const summary = (await (await liveGet(liveEv('block=summary&hours=168'))).json()) as { block: string; summary: { total: number } }
+    expect(summary.block).toBe('summary')
+    expect(summary.summary.total).toBe(0)
+    expect(state.rpcCalls).toContainEqual(['cms_security_summary', { p_hours: 168 }])
+  })
+  it('허용 목록 밖 기간은 24시간으로, 같은 블록 요청은 다른 블록을 읽지 않는다', async () => {
+    state.rpcCalls = []
+    await _loadLiveBlock('summary', new URL('http://x/?hours=9999'))
+    expect(state.rpcCalls).toEqual([['cms_security_summary', { p_hours: 24 }]])
   })
 })

@@ -272,6 +272,52 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   }
 }
 
+/** 자동 갱신 대상 블록 — 화면의 독립 집계·목록 단위. 설정 입력 폼은 입력 중인 값을 지키려고 제외한다 */
+export const _LIVE_BLOCKS = ['summary', 'ips', 'blocks', 'events', 'bot', 'alert'] as const
+export type LiveBlock = (typeof _LIVE_BLOCKS)[number]
+export type LivePayload =
+  | { block: 'summary'; summary: SecuritySummary }
+  | { block: 'ips'; topIps: PagedRows<TopIpRow> }
+  | { block: 'blocks'; blocks: BlockRow[] }
+  | { block: 'events'; events: PagedRows<RecentEvent> }
+  | { block: 'bot'; bot: BotPanel }
+  | { block: 'alert'; alert: AlertPanel }
+
+/** 블록 하나만 읽는다(읽기 전용). 권한 확인은 부르는 쪽(live/+server.ts)이 한다. 못 읽으면 null → 화면은 보던 값을 그대로 둔다 */
+export async function _loadLiveBlock(block: LiveBlock, url: URL): Promise<LivePayload | null> {
+  const admin = getGuardAdmin()
+  if (!admin) return null
+  const hours = PERIODS[url.searchParams.get('hours') ?? '24'] ?? 24
+  try {
+    switch (block) {
+      case 'summary': {
+        const { data, error } = await admin.rpc('cms_security_summary', { p_hours: hours })
+        if (error) throw new Error(error.message)
+        return { block, summary: { ...EMPTY_SUMMARY, ...(data as Partial<SecuritySummary>) } }
+      }
+      case 'ips': {
+        const topIps = await loadTopIps(admin, hours, parsePage(url.searchParams.get('ipPage')), parseSort(url.searchParams.get('ipSort'), IP_SORT_KEYS))
+        return topIps ? { block, topIps } : null
+      }
+      case 'blocks':
+        return { block, blocks: await loadBlocks(admin) }
+      case 'events':
+        return { block, events: await loadEvents(admin, parsePage(url.searchParams.get('evPage')), parseSort(url.searchParams.get('evSort'), EVENT_SORT_KEYS)) }
+      case 'bot': {
+        const bot = await loadBotPanel(admin)
+        return bot ? { block, bot } : null
+      }
+      case 'alert': {
+        const alert = await loadAlertPanel(admin)
+        return alert ? { block, alert } : null
+      }
+    }
+  } catch (err) {
+    console.error('[cms/set/security] 자동 갱신 조회 실패:', block, err instanceof Error ? err.message : 'unknown')
+    return null
+  }
+}
+
 async function gate(locals: App.Locals): Promise<{ admin: NonNullable<ReturnType<typeof getGuardAdmin>>; actorId: string } | { error: string }> {
   const admin = getGuardAdmin()
   if (!admin) return { error: '서버 설정 오류입니다.' }
