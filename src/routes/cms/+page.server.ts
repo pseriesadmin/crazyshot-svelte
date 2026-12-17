@@ -1,3 +1,4 @@
+import { hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import { redirect } from '@sveltejs/kit'
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
@@ -161,8 +162,24 @@ export const load: PageServerLoad = async ({ parent, fetch, locals }) => {
     ),
   }
 
+  // 보안관제 탭 배지 — 최근 24시간 탐지 요약: 위험 등급 건수가 있으면 그 건수(risk), 없으면 탐지된 징후 건수(signal). 매니저 이상만 조회, 실패하면 배지만 숨긴다(fail-soft)
+  let securityBadge: { kind: 'risk' | 'signal'; count: number } | null = null
+  if (hasSettingsAccess(cmsRole)) {
+    try {
+      const { data, error } = await admin.rpc('cms_security_summary', { p_hours: 24 })
+      if (!error && data && typeof data === 'object') {
+        const sum = data as { high_severity?: number; total?: number }
+        const high = Number(sum.high_severity ?? 0)
+        securityBadge = high > 0 ? { kind: 'risk', count: high } : { kind: 'signal', count: Number(sum.total ?? 0) }
+      }
+    } catch {
+      securityBadge = null
+    }
+  }
+
   return {
     cmsRole,
+    securityBadge,
     ganttWindow: { from: ganttFrom, to: ganttTo, rows: ganttRows ?? [] },
     subscriptionData,
     todayStats,

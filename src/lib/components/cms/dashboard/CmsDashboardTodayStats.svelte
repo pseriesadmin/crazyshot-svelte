@@ -1,8 +1,8 @@
 <script lang="ts">
   import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
   import type { KpiCardProps } from '$lib/components/cms/CmsKpiGrid.svelte'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
-  import CmsStatBars from '$lib/components/cms/CmsStatBars.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
 
   interface Props {
     stats: Record<string, number> | null
@@ -11,20 +11,14 @@
 
   let { stats, coupon }: Props = $props()
 
-  // 0~100 비율 계산 (분모 0 방어) — CmsStatRing.value는 반드시 비율값이어야 함(원시 카운트 금지)
-  function pct(numerator: number, denominator: number): number {
-    if (!denominator) return 0
-    return Math.max(0, Math.min(100, (numerator / denominator) * 100))
-  }
-
-  // ── 히어로: 원형 그래프 3종 + 막대비교 (cms-uiux.md §7-17 표준 패턴) ─────────
-  const utilizationPct = $derived(
-    stats ? pct(stats.rentals_out_count ?? 0, stats.product_total_count ?? 0) : 0,
-  )
-  const couponUsePct = $derived(pct(coupon.used, coupon.issued))
-  const newCustomerPct = $derived(
-    stats ? pct(stats.customers_new_today ?? 0, stats.customers_total ?? 0) : 0,
-  )
+  // ── 히어로: 3D 원형 그래프 3종 + 막대비교 (cms-3d-charts.md) ─────────────────
+  // 각 그래프 = 분자 건수가 분모 전체에서 차지하는 비율. 분모가 0이면 빈 링(가운데 숫자는 그대로 건수)
+  const utilizationCount = $derived(stats?.rentals_out_count ?? 0)
+  const utilizationTotal = $derived(stats?.product_total_count ?? 0)
+  const couponUsed = $derived(coupon.used)
+  const couponIssued = $derived(coupon.issued)
+  const newCustomerCount = $derived(stats?.customers_new_today ?? 0)
+  const customerTotal = $derived(stats?.customers_total ?? 0)
 
   const lifecycleBars = $derived(
     stats
@@ -168,36 +162,36 @@
     <div class="hero-stats">
       <div class="hero-rings">
         <div class="hero-ring">
-          <CmsStatRing
-            value={utilizationPct}
-            centerText={String(stats.rentals_out_count ?? 0)}
+          <CmsStatRing3D
+            segments={[{ label: '재고 가동률', value: utilizationTotal > 0 ? utilizationCount : 0, color: 'var(--cs-purple)' }]}
+            max={utilizationTotal}
+            centerValue={utilizationCount}
             label="재고 가동률"
-            tone="primary"
-            size={128}
+            size={168}
           />
         </div>
         <div class="hero-ring">
-          <CmsStatRing
-            value={couponUsePct}
-            centerText={String(coupon.used)}
+          <CmsStatRing3D
+            segments={[{ label: '쿠폰 사용률', value: couponIssued > 0 ? couponUsed : 0, color: 'var(--cs-info)' }]}
+            max={couponIssued}
+            centerValue={couponUsed}
             label="쿠폰 사용률"
-            tone="info"
-            size={128}
+            size={168}
           />
         </div>
         <div class="hero-ring">
-          <CmsStatRing
-            value={newCustomerPct}
-            centerText={String(stats.customers_new_today ?? 0)}
+          <CmsStatRing3D
+            segments={[{ label: '신규고객 비중', value: customerTotal > 0 ? newCustomerCount : 0, color: 'var(--cs-warning)' }]}
+            max={customerTotal}
+            centerValue={newCustomerCount}
             label="신규고객 비중"
-            tone="warn"
-            size={128}
+            size={168}
           />
         </div>
       </div>
       <div class="hero-bars">
         <div class="hero-bars-title">대여 라이프사이클 현황</div>
-        <CmsStatBars unit="건" items={lifecycleBars} />
+        <CmsStatBarsH3D unit="건" items={lifecycleBars} />
       </div>
     </div>
 
@@ -252,7 +246,8 @@
   .hero-rings {
     display: flex;
     gap: 24px;
-    flex: 0 0 auto;
+    flex: 1 1 0;
+    min-width: 0;
     padding-right: 24px;
     border-right: 1px solid var(--cs-surface-gray);
   }
@@ -261,6 +256,13 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  /* 3D 원형 그래프의 회색 카드 배경은 대시보드에서는 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+  .hero-ring :global(.s3d) {
+    background: transparent;
   }
 
   .hero-bars {
@@ -310,6 +312,8 @@
       flex-direction: column;
     }
     .hero-rings {
+      flex: none;
+      align-self: stretch;
       border-right: none;
       border-bottom: 1px solid var(--cs-surface-gray);
       padding-right: 0;

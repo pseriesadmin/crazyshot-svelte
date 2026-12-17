@@ -7,6 +7,7 @@
   import RentalDetailPanel from '$lib/components/cms/RentalDetailPanel.svelte'
   import CustomerChatButton from '$lib/components/cms/CustomerChatButton.svelte'
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
+  import CmsDatePicker from '$lib/components/cms/CmsDatePicker.svelte'
   import { contractSignRemainingSeconds, formatCountdown, isContractSignUrgent } from '$lib/utils/holdContractTimer'
   import type { PageData } from './$types'
   import type { RentalListRow } from './+page.server'
@@ -373,9 +374,9 @@
           bind:value={searchInput}
           onkeydown={(e) => e.key === 'Enter' && applyFilters()}
         />
-        <input class="date-in" type="date" bind:value={dateFrom} onchange={applyFilters} aria-label="대여 시작일 필터" />
+        <div class="date-in"><CmsDatePicker bind:value={dateFrom} onchange={() => applyFilters()} clearable placeholder="시작일" ariaLabel="대여 시작일 필터" /></div>
         <span class="date-sep">~</span>
-        <input class="date-in" type="date" bind:value={dateTo} onchange={applyFilters} aria-label="대여 종료일 필터" />
+        <div class="date-in"><CmsDatePicker bind:value={dateTo} onchange={() => applyFilters()} clearable placeholder="종료일" ariaLabel="대여 종료일 필터" minDate={dateFrom} /></div>
       </div>
 
       <div class="tb-tools">
@@ -400,7 +401,7 @@
          '전체'는 구분선으로 분리해 취소·환불·CS 는 파이프라인 밖의 종결 상태임을 색으로 구분(CMS 콤보버튼 표준 §7-12-A pill 적용) -->
     <!-- 2026-10-22(Stephen 지시): 칩을 패널 헤더 '단계 흐름 원형 배지'(RentalJourneyStepper slim)로 교체 — 원형 배지·화살표 크기 1.5배, 등장·팝·회전 호·글로·화살표 물결 모션 동일.
          글자는 기존 칩 폰트 토큰(--text-pc-script-12 / 700) 그대로. 숫자 카운터 요소·로직(chipCounts)은 기존 그대로 배지 우상단에 얹는다. -->
-    <div class="filter-nav" role="group" aria-label="예약·대여 상태 필터">
+    <div class="filter-nav" class:calm={selectedId != null} role="group" aria-label="예약·대여 상태 필터">
       {#each STATUS_FILTERS as f, i}
         {@const countKey = f.contractPending ? 'contract_pending' : f.value}
         {@const isActive = (data.status ?? '') === f.value && !!data.contractPending === !!f.contractPending}
@@ -693,6 +694,8 @@
     animation-delay: calc(var(--i, 0) * 70ms);
   }
   .nav-item.no-arrow { margin-right: 24px; }
+  /* 선택(1.5배) 배지가 들어갈 높이를 항상 확보 — 선택이 바뀌어도 줄 높이가 흔들리지 않는다 */
+  .nav-item { height: calc(var(--circle) * 1.5); }
   .nav-conn {
     flex: 0 0 auto; display: grid; place-items: center;
     width: var(--conn); height: var(--circle);
@@ -708,8 +711,8 @@
     position: relative;
     display: grid;
     place-items: center;
-    width: var(--circle);
-    height: var(--circle);
+    width: calc(var(--circle) * var(--k, 1));
+    height: calc(var(--circle) * var(--k, 1));
     padding: 0;
     border-radius: 50%;
     box-sizing: border-box;
@@ -718,17 +721,50 @@
     color: var(--cs-white);
     font: var(--text-pc-script-12);
     font-weight: 700;
+    font-size: calc(12px * var(--k, 1));
     text-align: center;
     white-space: nowrap;
     cursor: pointer;
-    transition: background 0.15s, color 0.15s, transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1); /* 호버 버블: 스프링 오버슈트(FloatingBar 버블 곡선 계열) */
+    transition: background 0.15s, color 0.15s, transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1), width 0.45s cubic-bezier(0.34, 1.3, 0.64, 1), height 0.45s cubic-bezier(0.34, 1.3, 0.64, 1), font-size 0.45s cubic-bezier(0.34, 1.3, 0.64, 1); /* 호버 버블: 스프링 오버슈트(FloatingBar 버블 곡선 계열) */
   }
-  .chip:hover { transform: scale(1.12); }
-  .chip:active { transform: scale(0.95); transition-duration: 0.15s, 0.15s, 0.15s; }
-  /* 글자(라벨·건수)는 버블 모션 제외(2026-10-22) — 같은 곡선으로 역배율을 걸어 글자 크기는 그대로 둔다 */
-  .chip-text, .chip-count { transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1); }
-  .chip:hover .chip-text, .chip:hover .chip-count { transform: scale(0.8929); }
-  .chip:active .chip-text, .chip:active .chip-count { transform: scale(1.0526); transition-duration: 0.15s; }
+  /* 원근감(2026-12-17): 배지를 위쪽에서 내려다본 듯 앞으로 살짝 눕힌다(원형 3D 그래프의 '살짝 위를 향한' 시점 응용). 호버하면 더 일어서며 떠오른다. */
+  /* 내비 모션(2026-12-17): 선택된 배지는 1.5배로 커지고 나머지는 20% 줄어든다(--s). 선택이 바뀌면 스프링으로 커졌다 줄어든다. */
+  /* 크기는 transform 확대가 아니라 실제 크기(width·height·글자 크기)를 --k 배로 바꾼다 — 확대 변환은 이미 그려진 글자를 늘려 흐리고 깨지지만, 실제 크기 변경은 글자를 매 순간 새로 그려 선명하다 */
+  /* 원근감 유지(2026-12-17): 위에서 내려다본 듯 앞으로 눕히고(--tilt) 호버하면 더 일어서며 떠오른다. 그 위에 아래 '구 형태 음영'을 얹어 입체감을 낸다. */
+  .chip { animation: chip-float 5s ease-in-out infinite; animation-delay: calc(var(--i, 0) * -0.6s); }
+  .chip.chip-active { --k: 1.5; }
+  .chip:hover { transform: translateY(-4px); }
+  .chip:active { transform: translateY(3px); transition-duration: 0.15s; }
+  /* 입체감·두께감(2026-12-17, Stephen 지시): 원형 3D 그래프의 '쌓은 층' 두께를 응용 — 아래로 1px씩 8층 쌓은 옆면(--edge → --edge-d로 점점 진하게) + 위 광택·좌측 하이라이트·아래 음영(안쪽 그림자) + 바닥 접지 그림자.
+     모두 정적 그림이라 구동 비용이 없다. 호버는 위로 떠오르고, 누르면 두께만큼 눌린다. 색 변경 규칙은 그대로. */
+  /* 두께감(2026-12-17, Stephen 재지시): 옆면은 '그 배지 자신의 색(--face)을 어둡게 한 같은 색 계열'로 아래 9px 연속해서 쌓는다 — 밝은 별색 테두리가 아니라 원기둥의 옆면처럼 이어져 보이게.
+     윗면은 구(球) 음영(왼쪽 위 하이라이트·오른쪽 아래 깊은 그림자)으로 볼록하게, 바닥엔 접지 그림자. 모두 정적 그림. 색 변경 규칙은 그대로. */
+  .chip { --face: var(--cs-purple); --k: 0.8; }
+  .chip-draft:not(.chip-active) { --face: color-mix(in srgb, var(--cs-purple) 22%, var(--cs-lilac)); }
+  .chip-after:not(.chip-active) { --face: var(--cs-surface-gray); }
+  .chip-refund:not(.chip-active) { --face: var(--cs-red); }
+  .chip-active { --face: var(--cs-white); }
+  /* 모든 배지에서 두께(옆면)·광택 그림자 제거 — 면 색만(2026-12-17, Stephen 지시) */
+  /* 고급 입체감(2026-12-17, Stephen 지시) — 소프트 입체: 오른쪽 아래 옅은 그늘 + 왼쪽 위 배경 쪽 흰 반사(바깥 그림자). 면 안쪽 가장자리의 흰 빛은 아웃라인처럼 보여 두지 않는다. 진한 그림자·두께 띠·테두리 없이 면이 배경에서 부드럽게 솟아오른 느낌 */
+  .chip {
+    --lift: 7px 9px 18px rgba(16, 11, 50, 0.14), -6px -6px 14px rgba(255, 255, 255, 0.95);
+    box-shadow: var(--lift), inset 0 -4px 8px rgba(16, 11, 50, 0.06);
+  }
+  .chip:hover { --lift: 9px 14px 24px rgba(16, 11, 50, 0.18), -6px -6px 14px rgba(255, 255, 255, 0.95); }
+  .chip:active { --lift: 3px 4px 8px rgba(16, 11, 50, 0.15), -3px -3px 8px rgba(255, 255, 255, 0.9); }
+  .chip::after { display: none; }
+  /* 호버로 배지 색이 바뀌면 옆면(두께)도 같은 색 계열로 따라 바뀐다 — 안 따라가면 옛 색 옆면이 새 색 배지를 둘러싼 아웃라인처럼 남는다 */
+  .chip:hover:not(.chip-active) { --face: var(--cs-purple-hover); }
+  .chip-refund:hover:not(.chip-active) { --face: var(--cs-red-badge); }
+  /* 윗면 광택 — 원형 3D 그래프 조각의 shine 그라데이션(아래는 어둡게, 위는 밝게)과 같은 값. 번짐·테두리 없음 */
+  .chip::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.3) 0%, rgba(255, 255, 255, 0) 50%, rgba(255, 255, 255, 0.55) 100%);
+  }
   .chip-text {
     position: relative; z-index: 1;
     display: flex; flex-direction: column; align-items: center;
@@ -744,36 +780,38 @@
   .chip-draft:hover:not(.chip-active) { background: var(--cs-purple-hover); color: var(--cs-white); }
   .chip-after:not(.chip-active) { background: var(--cs-surface-gray); color: var(--cs-purple); } /* 바탕(lilac)과 같아 안 보여 옅은 회색 토큰으로 변경 */
   /* 선택 — 패널 현재 단계와 동일: 흰 배경 + 회전 호 + 숨 쉬는 글로 */
-  .chip-active { background: var(--cs-white); color: var(--cs-purple-dark); animation: step-pop 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) 0.2s backwards; }
-  .chip-active::before {
-    content: '';
-    position: absolute;
-    inset: -9px; /* 호 두께 3px→6px에 맞춰 바깥으로 확장 */
-    border-radius: 50%;
-    background: conic-gradient(from 0deg, transparent 0 35%, var(--cs-purple-pale) 60%, var(--cs-purple-light) 100%);
-    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
-    mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
-    animation: step-orbit 2.2s linear infinite;
-    will-change: transform;
-    pointer-events: none;
+  .chip-active { background: var(--cs-white); color: var(--cs-purple-dark); } /* 커짐은 위 transform 스프링 전환(0.8→1.5)이 맡는다 — 예전 step-pop 애니메이션(0.7→1배)은 끝나는 순간 1.5배로 튀어 끊겨 보여 제거 */
+  /* 선택 배지 둘레를 도는 호(2026-12-17 복원, Stephen 지시) — 후광(번지는 링·그림자)은 없이 선명한 호 하나만 돈다 */
+  /* 도는 호의 입체화(2026-12-17, 원형 3D 그래프 응용): ① 정지한 홈(트랙) — 아래로 쌓인 두께 층 + 윗면 ② 그 위를 도는 빛(sweep) — 그래프의 conic 훑기 빛과 같은 방식 */
+  /* 선택 배지 원형 표면의 유리(글라스) 질감(2026-12-17, Stephen 지시): 속이 비치는 반투명 흰 면 + 뒤 배경 흐림(blur) + 표면을 비스듬히 훑고 지나가는 빛 줄(sheen) */
+  .chip.chip-active {
+    background: linear-gradient(145deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.42));
+    -webkit-backdrop-filter: blur(10px) saturate(1.5);
+    backdrop-filter: blur(10px) saturate(1.5);
+    box-shadow: var(--lift), inset 0 -4px 8px rgba(16, 11, 50, 0.06);
   }
-  .chip-active::after {
+  .chip-active::before {
     content: '';
     position: absolute;
     inset: 0;
     border-radius: 50%;
-    box-shadow: 0 0 0 8px color-mix(in srgb, var(--cs-purple) 14%, transparent);
-    animation: step-glow 3s ease-in-out 0.8s infinite backwards;
-    will-change: transform, opacity;
     pointer-events: none;
+    background:
+      radial-gradient(circle at 30% 22%, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 45%),
+      linear-gradient(115deg, transparent 38%, rgba(255, 255, 255, 0.95) 50%, transparent 62%) 0 0 / 260% 100% no-repeat;
+    animation: chip-glass-sheen 3.6s ease-in-out infinite;
+    will-change: background-position;
   }
+  @keyframes chip-glass-sheen { 0%, 12% { background-position: 0 0, 130% 0; } 55%, 100% { background-position: 0 0, -30% 0; } }
+  .filter-nav.calm .chip-active::before { animation-play-state: paused; will-change: auto; }
+  @media (prefers-reduced-motion: reduce) { .chip-active::before { animation: none; } }
   /* 건수 배지 — 원형 배지 우상단에 얹는다(호·글로보다 위) */
   .chip-count {
-    position: absolute; top: -4px; right: -6px; z-index: 2;
+    position: absolute; top: calc(-8px * var(--k, 1)); right: calc(-10px * var(--k, 1)); z-index: 2;
     display: inline-flex; align-items: center; justify-content: center;
-    min-width: 18px; height: 18px; padding: 0 5px;
+    min-width: calc(26px * var(--k, 1)); height: calc(26px * var(--k, 1)); padding: 0 calc(7px * var(--k, 1)); box-sizing: border-box;
     border-radius: var(--radius-full, 99px);
-    font: var(--text-pc-descript-10); line-height: 18px;
+    font: 700 15px/1 var(--font-en-d-din); font-size: calc(15px * var(--k, 1)); /* 숫자 전용 폰트 토큰 — 건수 가독성을 위해 10px → 15px(2026-12-17) */
     background: var(--cs-red-xlight); color: var(--cs-red);
   }
   .chip-count.is-empty { background: var(--cs-surface-gray); color: var(--cs-text-mid); }
@@ -781,8 +819,6 @@
   .chip-refund:not(.chip-active) { background: var(--cs-red); color: var(--cs-white); }
   .chip-refund:hover:not(.chip-active) { background: var(--cs-red-badge); }
   .chip-refund.chip-active { color: var(--cs-red); }
-  .chip-refund.chip-active::before { background: conic-gradient(from 0deg, transparent 0 35%, var(--cs-red-xlight) 60%, var(--cs-red) 100%); }
-  .chip-refund.chip-active::after { box-shadow: 0 0 0 5px color-mix(in srgb, var(--cs-red) 14%, transparent); }
 
   /* 선택 단계 오른쪽 화살표 물결 — 마스크(화살표 모양) 안의 줄무늬를 translateX 로만 이동(합성기 처리) */
   .wave-arrow {
@@ -803,13 +839,15 @@
     will-change: transform;
   }
   @keyframes wave-flow { to { transform: translateX(0); } }
+  /* 상세 패널이 열려 있는 동안은 끝없이 도는 모션(회전 호·글로·화살표 물결)을 멈춘다 — 모양은 그대로, 그래픽 구동만 중단 */
+  .filter-nav.calm .wave-strip { animation-play-state: paused; will-change: auto; }
   @keyframes step-in {
     0%   { opacity: 0; transform: translateY(22px) scale(0.8); }
     100% { opacity: 1; transform: translateY(0) scale(1); }
   }
   @keyframes step-pop {
-    0%   { transform: scale(0.7); }
-    100% { transform: scale(1); }
+    0%   { transform: perspective(460px) rotateX(28deg) scale(0.7); }
+    100% { transform: perspective(460px) rotateX(28deg) scale(1); }
   }
   @keyframes step-glow {
     0%, 100% { opacity: 0.9; transform: scale(1); }
@@ -817,11 +855,9 @@
   }
   @keyframes step-orbit { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) {
-    .nav-item, .nav-conn, .chip-active, .chip-active::before { animation: none; }
+    .nav-item, .nav-conn, .chip { animation: none; }
     .chip { transition: background 0.15s, color 0.15s; }
     .chip:hover, .chip:active { transform: none; }
-    .chip:hover .chip-text, .chip:hover .chip-count, .chip:active .chip-text, .chip:active .chip-count { transform: none; }
-    .chip-active::before, .chip-active::after { display: none; }
     .wave-strip { animation: none; transform: translateX(-25%); }
   }
 
@@ -981,16 +1017,8 @@
   }
 
   /* 통합(2026-10-22): 예약현황에서 옮겨온 기간 필터·금액·계약 배지·계약 잔여시간 스타일 */
-  .date-in {
-    background: var(--cs-white);
-    border: 1px solid #ECEBF4;
-    border-radius: var(--radius-sm);
-    padding: 10px 10px;
-    font: var(--text-pc-script-12);
-    color: var(--cs-text);
-    width: 130px;
-  }
-  .date-in:focus { outline: 2px solid var(--cs-focus-ring); outline-offset: -2px; border-color: var(--cs-focus-ring); }
+  /* 표준 달력 컴포넌트(CmsDatePicker)를 담는 칸 — 폭만 정한다 */
+  .date-in { width: 140px; flex-shrink: 0; }
   .date-sep { font: var(--text-pc-script-12); color: var(--cs-text-mid); }
   .amount { font-weight: 700; color: var(--cs-text); }
   .badge-remain-urgent { color: var(--cs-red); opacity: 1; }

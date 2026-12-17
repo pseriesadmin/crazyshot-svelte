@@ -2,9 +2,8 @@
   import { goto } from '$app/navigation'
   import { page } from '$app/stores'
   import type { PageData } from './$types'
-  import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
-  import CmsStatBars from '$lib/components/cms/CmsStatBars.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
 
   interface Props { data: PageData }
   let { data }: Props = $props()
@@ -129,25 +128,25 @@
     {@const topShare = totalUsers > 0 ? Math.round((topCount / totalUsers) * 100) : 0}
     <div class="hero-stats">
       <div class="hero-ring">
-        <CmsStatRing value={topShare} label="최대 세그먼트 점유율" tone="primary" size={140} />
+        <CmsStatRing3D segments={[{ label: '최대 세그먼트', value: totalUsers > 0 ? topCount : 0, color: 'var(--cs-purple)' }]} max={totalUsers} centerValue={topShare} unit="%" label="최대 세그먼트 점유율" size={168} />
       </div>
       <div class="hero-bars">
         <div class="hero-bars-title">세그먼트별 인원 분포</div>
-        <CmsStatBars unit="명" items={orderedSegments.map(key => ({
+        <CmsStatBarsH3D unit="명" items={orderedSegments.map(key => ({
           label: data.segmentLabels[key] ?? key,
           value: segmentMap[key]?.count ?? 0,
           tone: SEGMENT_TONE[key] ?? 'primary',
         }))} />
       </div>
+      <div class="hero-bars">
+        <div class="hero-bars-title">추적 현황{data.stats.last_refresh ? ` · 마지막 갱신 ${fmtDate(data.stats.last_refresh)}` : ' · 갱신 미실행'}</div>
+        <CmsStatBarsH3D items={[
+          { label: '추적 사용자',    value: data.stats.total_tracked_users ?? 0, tone: 'primary' },
+          { label: '최근 7일 이벤트', value: data.stats.total_events_7d ?? 0,      tone: 'info' },
+        ]} />
+      </div>
     </div>
   {/if}
-
-  <!-- KPI 카드 3종 -->
-  <CmsKpiGrid columns={3} cards={[
-    { label: '추적 사용자',    value: data.stats.total_tracked_users ?? 0, tone: 'primary' },
-    { label: '최근 7일 이벤트', value: data.stats.total_events_7d ?? 0,      tone: 'info' },
-    { label: '마지막 갱신',    value: data.stats.last_refresh ? fmtDate(data.stats.last_refresh) : '미실행', tone: 'neutral', size: 'sm' },
-  ]} />
 
   <!-- 세그먼트 카드 목록 -->
   <div class="seg-cards">
@@ -282,6 +281,8 @@
     flex: 0 0 auto; padding-right: 24px;
     border-right: 1px solid var(--cs-surface-gray);
   }
+  /* 3D 원형 그래프의 회색 카드 배경은 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+  .hero-ring :global(.s3d) { background: transparent; }
   .hero-bars { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 14px; }
   .hero-bars-title { font: var(--text-pc-body-14); font-weight: 700; color: var(--cs-text); }
 

@@ -6,6 +6,8 @@
   import type { SubRow } from './CmsDashboardSubscriptions.svelte'
   import type { RentalListRow } from '../../../../routes/cms/reservation/+page.server'
   import type { ChatSession } from '$lib/types/chat'
+  import CmsHomeTabBar from './CmsHomeTabBar.svelte'
+  import { page } from '$app/state'
 
   interface TopCannedResponse {
     canned_response_id: string
@@ -16,6 +18,7 @@
 
   interface DashboardData {
     cmsRole: string | null
+    securityBadge?: { kind: 'risk' | 'signal'; count: number } | null
     ganttWindow: { from: string; to: string; rows: RentalListRow[] }
     subscriptionData: { easy: SubRow[]; pop: SubRow[]; crazy: SubRow[] }
     todayStats: Record<string, number> | null
@@ -27,31 +30,15 @@
   interface Props { data: DashboardData }
   let { data }: Props = $props()
 
-  const TABS = [
-    { id: 'gantt' as const,        label: '예약승인 및 대여 일정' },
-    { id: 'consult' as const,      label: '상담목록카드 현황' },
-    { id: 'subscription' as const, label: '정기구독 현황' },
-    { id: 'today' as const,        label: '오늘 통계' },
-  ]
-
-  let activeTab = $state<'gantt' | 'consult' | 'subscription' | 'today'>('gantt')
+  const VALID_TABS = ['gantt', 'consult', 'subscription', 'today'] as const
+  type TabId = (typeof VALID_TABS)[number]
+  const requested = page.url.searchParams.get('tab')
+  let activeTab = $state<TabId>(VALID_TABS.find((t) => t === requested) ?? 'gantt')
 </script>
 
 <div class="dashboard-wrap">
-  <!-- 4개 탭 바 (analytics 페이지 .tab-bar/.tab-btn 패턴 동일 적용) -->
-  <div class="tab-bar">
-    {#each TABS as tab}
-      <button
-        class="tab-btn"
-        class:tab-active={activeTab === tab.id}
-        onclick={() => (activeTab = tab.id)}
-      >
-        {tab.label}
-      </button>
-    {/each}
-  </div>
+  <CmsHomeTabBar active={activeTab} cmsRole={data.cmsRole} securityBadge={data.securityBadge} onselect={(id) => (activeTab = id)} />
 
-  <!-- 각 탭 바디: Phase 1~4에서 실제 컴포넌트로 교체 예정 -->
   {#if activeTab === 'gantt'}
     <CmsDashboardGantt initial={data.ganttWindow} cmsRole={data.cmsRole} />
   {:else if activeTab === 'consult'}
@@ -73,30 +60,6 @@
     padding: 20px 24px 32px;
     display: flex;
     flex-direction: column;
-  }
-
-  /* analytics 페이지 .tab-bar/.tab-btn 패턴과 동일 */
-  .tab-bar {
-    display: flex;
-    gap: 4px;
-    margin-bottom: 20px;
-  }
-
-  .tab-btn {
-    padding: 6px 18px;
-    border: none;
-    border-radius: var(--cms-radius-sm);
-    background: transparent;
-    color: var(--cs-text-mid);
-    font: var(--text-pc-body-14);
-    cursor: pointer;
-    min-height: 34px;
-    transition: background 0.15s, color 0.15s;
-  }
-  .tab-btn:hover { background: rgba(59, 47, 138, 0.08); color: var(--cs-text); }
-  .tab-btn.tab-active {
-    background: var(--cs-white);
-    color: var(--cs-purple);
   }
 
 </style>

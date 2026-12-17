@@ -2,8 +2,10 @@
   // 보안 관제 — 외부 AI·자동화 공격 탐지 현황 · 차단 관리 · 설정. 열람 manager 이상, 차단·해제·설정은 마스터(superadmin)만.
   import { enhance } from '$app/forms'
   import { goto, invalidateAll } from '$app/navigation'
-  import { tick } from 'svelte'
-  import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
+  import { onMount, tick } from 'svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBars3D from '$lib/components/cms/CmsStatBars3D.svelte'
+  import CmsHomeTabBar from '$lib/components/cms/dashboard/CmsHomeTabBar.svelte'
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
@@ -11,10 +13,108 @@
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
   import type { PageData } from './$types'
-  import type { BotFindingRow, EventSortKey, IpSortKey, ListSort } from './+page.server'
+  import type { BotFindingRow, EventSortKey, IpSortKey, ListSort, LiveBlock, LivePayload } from './+page.server'
 
   interface Props { data: PageData }
   let { data }: Props = $props()
+
+  // 블록별 자동 갱신 — 집계·접속지·차단 목록·탐지 기록은 60초, 보안봇·경보 기록은 120초마다 그 블록만 다시 읽는다.
+  // 설정 입력 폼의 값(보안봇·경보 설정)은 덮어쓰지 않고, 탭이 숨겨져 있으면 멈추며, 정렬·쪽·펼친 줄은 그대로 둔다.
+  type Live = {
+    summary?: LivePayload & { block: 'summary' }
+    ips?: LivePayload & { block: 'ips' }
+    blocks?: LivePayload & { block: 'blocks' }
+    events?: LivePayload & { block: 'events' }
+    bot?: LivePayload & { block: 'bot' }
+    alert?: LivePayload & { block: 'alert' }
+  }
+  const LIVE_EVERY_MS: Record<LiveBlock, number> = { summary: 60_000, ips: 60_000, blocks: 60_000, events: 60_000, bot: 120_000, alert: 120_000 }
+  let live = $state<Live>({})
+  // 화면 데이터가 새로 들어오면(기간·쪽·정렬 이동, 저장 뒤 다시 읽기) 갱신분을 비우고, 그 전에 떠난 요청의 응답은 버린다
+  let liveGen = 0
+  $effect(() => {
+    void data
+    liveGen += 1
+    live = {}
+  })
+  /** 서버가 읽은 값 위에 자동 갱신분을 덮는다. 설정 폼에 쓰이는 값(enabled·alertEnabled·settings)은 항상 서버 렌더 값을 쓴다 */
+  const view = $derived({
+    ...data,
+    summary: live.summary?.summary ?? data.summary,
+    topIps: live.ips?.topIps ?? data.topIps,
+    blocks: live.blocks?.blocks ?? data.blocks,
+    events: live.events?.events ?? data.events,
+    bot: data.bot && live.bot ? { ...live.bot.bot, enabled: data.bot.enabled, alertEnabled: data.bot.alertEnabled } : data.bot,
+    alert: data.alert && live.alert ? { ...live.alert.alert, settings: data.alert.settings } : data.alert,
+  })
+
+  // 집계 그래프 보기 방식 — 원형 / 막대(선택은 이 브라우저에 기억)
+  type ChartView = 'ring' | 'bars'
+  const CHART_VIEW_KEY = 'cms.security.chartView'
+  let chartView = $state<ChartView>('ring')
+  function selectChartView(v: ChartView): void {
+    chartView = v
+    try {
+      localStorage.setItem(CHART_VIEW_KEY, v)
+    } catch {
+      // 저장소를 못 쓰는 환경 — 이번 방문에서만 적용
+    }
+  }
+  onMount(() => {
+    try {
+      const saved = localStorage.getItem(CHART_VIEW_KEY)
+      if (saved === 'ring' || saved === 'bars') chartView = saved
+    } catch {
+      // 저장소를 못 쓰는 환경 — 기본값(원형) 유지
+    }
+  })
+
+  onMount(() => {
+    const inFlight = new Set<LiveBlock>()
+    const lastAt: Record<LiveBlock, number> = { summary: Date.now(), ips: Date.now(), blocks: Date.now(), events: Date.now(), bot: Date.now(), alert: Date.now() }
+    async function refresh(block: LiveBlock): Promise<void> {
+      if (inFlight.has(block)) return
+      inFlight.add(block)
+      lastAt[block] = Date.now()
+      const gen = liveGen
+      const search = window.location.search
+      try {
+        const params = new URLSearchParams(search)
+        params.set('block', block)
+        const res = await fetch(`/cms/set/security/live?${params.toString()}`, { headers: { accept: 'application/json' } })
+        if (res.status !== 200) return
+        const payload = (await res.json()) as LivePayload
+        // 기다리는 사이 화면이 바뀌었으면(다른 기간·쪽·정렬, 저장 뒤 새 데이터) 오래된 응답은 쓰지 않는다
+        if (gen !== liveGen || search !== window.location.search || payload.block !== block) return
+        live = { ...live, [block]: payload }
+      } catch {
+        /* 네트워크 오류는 다음 주기에 다시 시도 — 보던 값은 그대로 둔다 */
+      } finally {
+        inFlight.delete(block)
+      }
+    }
+    const tick = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      for (const block of Object.keys(LIVE_EVERY_MS) as LiveBlock[]) {
+        // 화면 판 안의 오차(타이머 지터)를 감안해 주기의 90% 이상 지났으면 갱신
+        if (now - lastAt[block] >= LIVE_EVERY_MS[block] * 0.9) void refresh(block)
+      }
+    }, 15_000)
+    // 숨겨진 탭이 다시 보이면 주기가 지난 블록을 바로 갱신
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      for (const block of Object.keys(LIVE_EVERY_MS) as LiveBlock[]) {
+        if (now - lastAt[block] >= LIVE_EVERY_MS[block]) void refresh(block)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(tick)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  })
 
   const CATEGORY_LABEL: Record<string, string> = {
     probe: '숨은 경로 탐색',
@@ -35,7 +135,7 @@
   const ALERT_KIND_BADGE: Record<string, string> = { attack: 'badge-error', summary: 'badge-warn', test: 'badge-info' }
   /** 경보가 일부 관리자에게 닿지 못할 수 있는 상태 안내 */
   const alertWarnings = $derived.by(() => {
-    const s = data.alert?.status
+    const s = view.alert?.status
     if (!s) return [] as string[]
     const out: string[] = []
     if (s.recipients === 0) out.push('경보를 받을 매니저 이상 계정이 없습니다.')
@@ -49,13 +149,17 @@
     enabled: data.settings?.enabled ?? null,
     autoBlock: data.settings?.autoBlock ?? null,
     rateLimitEnabled: data.settings ? data.rateLimitEnabled : null,
-    alert: data.alert?.settings ?? null,
+    alert: view.alert?.settings ?? null,
   }))
   const SEVERITY_LABEL = ['정보', '낮음', '주의', '위험']
   const SEVERITY_BADGE = ['badge-info', 'badge-info', 'badge-warn', 'badge-error']
 
-  const maxCategory = $derived(Math.max(1, ...data.summary.by_category.map((c) => c.events)))
-  const maxTimeline = $derived(Math.max(1, ...data.summary.timeline.map((t) => t.events)))
+  const maxCategory = $derived(Math.max(1, ...view.summary.by_category.map((c) => c.events)))
+  const maxTimeline = $derived(Math.max(1, ...view.summary.timeline.map((t) => t.events)))
+  // 보안 관제 상단 입체 원형 그래프 — 이미 읽은 집계값에서만 만든다(새 조회 없음)
+  const RING_COLORS = ['var(--cs-purple-light)', 'var(--cs-info)', 'var(--cs-warning)', 'var(--cs-red-badge)', 'var(--cs-success)', 'var(--cs-purple-dark)', 'var(--cs-text-light)', 'var(--cs-purple)']
+  const detectSegments = $derived(view.summary.by_category.map((c, i) => ({ label: CATEGORY_LABEL[c.category] ?? c.category, value: c.events, color: RING_COLORS[i % RING_COLORS.length] })))
+  const ratioPct = (part: number, whole: number): number => (whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0)
 
   const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
   const kstSec = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
@@ -112,9 +216,9 @@
   const blkSorted = $derived.by(() => {
     const { key, desc } = blkSort
     // 해제할 때까지 차단(만료 없음)은 가장 늦은 기한으로 본다
-    const val = (b: (typeof data.blocks)[number]): string => (key === 'expiresAt' ? (b.endedAt ?? b.expiresAt ?? '9999') : (b[key] ?? ''))
+    const val = (b: (typeof view.blocks)[number]): string => (key === 'expiresAt' ? (b.endedAt ?? b.expiresAt ?? '9999') : (b[key] ?? ''))
     // 차단 중인 접속지가 항상 먼저, 끝난 차단은 그 아래
-    return [...data.blocks].sort((a, b) => Number(a.endedAt !== null) - Number(b.endedAt !== null) || val(a).localeCompare(val(b)) * (desc ? -1 : 1))
+    return [...view.blocks].sort((a, b) => Number(a.endedAt !== null) - Number(b.endedAt !== null) || val(a).localeCompare(val(b)) * (desc ? -1 : 1))
   })
   const blkTotalPages = $derived(Math.max(1, Math.ceil(blkSorted.length / BLOCK_PAGE_SIZE)))
   const blkPage = $derived(Math.min(blkPageWanted, blkTotalPages))
@@ -193,9 +297,9 @@
   const BOT_PAGE_SIZE = 10
   let botPageWanted = $state(1)
   let botRunning = $state(false)
-  const botTotalPages = $derived(Math.max(1, Math.ceil((data.bot?.findings.length ?? 0) / BOT_PAGE_SIZE)))
+  const botTotalPages = $derived(Math.max(1, Math.ceil((view.bot?.findings.length ?? 0) / BOT_PAGE_SIZE)))
   const botPage = $derived(Math.min(botPageWanted, botTotalPages))
-  const botRows = $derived((data.bot?.findings ?? []).slice((botPage - 1) * BOT_PAGE_SIZE, botPage * BOT_PAGE_SIZE))
+  const botRows = $derived((view.bot?.findings ?? []).slice((botPage - 1) * BOT_PAGE_SIZE, botPage * BOT_PAGE_SIZE))
 
   const submit: SubmitFunction = () => {
     return async ({ result, update }) => {
@@ -240,8 +344,8 @@
   let botDirty = $state(false)
   let alertDirty = $state(false)
   let defenseDirty = $state(false)
-  const botKey = $derived(JSON.stringify(data.bot ? [data.bot.enabled, data.bot.alertEnabled] : null))
-  const alertKey = $derived(JSON.stringify(data.alert?.settings ?? null))
+  const botKey = $derived(JSON.stringify(view.bot ? [view.bot.enabled, view.bot.alertEnabled] : null))
+  const alertKey = $derived(JSON.stringify(view.alert?.settings ?? null))
   const defenseKey = $derived(JSON.stringify([data.settings ?? null, data.rateLimitEnabled]))
 
   // 차단 목록 [해제] 드롭다운 — 목록이 가로로 잘리는 상자 안이라 화면 맨 위 층(popover)에 띄우고 버튼 아래에 맞춘다
@@ -399,11 +503,12 @@
 {/snippet}
 
 <div class="page-wrap">
+  <CmsHomeTabBar active="security" cmsRole={data.cmsRole ?? null} />
   <div class="sections">
     <section class="setting-section">
       <div class="section-head">
         <h2 class="section-title">보안 관제</h2>
-        <span class="section-badge">차단 중 {data.blocks.filter((b) => b.endedAt === null).length}곳</span>
+        <span class="section-badge">차단 중 {view.blocks.filter((b) => b.endedAt === null).length}곳</span>
       </div>
       {#each offWarnings as w (w)}
         <p class="error-bar" role="alert">{w}</p>
@@ -412,37 +517,47 @@
         {#each PERIODS as p (p.hours)}
           <button type="button" role="tab" aria-selected={data.hours === p.hours} class="filter-tab" class:active={data.hours === p.hours} onclick={() => selectPeriod(p.hours)}>{p.label}</button>
         {/each}
+        <div class="view-tabs" role="tablist" aria-label="그래프 보기">
+          <button type="button" role="tab" aria-selected={chartView === 'ring'} class="filter-tab" class:active={chartView === 'ring'} onclick={() => selectChartView('ring')}>원형</button>
+          <button type="button" role="tab" aria-selected={chartView === 'bars'} class="filter-tab" class:active={chartView === 'bars'} onclick={() => selectChartView('bars')}>막대</button>
+        </div>
       </div>
 
       {#if data.loadError}
         <p class="error-bar" role="alert">{data.loadError}</p>
       {/if}
 
-      <CmsKpiGrid columns={3} cards={[
-        { label: '탐지된 징후', value: data.summary.total.toLocaleString(), unit: '건', tone: 'primary', sub: `접속지 ${data.summary.unique_ips.toLocaleString()}곳` },
-        { label: '위험 등급', value: data.summary.high_severity.toLocaleString(), unit: '건', tone: data.summary.high_severity > 0 ? 'danger' : 'neutral', sub: '공격 도구·공격 문자열 등' },
-        { label: '자동 차단', value: data.summary.auto_blocks.toLocaleString(), unit: '건', tone: data.summary.auto_blocks > 0 ? 'warn' : 'neutral', sub: `현재 차단 중 ${data.summary.active_blocks.toLocaleString()}곳` },
-      ]} />
+      <div class="ring-grid">
+        {#if chartView === 'bars'}
+          <CmsStatBars3D label="탐지된 징후" unit="건" centerValue={view.summary.total} segments={detectSegments} sub={`접속지 ${view.summary.unique_ips.toLocaleString()}곳`} />
+          <CmsStatBars3D label="위험 등급" unit="건" centerValue={view.summary.high_severity} segments={[{ label: '위험 등급', value: view.summary.high_severity, color: 'var(--cs-red-badge)' }]} max={view.summary.total} alert={view.summary.high_severity > 0} sub="공격 도구·공격 문자열 등" note={`전체 탐지의 ${ratioPct(view.summary.high_severity, view.summary.total)}%`} />
+          <CmsStatBars3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-warning)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
+        {:else}
+          <CmsStatRing3D label="탐지된 징후" unit="건" centerValue={view.summary.total} segments={detectSegments} sub={`접속지 ${view.summary.unique_ips.toLocaleString()}곳`} />
+          <CmsStatRing3D label="위험 등급" unit="건" centerValue={view.summary.high_severity} segments={[{ label: '위험 등급', value: view.summary.high_severity, color: 'var(--cs-red-badge)' }]} max={view.summary.total} alert={view.summary.high_severity > 0} sub="공격 도구·공격 문자열 등" note={`전체 탐지의 ${ratioPct(view.summary.high_severity, view.summary.total)}%`} />
+          <CmsStatRing3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-warning)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
+        {/if}
+      </div>
     </section>
 
-    {#if data.bot}
+    {#if view.bot}
       <section class="setting-section">
         <div class="section-head alert-head">
           <h3 class="sub-title flat">보안봇</h3>
-          <span class="section-badge">확인 필요 {data.bot.openCount.toLocaleString()}건</span>
-          {#if data.bot.lastRun}<span class="bot-last">마지막 점검 {fmt(data.bot.lastRun.at)}{data.bot.lastRun.status === 'failed' ? ' · 실패' : data.bot.lastRun.status === 'partial' ? ' · 일부 실패' : ''}</span>{/if}
+          <span class="section-badge">확인 필요 {view.bot.openCount.toLocaleString()}건</span>
+          {#if view.bot.lastRun}<span class="bot-last">마지막 점검 {fmt(view.bot.lastRun.at)}{view.bot.lastRun.status === 'failed' ? ' · 실패' : view.bot.lastRun.status === 'partial' ? ' · 일부 실패' : ''}</span>{/if}
           {#if data.canManage}
             <form class="head-act" method="POST" action="?/botRun" use:enhance={submitBotRun}>
               <button type="submit" class="btn-mini on-white" disabled={botRunning}>{botRunning ? '점검 중…' : '지금 점검'}</button>
             </form>
           {/if}
         </div>
-        {#if !data.bot.enabled}
+        {#if !view.bot.enabled}
           <p class="error-bar" role="alert">정기 점검이 꺼져 있습니다.</p>
-        {:else if data.bot.stale}
+        {:else if view.bot.stale}
           <p class="error-bar" role="alert">정기 점검이 3시간 넘게 돌지 않았습니다.</p>
         {/if}
-        {#if data.bot.findings.length === 0}
+        {#if view.bot.findings.length === 0}
           <p class="no-data">확인할 항목이 없습니다.</p>
         {:else}
           <div class="rt-list">
@@ -479,8 +594,8 @@
           {/if}
         {/if}
         <form class="settings-form alert-form" method="POST" action="?/saveBotSettings" use:enhance={submit} use:trackDirty={{ key: botKey, set: (d) => (botDirty = d) }}>
-          <label class="check"><input type="checkbox" name="bot_enabled" checked={data.bot.enabled} disabled={!data.canManage} /> 1시간마다 정기 점검</label>
-          <label class="check"><input type="checkbox" name="bot_alert" checked={data.bot.alertEnabled} disabled={!data.canManage} /> 위험 등급이 새로 나오면 긴급 경보(푸시·문자) 발송</label>
+          <label class="check"><input type="checkbox" name="bot_enabled" checked={view.bot.enabled} disabled={!data.canManage} /> 1시간마다 정기 점검</label>
+          <label class="check"><input type="checkbox" name="bot_alert" checked={view.bot.alertEnabled} disabled={!data.canManage} /> 위험 등급이 새로 나오면 긴급 경보(푸시·문자) 발송</label>
           {#if data.canManage}
             <div class="form-actions"><button type="submit" class="btn-primary" disabled={!botDirty}>보안봇 설정 저장</button></div>
           {/if}
@@ -492,11 +607,11 @@
       <h3 class="sub-title">유형별 · 시간대별</h3>
       <div class="two-col">
         <div>
-          {#if data.summary.by_category.length === 0}
+          {#if view.summary.by_category.length === 0}
             <p class="no-data">탐지된 징후가 없습니다.</p>
           {:else}
             <ul class="bar-list">
-              {#each data.summary.by_category as c (c.category)}
+              {#each view.summary.by_category as c (c.category)}
                 <li class="bar-row">
                   <span class="bar-label">{CATEGORY_LABEL[c.category] ?? c.category}</span>
                   <span class="bar-track"><span class="bar-fill" style:width="{Math.max(3, (c.events / maxCategory) * 100)}%"></span></span>
@@ -507,17 +622,17 @@
           {/if}
         </div>
         <div>
-          {#if data.summary.timeline.length === 0}
+          {#if view.summary.timeline.length === 0}
             <p class="no-data">기록이 없습니다.</p>
           {:else}
             <div class="timeline" role="img" aria-label="시간대별 탐지 건수">
-              {#each data.summary.timeline as t (t.bucket)}
+              {#each view.summary.timeline as t (t.bucket)}
                 <span class="tl-col" title="{fmt(t.bucket, kstHour)} · {t.events}건">
                   <span class="tl-bar" class:high={t.high > 0} style:height="{Math.max(4, (t.events / maxTimeline) * 100)}%"></span>
                 </span>
               {/each}
             </div>
-            <p class="tl-axis"><span>{fmt(data.summary.timeline[0].bucket, kstHour)}</span><span>{fmt(data.summary.timeline[data.summary.timeline.length - 1].bucket, kstHour)}</span></p>
+            <p class="tl-axis"><span>{fmt(view.summary.timeline[0].bucket, kstHour)}</span><span>{fmt(view.summary.timeline[view.summary.timeline.length - 1].bucket, kstHour)}</span></p>
           {/if}
         </div>
       </div>
@@ -528,9 +643,9 @@
       {@render edges('ip', '위험 접속지 상위')}
       <div class="section-head list-head">
         <h3 class="sub-title flat">위험 접속지 상위</h3>
-        <span class="section-badge">{data.topIps.total.toLocaleString()}곳</span>
+        <span class="section-badge">{view.topIps.total.toLocaleString()}곳</span>
       </div>
-      {#if data.topIps.rows.length === 0}
+      {#if view.topIps.rows.length === 0}
         <p class="no-data">기간 내 탐지된 접속지가 없습니다.</p>
       {:else}
         <div class="rt-list">
@@ -542,7 +657,7 @@
             {@render sortHead('마지막 탐지', data.ipSort.key === 'last_at', data.ipSort.desc, () => sortIp('last_at'), 'wide-only')}
             <span></span>
           </div>
-          {#each data.topIps.rows as r (r.ip)}
+          {#each view.topIps.rows as r (r.ip)}
             <div class="rt-row ip-row">
               <span class="mono reason" title={r.ip}>{r.ip}</span>
               <span class="strong">{r.score}</span>
@@ -564,8 +679,8 @@
             </div>
           {/each}
         </div>
-        {#if data.topIps.totalPages > 1}
-          <CmsPagination page={data.topIps.page} totalPages={data.topIps.totalPages} onpage={(p) => goToPage('ipPage', p)} variant="bottom" ariaLabel="위험 접속지 페이지 탐색" />
+        {#if view.topIps.totalPages > 1}
+          <CmsPagination page={view.topIps.page} totalPages={view.topIps.totalPages} onpage={(p) => goToPage('ipPage', p)} variant="bottom" ariaLabel="위험 접속지 페이지 탐색" />
         {/if}
       {/if}
     </section>
@@ -574,9 +689,9 @@
       {@render edges('blk', '차단 목록')}
       <div class="section-head list-head">
         <h3 class="sub-title flat">차단 목록</h3>
-        <span class="section-badge">{data.blocks.length.toLocaleString()}곳</span>
+        <span class="section-badge">{view.blocks.length.toLocaleString()}곳</span>
       </div>
-      {#if data.blocks.length === 0}
+      {#if view.blocks.length === 0}
         <p class="no-data">차단한 접속지가 없습니다.</p>
       {:else}
         <div class="rt-list">
@@ -637,9 +752,9 @@
       {@render edges('ev', '최근 탐지 기록')}
       <div class="section-head list-head">
         <h3 class="sub-title flat">최근 탐지 기록</h3>
-        <span class="section-badge">{data.events.total.toLocaleString()}건</span>
+        <span class="section-badge">{view.events.total.toLocaleString()}건</span>
       </div>
-      {#if data.events.rows.length === 0}
+      {#if view.events.rows.length === 0}
         <p class="no-data">탐지 기록이 없습니다.</p>
       {:else}
         <div class="rt-list">
@@ -652,7 +767,7 @@
             {@render sortHead('경로', data.evSort.key === 'path', data.evSort.desc, () => sortEv('path'), 'wide-only')}
             <span></span>
           </div>
-          {#each data.events.rows as e (e.id)}
+          {#each view.events.rows as e (e.id)}
             <div class="rt-row ev-row">
               <span>{fmt(e.created_at, kstSec)}</span>
               <span class="mono reason" title={e.ip_address}>{e.ip_address}</span>
@@ -669,18 +784,18 @@
             {/if}
           {/each}
         </div>
-        {#if data.events.totalPages > 1}
-          <CmsPagination page={data.events.page} totalPages={data.events.totalPages} onpage={(p) => goToPage('evPage', p)} variant="bottom" ariaLabel="탐지 기록 페이지 탐색" />
+        {#if view.events.totalPages > 1}
+          <CmsPagination page={view.events.page} totalPages={view.events.totalPages} onpage={(p) => goToPage('evPage', p)} variant="bottom" ariaLabel="탐지 기록 페이지 탐색" />
         {/if}
       {/if}
     </section>
     </div>
 
-    {#if data.alert}
+    {#if view.alert}
       <section class="setting-section">
         <div class="section-head alert-head">
           <h3 class="sub-title flat">긴급 경보</h3>
-          {#if data.alert.status}<span class="section-badge">수신 {data.alert.status.recipients}명</span>{/if}
+          {#if view.alert.status}<span class="section-badge">수신 {view.alert.status.recipients}명</span>{/if}
           {#if data.canManage}
             <form class="head-act" method="POST" action="?/testAlert" use:enhance={submit}>
               <button type="submit" class="btn-mini on-white">내게 시험 발송</button>
@@ -690,12 +805,12 @@
         {#each alertWarnings as w (w)}
           <p class="error-bar" role="alert">{w}</p>
         {/each}
-        {#if data.alert.logs.length === 0}
+        {#if view.alert.logs.length === 0}
           <p class="no-data">발송된 경보가 없습니다.</p>
         {:else}
           <div class="rt-list">
             <div class="rt-row rt-head al-row"><span>시각</span><span>구분</span><span>유형</span><span>접속지</span><span>전달</span></div>
-            {#each data.alert.logs as a (a.id)}
+            {#each view.alert.logs as a (a.id)}
               <div class="rt-row al-row">
                 <span>{fmt(a.created_at)}</span>
                 <span><span class="badge {ALERT_KIND_BADGE[a.kind] ?? 'badge-info'}">{ALERT_KIND_LABEL[a.kind] ?? a.kind}</span></span>
@@ -707,11 +822,11 @@
           </div>
         {/if}
         <form class="settings-form alert-form" method="POST" action="?/saveAlertSettings" use:enhance={submit} use:trackDirty={{ key: alertKey, set: (d) => (alertDirty = d) }}>
-          <label class="check"><input type="checkbox" name="alert_enabled" checked={data.alert.settings.enabled} disabled={!data.canManage} /> 공격 의심 시 매니저 이상 전원에게 경보</label>
-          <label class="check"><input type="checkbox" name="alert_push" checked={data.alert.settings.push} disabled={!data.canManage} /> 푸시</label>
-          <label class="check"><input type="checkbox" name="alert_sms" checked={data.alert.settings.sms} disabled={!data.canManage} /> 문자</label>
+          <label class="check"><input type="checkbox" name="alert_enabled" checked={view.alert.settings.enabled} disabled={!data.canManage} /> 공격 의심 시 매니저 이상 전원에게 경보</label>
+          <label class="check"><input type="checkbox" name="alert_push" checked={view.alert.settings.push} disabled={!data.canManage} /> 푸시</label>
+          <label class="check"><input type="checkbox" name="alert_sms" checked={view.alert.settings.sms} disabled={!data.canManage} /> 문자</label>
           <div class="num-grid">
-            <label>같은 접속지 재경보 간격(분)<input class="field" type="number" name="alert_cooldown_minutes" min="10" max="1440" value={data.alert.settings.cooldownMinutes} disabled={!data.canManage} /></label>
+            <label>같은 접속지 재경보 간격(분)<input class="field" type="number" name="alert_cooldown_minutes" min="10" max="1440" value={view.alert.settings.cooldownMinutes} disabled={!data.canManage} /></label>
           </div>
           {#if data.canManage}
             <div class="form-actions"><button type="submit" class="btn-primary" disabled={!alertDirty}>경보 설정 저장</button></div>
@@ -750,6 +865,12 @@
   .sections { display: flex; flex-direction: column; gap: 32px; }
   .setting-section { background: var(--cs-white); border-radius: var(--cms-radius-lg); padding: 34px 32px; }
   .section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .ring-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  /* 한 그래프에 마우스를 올리면 옆 카드는 살짝 물러나 올린 쪽이 부각된다(스타일만 바뀜 — 스크립트·추가 계산 없음) */
+  .ring-grid:has(> :global(.raised)) > :global(:not(.raised)) {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
   .section-title { font: var(--text-pc-menu-kr-20); color: var(--cs-dark); margin: 0; }
   .sub-title { font: var(--text-pc-menu-kr-20); color: var(--cs-dark); margin: 0 0 18px; }
   .section-badge {
@@ -761,6 +882,7 @@
     padding: 8px 12px; font: var(--text-m-script-12); color: var(--cs-error); margin: 12px 0;
   }
   .no-data { text-align: center; padding: 32px 20px; font: var(--text-m-script-14); color: var(--cs-text-light); margin: 0; }
+  .view-tabs { display: flex; margin-left: auto; }
   .filter-row { display: flex; gap: 0; margin: 0 0 20px; border-bottom: 1px solid #ECEBF4; }
   .filter-tab {
     width: 96px; height: 40px; background: transparent; border: none; border-bottom: 2px solid transparent;
