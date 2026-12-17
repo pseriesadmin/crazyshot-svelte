@@ -14,7 +14,7 @@
 </script>
 
 <script lang="ts">
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
   import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
   import type { KpiCardProps } from '$lib/components/cms/CmsKpiGrid.svelte'
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
@@ -44,10 +44,6 @@
   // 비율 계산 (분모 0 방지)
   const total = $derived(buckets.easy.length + buckets.pop.length + buckets.crazy.length)
 
-  function pctOf(count: number, tot: number): number {
-    if (tot === 0) return 0
-    return Math.round((count / tot) * 100)
-  }
 
   // 티어별 월 예상액 합계
   const easyTotal  = $derived(buckets.easy.reduce((s, r) => s + r.monthly_price, 0))
@@ -106,30 +102,30 @@
   <!-- 원형 링 3개 가로 배치 -->
   <div class="rings-row">
     <div class="ring-item">
-      <CmsStatRing
-        value={pctOf(buckets.easy.length, total)}
-        centerText={String(buckets.easy.length)}
+      <CmsStatRing3D
+        segments={[{ label: `${TIER_LABEL.easy} 구독자`, value: total > 0 ? buckets.easy.length : 0, color: 'var(--cs-purple-dark)' }]}
+        max={total}
+        centerValue={buckets.easy.length}
         label="{TIER_LABEL.easy} 구독자"
-        tone="neutral"
-        size={140}
+        size={200}
       />
     </div>
     <div class="ring-item">
-      <CmsStatRing
-        value={pctOf(buckets.pop.length, total)}
-        centerText={String(buckets.pop.length)}
+      <CmsStatRing3D
+        segments={[{ label: `${TIER_LABEL.pop} 구독자`, value: total > 0 ? buckets.pop.length : 0, color: 'var(--cs-info)' }]}
+        max={total}
+        centerValue={buckets.pop.length}
         label="{TIER_LABEL.pop} 구독자"
-        tone="info"
-        size={140}
+        size={200}
       />
     </div>
     <div class="ring-item">
-      <CmsStatRing
-        value={pctOf(buckets.crazy.length, total)}
-        centerText={String(buckets.crazy.length)}
+      <CmsStatRing3D
+        segments={[{ label: `${TIER_LABEL.crazy} 구독자`, value: total > 0 ? buckets.crazy.length : 0, color: 'var(--cs-purple)' }]}
+        max={total}
+        centerValue={buckets.crazy.length}
         label="{TIER_LABEL.crazy} 구독자"
-        tone="primary"
-        size={140}
+        size={200}
       />
     </div>
   </div>
@@ -222,6 +218,11 @@
     align-items: center;
     justify-content: center;
     flex: 1;
+  }
+
+  /* 3D 원형 그래프의 회색 카드 배경은 대시보드에서는 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+  .ring-item :global(.s3d) {
+    background: transparent;
   }
 
   /* KPI 섹션 */

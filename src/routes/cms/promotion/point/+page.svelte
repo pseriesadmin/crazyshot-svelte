@@ -7,9 +7,8 @@
   import type { PageData, ActionData } from './$types'
   import type { EarnRule } from './+page.server'
   import CmsDatePicker from '$lib/components/cms/CmsDatePicker.svelte'
-  import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
-  import CmsStatBars from '$lib/components/cms/CmsStatBars.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
 
   let { data, form }: { data: PageData; form: ActionData } = $props()
 
@@ -180,28 +179,25 @@
 
     <div class="hero-stats">
       <div class="hero-ring">
-        <CmsStatRing value={data.stats.usage_rate} label="포인트 사용률" tone="primary" size={140} />
+        <CmsStatRing3D segments={[{ label: '사용된 포인트', value: Math.min(data.stats.total_used, data.stats.total_granted), color: 'var(--cs-purple)' }]} max={data.stats.total_granted} centerValue={Math.min(100, data.stats.usage_rate)} unit="%" label="포인트 사용률" size={168} />
       </div>
       <div class="hero-bars">
         <div class="hero-bars-title">발급 · 사용 · 만료 · 잔량 breakdown</div>
-        <CmsStatBars unit="P" items={[
+        <CmsStatBarsH3D unit="P" items={[
           { label: '총 발급',  value: data.stats.total_granted, tone: 'primary' },
           { label: '총 사용',  value: data.stats.total_used,    tone: 'info' },
           { label: '총 만료',  value: data.stats.total_expired, tone: 'danger' },
           { label: '현재 잔량', value: data.stats.total_balance, tone: 'primary' },
         ]} />
       </div>
+      <div class="hero-bars">
+        <div class="hero-bars-title">보유 · 이번 달 발급</div>
+        <CmsStatBarsH3D unit="P" items={[
+          { label: '평균 사용자 보유', value: data.stats.avg_user_balance, tone: 'neutral' },
+          { label: '이번 달 발급',     value: data.stats.monthly_issued,   tone: 'primary' },
+        ]} />
+      </div>
     </div>
-
-    <CmsKpiGrid columns={3} cards={[
-      { label: '총 발급 포인트',           value: data.stats.total_granted,      unit: 'P', tone: 'primary' },
-      { label: '총 사용 포인트',           value: data.stats.total_used,         unit: 'P', tone: 'info' },
-      { label: '현재 유통 잔량 (부채)',     value: data.stats.total_balance,      unit: 'P', tone: 'primary' },
-      { label: '총 만료 소멸',             value: data.stats.total_expired,      unit: 'P', tone: 'danger', size: 'sm' },
-      { label: '포인트 사용률',            value: data.stats.usage_rate, unit: '%', tone: 'info', size: 'sm', progress: data.stats.usage_rate },
-      { label: '평균 사용자 보유',         value: data.stats.avg_user_balance,   unit: 'P', tone: 'neutral', size: 'sm' },
-      { label: '이번 달 발급',             value: data.stats.monthly_issued,     unit: 'P', tone: 'primary', size: 'sm' },
-    ]} />
 
     {#if data.txRows.length > 0}
       <div class="section-title">최근 이력</div>
@@ -569,6 +565,8 @@
   flex: 0 0 auto; padding-right: 24px;
   border-right: 1px solid var(--cs-surface-gray);
 }
+/* 3D 원형 그래프의 회색 카드 배경은 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+.hero-ring :global(.s3d) { background: transparent; }
 .hero-bars { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 14px; }
 .hero-bars-title { font: var(--text-pc-body-14); font-weight: 700; color: var(--cs-text); }
 

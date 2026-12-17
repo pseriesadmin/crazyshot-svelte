@@ -1,5 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
   import type { PageData } from './$types'
 
   interface Props { data: PageData }
@@ -35,13 +36,19 @@
     return m[s] ?? s
   }
 
-  function gradeColorVar(grade: string | null): string {
+  // 구독 상품별 구독자 — 많은 순으로 한 패널에 3D 막대로(상품이 늘어도 카드가 줄줄이 늘어나지 않게)
+  function gradeTone(grade: string | null): 'info' | 'primary' | 'warn' | 'neutral' {
     const key = (grade ?? '').toUpperCase()
-    if (key === 'EASY')  return 'var(--cs-info)'
-    if (key === 'POP')   return 'var(--cs-purple)'
-    if (key === 'CRAZY') return 'var(--cs-orange)'
-    return 'var(--cs-text-light)'
+    if (key === 'EASY') return 'info'
+    if (key === 'POP') return 'primary'
+    if (key === 'CRAZY') return 'warn'
+    return 'neutral'
   }
+  const planBars = $derived(
+    [...data.planKpis]
+      .sort((a, b) => b.activeCount - a.activeCount)
+      .map((p) => ({ label: `${p.name} · ${p.monthly_price.toLocaleString()}원/월`, value: p.activeCount, tone: gradeTone(p.membership_grade) })),
+  )
 
   function paymentStatusLabel(s: string): string {
     return s === 'succeeded' ? '성공' : s === 'failed' ? '실패' : s
@@ -54,17 +61,13 @@
     <p class="page-sub">구독 중인 회원과 멤버십 이력을 관리합니다.</p>
   </div>
 
-  <!-- KPI 카드 — 등록된 활성 구독 상품 기준 동적 렌더 -->
-  <div class="kpi-row">
-    {#each data.planKpis as plan (plan.plan_id)}
-      <div class="kpi-card" style="border-top-color: {gradeColorVar(plan.membership_grade)}">
-        <span class="kpi-label">{plan.name} 구독자</span>
-        <span class="kpi-value">{plan.activeCount}명</span>
-        <span class="kpi-price">{plan.monthly_price.toLocaleString()}원/월</span>
-      </div>
-    {:else}
+  <!-- 구독 상품별 구독자 — 한 패널에 3D 가로 막대(많은 순) -->
+  <div class="plan-panel">
+    {#if planBars.length === 0}
       <div class="kpi-empty">등록된 활성 구독 상품이 없습니다.</div>
-    {/each}
+    {:else}
+      <CmsStatBarsH3D unit="명" items={planBars} />
+    {/if}
   </div>
 
   <!-- 안내 배너 -->
@@ -164,20 +167,10 @@
   .page-sub   { font: var(--text-pc-script-12); color: var(--cs-text-mid); margin: 0; }
 
   /* KPI */
-  .kpi-row { display: flex; gap: 12px; flex-wrap: wrap; }
-  .kpi-card {
-    flex: 1; min-width: 160px; background: var(--cs-white); border-radius: var(--cms-radius-sm);
-    padding: 16px; display: flex; flex-direction: column; gap: 4px;
-    box-shadow: 0px 1px 4px rgba(0,0,0,0.06);
-    border-top: 3px solid transparent;
-  }
-  .kpi-label { font: var(--text-pc-script-12); color: var(--cs-text-mid); }
-  .kpi-value { font: var(--text-pc-title-18); font-weight: 700; color: var(--cs-text); }
-  .kpi-price { font: var(--text-pc-descript-10); color: var(--cs-text-light); }
+  .plan-panel { background: var(--cs-white); border-radius: var(--cms-radius-lg); padding: 24px 28px; }
   .kpi-empty {
-    flex: 1; padding: 16px; text-align: center;
+    padding: 16px; text-align: center;
     color: var(--cs-text-light); font: var(--text-pc-script-12);
-    background: var(--cs-white); border-radius: var(--cms-radius-sm);
   }
 
   /* 정보 패널 */

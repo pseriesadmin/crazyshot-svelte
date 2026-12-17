@@ -978,7 +978,7 @@
     font: var(--text-pc-body-14);
     font-weight: 400;
     white-space: nowrap;
-    transition: filter 0.15s, transform 0.12s;
+    transition: filter 0.15s, transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s;
     text-align: left;
     min-height: 28px;
   }
@@ -1013,12 +1013,7 @@
     pointer-events: none;
   }
 
-  .gantt-bar:hover {
-    filter: brightness(0.88);
-    transform: scaleY(1.06);
-  }
-
-  /* 진행·대기·예정 막대의 미세한 2차원 입체감 — 위쪽 얇은 하이라이트 + 아래쪽 옅은 그림자(색은 상태색 위에 얹히는 반투명 흰색·남색뿐) */
+    /* 진행·대기·예정 막대의 미세한 2차원 입체감 — 위쪽 얇은 하이라이트 + 아래쪽 옅은 그림자(색은 상태색 위에 얹히는 반투명 흰색·남색뿐) */
   .gantt-bar.gantt-bar-live {
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.6),
@@ -1057,8 +1052,36 @@
     background: var(--cs-red-badge);
   }
 
-  .gantt-bar:active {
-    transform: scaleY(0.96);
+  /* ── 인터랙션 모션(2026-12-17) — 3D 그래프 막대와 같은 방식: 마우스를 올리면 막대가 살짝 기울며 떠오르고(두께 그림자 3겹), 누르면 눌린다.
+     움직임은 호버·클릭 순간에만 — 계속 도는 애니메이션은 없다. 색은 바꾸지 않고(반투명 남색 그림자만) 모든 상태색 막대에 공통 적용 */
+  .gantt-bar:hover,
+  .gantt-bar.gantt-bar-live:hover {
+    filter: none;
+    transform: perspective(420px) translateY(-2px) rotateX(7deg) scale(1.012);
+    z-index: 2;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.6),
+      0 1px 0 rgba(16, 11, 50, 0.22),
+      0 2px 0 rgba(16, 11, 50, 0.16),
+      0 3px 0 rgba(16, 11, 50, 0.1),
+      0 9px 10px -3px rgba(16, 11, 50, 0.32);
+  }
+  .gantt-bar:hover .gantt-bar-badge { transform: scale(1.1); }
+  .gantt-bar-badge { transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1); }
+
+  .gantt-bar:active,
+  .gantt-bar.gantt-bar-live:active {
+    transform: perspective(420px) translateY(1px) rotateX(2deg) scale(0.985);
+    transition-duration: 0.1s;
+    box-shadow:
+      inset 0 1px 2px rgba(16, 11, 50, 0.16),
+      0 1px 1px rgba(16, 11, 50, 0.1);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .gantt-bar, .gantt-bar-badge { transition: none; }
+    .gantt-bar:hover, .gantt-bar.gantt-bar-live:hover, .gantt-bar:active, .gantt-bar.gantt-bar-live:active { transform: none; }
+    .gantt-bar:hover .gantt-bar-badge { transform: none; }
   }
 
   /* 막대 안 2줄: 상품명(굵게) / 고객 · 상태 */

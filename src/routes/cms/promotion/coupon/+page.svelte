@@ -7,10 +7,9 @@
   import type { PageData, ActionData } from './$types'
   import type { Coupon } from '$lib/types/database'
   import CmsDatePicker from '$lib/components/cms/CmsDatePicker.svelte'
-  import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
   import CmsKpiCard from '$lib/components/cms/CmsKpiCard.svelte'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
-  import CmsStatBars from '$lib/components/cms/CmsStatBars.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
   import CouponDetailPanel from '$lib/components/cms/CouponDetailPanel.svelte'
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
 
@@ -240,27 +239,22 @@
     <!-- 히어로 통계: 전환율 게이지 + 발급/사용 breakdown 바 -->
     <div class="hero-stats">
       <div class="hero-ring">
-        <CmsStatRing value={data.stats.conversion_rate} label="쿠폰 사용 전환율" tone="primary" size={140} />
+        <CmsStatRing3D segments={[{ label: '사용된 쿠폰', value: data.stats.total_issued > 0 ? data.stats.total_used : 0, color: 'var(--cs-purple)' }]} max={data.stats.total_issued} centerValue={data.stats.conversion_rate} unit="%" label="쿠폰 사용 전환율" size={168} />
       </div>
       <div class="hero-bars">
         <div class="hero-bars-title">발급 · 사용 · 만료 breakdown</div>
-        <CmsStatBars unit="건" items={[
+        <CmsStatBarsH3D unit="건" items={[
           { label: '총 발급',  value: data.stats.total_issued,  tone: 'primary' },
           { label: '현재 활성', value: data.stats.total_active,  tone: 'info' },
           { label: '누적 사용', value: data.stats.total_used,    tone: 'primary' },
           { label: '만료',    value: data.stats.total_expired, tone: 'danger' },
         ]} />
       </div>
+      <div class="hero-amount">
+        <div class="hero-bars-title">총 할인 제공액</div>
+        <div class="hero-amount-value">{data.stats.total_discount_amount.toLocaleString('ko-KR')}<span class="hero-amount-unit">원</span></div>
+      </div>
     </div>
-
-    <CmsKpiGrid columns={3} cards={[
-      { label: '총 발급 수',        value: data.stats.total_issued,  tone: 'primary' },
-      { label: '현재 활성',         value: data.stats.total_active,  tone: 'info' },
-      { label: '누적 사용',         value: data.stats.total_used,    tone: 'primary', size: 'sm' },
-      { label: '만료 수',           value: data.stats.total_expired, tone: 'danger', size: 'sm' },
-      { label: '총 할인 제공액',    value: data.stats.total_discount_amount, unit: '원', tone: 'info', size: 'sm' },
-      { label: '쿠폰 사용 전환율',  value: data.stats.conversion_rate, unit: '%', tone: 'primary', size: 'sm', progress: data.stats.conversion_rate },
-    ]} />
 
     {#if data.expiringSoon.length > 0}
       <div class="expire-section">
@@ -613,6 +607,19 @@
   padding-right: 24px;
   border-right: 1px solid var(--cs-surface-gray);
 }
+/* 3D 원형 그래프의 회색 카드 배경은 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+.hero-ring :global(.s3d) { background: transparent; }
+/* 총 할인 제공액 — 숫자 전용 폰트 + 겹친 그림자 두께(상담 대시보드 '전체 상담 세션' 숫자와 같은 입체 숫자) */
+.hero-amount { flex: 0 0 auto; min-width: 190px; display: flex; flex-direction: column; justify-content: center; gap: 14px; padding-left: 24px; border-left: 1px solid var(--cs-surface-gray); perspective: 600px; }
+.hero-amount-value {
+  font-family: var(--font-en-d-din); font-weight: 700; font-size: 40px; line-height: 1.1; color: var(--cs-text);
+  font-variant-numeric: tabular-nums; display: inline-block; transform-origin: 0% 70%;
+  text-shadow: 1px 1px 0 color-mix(in srgb, var(--cs-purple-light) 80%, #ffffff), 2px 2px 0 color-mix(in srgb, var(--cs-purple-light) 65%, #ffffff), 3px 3px 0 color-mix(in srgb, var(--cs-purple-light) 50%, #ffffff), 4px 7px 8px rgba(16, 11, 50, 0.22);
+  transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.hero-amount:hover .hero-amount-value { transform: translateZ(40px) rotateX(-10deg) rotateY(12deg) scale(1.12); }
+.hero-amount-unit { font-size: 18px; margin-left: 4px; }
+@media (prefers-reduced-motion: reduce) { .hero-amount-value { transition: none; } }
 .hero-bars {
   flex: 1;
   min-width: 0;

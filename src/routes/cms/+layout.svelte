@@ -221,7 +221,8 @@
   let mainMenus = $derived<MainMenu[]>(
     CMS_MENUS.flatMap((main) => {
       const subMenus = main.subMenus
-        .filter((sub) => !!sub.href && hasMenuAccess(data.cmsRole ?? '', data.menuPermissionOverrides, sub.menu_key))
+        // 보안관제는 설정 서브탭에서 빼고 홈 대시보드 탭 줄로 옮겼다(2026-12-17) — 접근권한 항목(settings.security)은 그대로 둔다
+        .filter((sub) => sub.menu_key !== 'settings.security' && !!sub.href && hasMenuAccess(data.cmsRole ?? '', data.menuPermissionOverrides, sub.menu_key))
         .map((sub) => ({ label: sub.label, href: sub.href as string }))
 
       const mainAccessible = main.href
@@ -236,6 +237,7 @@
   function resolveActiveMenuId(pathname: string): string {
     if (pathname === '/cms') return 'dashboard'
     if (pathname.startsWith('/cms/promotion')) return 'promotion'
+    if (pathname.startsWith('/cms/set/security')) return 'dashboard'
     if (pathname.startsWith('/cms/set'))       return 'settings'
     if (pathname.startsWith('/cms/codes'))    return 'settings'
     if (pathname.startsWith('/cms/accounts')) return 'settings'

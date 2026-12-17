@@ -272,6 +272,7 @@
     100% { transform: translateY(0) scale(1) rotate(0deg); }
   }
 
+  /* 3D 구슬 — 상담 탭 구슬·3D 원형 그래프와 같은 돔 면(위 하이라이트·아래 음영·바닥 그림자). 아이콘(ChatIcon)은 그대로 두고 그 위에 광택·음영만 얹는다 */
   .fab-btn {
     background: none;
     border: none;
@@ -281,34 +282,51 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: transform 0.15s;
-    filter: drop-shadow(0 4px 10px rgba(16, 11, 50, 0.22));
+    border-radius: 50%;
+    transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+    box-shadow: 0 10px 12px -4px rgba(16, 11, 50, 0.4), 0 3px 4px rgba(16, 11, 50, 0.18);
     position: relative;
     z-index: 1;
     touch-action: none;
     user-select: none;
   }
-  .fab-btn:hover  { transform: scale(1.07); }
-  .fab-btn:active { transform: scale(0.95); cursor: grabbing; }
+  .fab-btn::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    background: radial-gradient(circle at 34% 22%, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0) 46%);
+    box-shadow: inset 0 3px 4px rgba(255, 255, 255, 0.45), inset 0 -7px 9px -2px rgba(16, 11, 50, 0.45);
+  }
+  .fab-btn:hover  { transform: translateY(-2px); }
+  .fab-btn:active { transform: scale(0.95); cursor: grabbing; transition-duration: 0.1s; }
 
+  /* 미읽음 수량 — 상담 탭 3D 숫자 배지와 같은 알약(위 광택·아래 음영·겹친 두께·바닥 그림자·살짝 기울임), 숫자 전용 폰트 */
   .unread-badge {
     position: absolute;
-    top: -5px;
-    right: -5px;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 4px;
+    top: -9px;
+    right: -11px;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
     border-radius: var(--radius-full, 999px);
     background: var(--cs-red-badge, #FF3535);
     color: var(--cs-white, #fff);
-    border: 1.5px solid var(--cs-white, #fff);
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 15px;
-    text-align: center;
+    font: 700 12px/1 var(--font-en-d-din);
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 1px rgba(120, 10, 10, 0.5);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     pointer-events: none;
     box-sizing: border-box;
-    z-index: 1;
+    z-index: 2;
+    box-shadow:
+      inset 0 3px 4px -2px rgba(255, 255, 255, 0.9),
+      inset 0 -4px 5px -2px rgba(16, 11, 50, 0.3),
+      0 1px 0 #d92b2b, 0 2px 0 #d92b2b, 0 3px 0 #a51d1d,
+      0 6px 6px -3px rgba(16, 11, 50, 0.4);
   }
 
   .ripple {

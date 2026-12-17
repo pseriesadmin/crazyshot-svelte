@@ -11,9 +11,12 @@
     // 않아 CMS 화면에서는 쓸 수 없었다. 그대로 통과시키기만 함(로직 신규 작성 없음).
     minDate?: string
     onchange?: (iso: string) => void
+    // 목록 필터처럼 '날짜 없음'으로 되돌려야 하는 화면용 — 선택된 값이 있을 때만 ✕(close-red)로 지운다(기본 꺼짐, 기존 사용처 무변경)
+    clearable?: boolean
+    ariaLabel?: string
   }
 
-  let { value = $bindable(''), name = '', placeholder = '날짜 선택', disablePast = false, minDate = '', onchange }: Props = $props()
+  let { value = $bindable(''), name = '', placeholder = '날짜 선택', disablePast = false, minDate = '', onchange, clearable = false, ariaLabel = '' }: Props = $props()
 
   let open = $state(false)
   let triggerEl = $state<HTMLButtonElement | null>(null)
@@ -126,6 +129,7 @@
     onclick={() => open = !open}
     aria-haspopup="true"
     aria-expanded={open}
+    aria-label={ariaLabel || undefined}
   >
     <span class="dp-value" class:dp-placeholder={!value}>
       {value ? displayValue(value) : placeholder}
@@ -134,6 +138,9 @@
       <path d="M1 1L5 5L9 1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
   </button>
+  {#if clearable && value}
+    <button type="button" class="dp-clear" aria-label="날짜 지우기" onclick={() => { value = ''; open = false; onchange?.('') }}>✕</button>
+  {/if}
 
   {#if open}
     <div class="dp-popup" role="dialog" aria-label="날짜 선택" use:positionPopup>
@@ -179,6 +186,9 @@
     flex: 1;
   }
   .dp-placeholder { color: var(--cs-text-placeholder); }
+  /* 지우기 — close-red 표준: ✕ 문자, 배경 없음, hover 시 레드(오른쪽 화살표 왼쪽에 겹쳐 둔다) */
+  .dp-clear { position: absolute; top: 50%; right: 28px; transform: translateY(-50%); width: 20px; height: 20px; padding: 0; border: none; background: transparent; color: var(--cs-text-mid); font-size: 12px; line-height: 1; cursor: pointer; }
+  .dp-clear:hover { color: var(--cs-red-badge); }
 
   .dp-chevron {
     color: var(--cs-text-mid);

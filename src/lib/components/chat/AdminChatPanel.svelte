@@ -1703,9 +1703,23 @@
           class:active={filterTab === tab}
           onclick={() => filterTab = tab}
           aria-selected={filterTab === tab}
+          aria-label={STATUS_LABEL[tab]}
         >
-          {STATUS_LABEL[tab]}
-          <span class="tab-count" class:count-open={tab === 'open'} class:count-etc={tab !== 'open'}>{listSource.filter(s => s.status === tab).length}</span>
+          <!-- 글자 제목 대신 3D 구슬(오브) 안의 상태 글리프: 진행중=전파 파동 / 대기=일시정지 / 종료=체크 -->
+          <span class="tab-orb tab-orb-{tab}">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              {#if tab === 'open'}
+                <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+                <path class="wave w1" d="M7.6 7.6a6.2 6.2 0 0 0 0 8.8M16.4 7.6a6.2 6.2 0 0 1 0 8.8"/>
+                <path class="wave w2" d="M4.6 4.6a10.4 10.4 0 0 0 0 14.8M19.4 4.6a10.4 10.4 0 0 1 0 14.8"/>
+              {:else if tab === 'pending'}
+                <path d="M9 6.5v11M15 6.5v11" stroke-width="3"/>
+              {:else}
+                <path d="M6.5 12.6l3.8 3.8 7.2-8.2" stroke-width="2.8"/>
+              {/if}
+            </svg>
+          </span>
+          {#key listSource.filter(s => s.status === tab).length}<span class="tab-count" class:count-open={tab === 'open'} class:count-etc={tab !== 'open'}>{listSource.filter(s => s.status === tab).length}</span>{/key}
         </button>
       {/each}
     </div>
@@ -2447,45 +2461,101 @@
     flex-shrink: 0;
     background: var(--cs-white);
     margin: 20px 0;
+    perspective: 700px;
   }
 
   .filter-tab {
+    position: relative;
     flex: 1;
     background: transparent;
     border: none;
-    border-bottom: 2px solid transparent;
-    padding: 10px 4px;
-    font: var(--text-pc-title-16);
+    padding: 6px 4px 10px;
     color: var(--cs-text-mid);
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    min-height: 44px;
-    transition: color 0.15s, border-color 0.15s;
-  }
-  .filter-tab.active {
-    color: var(--cs-purple);
-    border-bottom-color: var(--cs-purple);
-    font-weight: 700;
-    background: var(--cs-lilac);
-    border-radius: var(--radius-sm);
+    min-height: 64px;
   }
 
+  /* 3D 구슬 — 3D 원형 그래프와 같은 돔 면(위 하이라이트·아래 음영·바닥 그림자). 안 선택: 옅은 구슬 + 색 글리프 / 선택: 색 구슬 + 흰 글리프로 떠오름 */
+  .tab-orb {
+    --c: var(--cs-purple);
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--c);
+    background: radial-gradient(circle at 34% 24%, #ffffff 0%, color-mix(in srgb, var(--c) 10%, var(--cs-lilac)) 55%, color-mix(in srgb, var(--c) 22%, var(--cs-lilac)) 100%);
+    box-shadow:
+      inset 0 3px 4px rgba(255, 255, 255, 0.95),
+      inset 0 -5px 7px -2px color-mix(in srgb, var(--c) 35%, transparent),
+      0 5px 6px -2px rgba(16, 11, 50, 0.22);
+    transform: scale(0.88);
+    transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.25s, color 0.25s, box-shadow 0.25s;
+  }
+  .tab-orb-pending { --c: var(--cs-warning); }
+  .tab-orb-closed  { --c: var(--cs-text-mid); }
+  .filter-tab:hover .tab-orb { transform: scale(0.98) translateY(-2px); }
+  .filter-tab.active .tab-orb {
+    color: var(--cs-white);
+    background: radial-gradient(circle at 34% 24%, color-mix(in srgb, var(--c) 55%, #ffffff) 0%, var(--c) 52%, color-mix(in srgb, var(--c) 72%, #000000) 100%);
+    box-shadow:
+      inset 0 4px 5px rgba(255, 255, 255, 0.55),
+      inset 0 -7px 9px -2px rgba(16, 11, 50, 0.32),
+      0 9px 10px -4px color-mix(in srgb, var(--c) 60%, #100b32);
+    transform: scale(1.1) translateY(-1px);
+  }
+  .filter-tab:active .tab-orb { transform: scale(0.94); transition-duration: 0.1s; }
+  /* 진행중 파동 — 선택된 상태에서만 부드럽게 번졌다 사라진다(다른 상태·비선택은 정지) */
+  .tab-orb .wave { opacity: 0.9; }
+  .filter-tab.active .tab-orb-open .wave { animation: orb-wave 1.8s ease-out infinite; }
+  .filter-tab.active .tab-orb-open .w2 { animation-delay: 0.6s; }
+  @keyframes orb-wave { 0% { opacity: 0; } 30% { opacity: 1; } 100% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .tab-orb { transition: none; }
+    .filter-tab.active .tab-orb-open .wave { animation: none; }
+  }
+
+  /* 건수 배지 — 3D 그래프(원형·막대)와 같은 입체 스타일: 위쪽 하이라이트·아래쪽 음영 + 겹친 1px 두께 + 바닥 그림자, 숫자 전용 폰트(D-DIN Exp) */
   .tab-count {
+    --edge: color-mix(in srgb, var(--cs-purple) 45%, #ffffff);
+    --edge-d: color-mix(in srgb, var(--cs-purple) 70%, #000000);
     border-radius: var(--radius-full);
-    font-size: 11px;
-    font-weight: 700;
-    width: 20px;
-    height: 20px;
+    font: 700 14px/1 var(--font-en-d-din);
+    min-width: 26px;
+    height: 26px;
+    padding: 0 7px;
+    box-sizing: border-box;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+    transform: perspective(300px) rotateX(18deg);
+    transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+    animation: tab-count-pop 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+    box-shadow:
+      inset 0 4px 5px -2px rgba(255, 255, 255, 0.9),
+      inset 0 -5px 6px -2px rgba(16, 11, 50, 0.28),
+      0 1px 0 var(--edge), 0 2px 0 var(--edge), 0 3px 0 var(--edge-d),
+      0 7px 7px -3px rgba(16, 11, 50, 0.35);
   }
-  .tab-count.count-open { background: var(--cs-red-badge); color: var(--cs-white); opacity: 0.85; }
-  .tab-count.count-etc  { background: var(--cs-lilac); color: var(--cs-purple); }
+  .tab-count { position: absolute; top: 2px; left: calc(50% + 14px); z-index: 2; }
+  .tab-count.count-open { --edge: #d92b2b; --edge-d: #a51d1d; background: var(--cs-red-badge); color: var(--cs-white); text-shadow: 0 1px 1px rgba(120, 10, 10, 0.5); }
+  .tab-count.count-etc  { background: var(--cs-lilac); color: var(--cs-purple); text-shadow: 0 1px 0 rgba(255, 255, 255, 0.8); }
+  .filter-tab:hover .tab-count { transform: perspective(300px) rotateX(8deg) translateY(-2px) scale(1.12); }
+  .filter-tab:active .tab-count { transform: perspective(300px) rotateX(18deg) translateY(1px) scale(0.96); transition-duration: 0.12s; }
+  @keyframes tab-count-pop {
+    from { transform: perspective(300px) rotateX(18deg) scale(0.6); opacity: 0; }
+    to   { transform: perspective(300px) rotateX(18deg) scale(1); opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tab-count { animation: none; transition: none; }
+    .filter-tab:hover .tab-count, .filter-tab:active .tab-count { transform: perspective(300px) rotateX(18deg); }
+  }
 
   .chat-search-row {
     padding: 0 16px;

@@ -5,9 +5,8 @@
   import type { PageData, ActionData } from './$types'
   import type { Banner } from './+page.server'
   import CmsDatePicker from '$lib/components/cms/CmsDatePicker.svelte'
-  import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
-  import CmsStatBars from '$lib/components/cms/CmsStatBars.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
   import BadgeTab from '$lib/components/cms/badge/BadgeTab.svelte'
   import CmsDeleteButton from '$lib/components/cms/CmsDeleteButton.svelte'
   import NoticeBannerPopup, { type NoticeBanner } from '$lib/components/home/NoticeBannerPopup.svelte'
@@ -82,11 +81,9 @@
     return items
   })
 
-  const exposureRate = $derived.by(() => {
-    const total  = data.banners.length
-    const active = data.banners.filter(b => b.is_active).length
-    return total > 0 ? Math.round((active / total) * 100) : 0
-  })
+  const bannerTotal = $derived(data.banners.length)
+  const bannerActive = $derived(data.banners.filter(b => b.is_active).length)
+  const exposureRate = $derived(bannerTotal > 0 ? Math.round((bannerActive / bannerTotal) * 100) : 0)
 
   const slotBarItems = $derived(
     SLOTS.map(s => ({
@@ -382,15 +379,17 @@
 
     <div class="hero-stats">
       <div class="hero-ring">
-        <CmsStatRing value={exposureRate} label="배너 노출률" tone="primary" size={140} />
+        <CmsStatRing3D segments={[{ label: '노출 중 배너', value: bannerTotal > 0 ? bannerActive : 0, color: 'var(--cs-purple)' }]} max={bannerTotal} centerValue={exposureRate} unit="%" label="배너 노출률" size={168} />
       </div>
       <div class="hero-bars">
         <div class="hero-bars-title">슬롯별 등록 배너 수</div>
-        <CmsStatBars unit="건" items={slotBarItems} />
+        <CmsStatBarsH3D unit="건" items={slotBarItems} />
+      </div>
+      <div class="hero-bars">
+        <div class="hero-bars-title">배너 운영 현황</div>
+        <CmsStatBarsH3D unit="건" items={kpiCards} />
       </div>
     </div>
-
-    <CmsKpiGrid columns={3} cards={kpiCards} />
 
   <!-- ─── 슬롯 현황 ─── -->
   {:else if activeTab === 'slots'}
@@ -563,6 +562,8 @@
     padding-right: 24px;
     border-right: 1px solid var(--cs-surface-gray);
   }
+  /* 3D 원형 그래프의 회색 카드 배경은 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+  .hero-ring :global(.s3d) { background: transparent; }
   .hero-bars {
     flex: 1;
     min-width: 0;

@@ -1,9 +1,8 @@
 <script lang="ts">
   import type { PageData } from './$types'
   import type { AnalyticsData, BannerStats } from './+page.server'
-  import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
-  import CmsStatBars from '$lib/components/cms/CmsStatBars.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
 
   interface Props { data: PageData }
   let { data }: Props = $props()
@@ -88,26 +87,27 @@
   {#if activeTab === 'kpi'}
     <div class="hero-stats">
       <div class="hero-ring">
-        <CmsStatRing value={analytics.conversion_rate} label="구매 전환율" tone="primary" size={140} />
+        <CmsStatRing3D segments={[{ label: '구매 전환', value: Math.min(100, analytics.conversion_rate), color: 'var(--cs-purple)' }]} max={100} centerValue={analytics.conversion_rate} unit="%" label="구매 전환율" size={168} />
       </div>
       <div class="hero-bars">
         <div class="hero-bars-title">배너 슬롯별 클릭 수</div>
-        <CmsStatBars unit="회" items={BANNER_SLOTS.map((slot, i) => ({
+        <CmsStatBarsH3D unit="회" items={BANNER_SLOTS.map((slot, i) => ({
           label: SLOT_LABELS[slot] ?? slot,
           value: bannerStats[slot]?.clicks ?? 0,
           tone: (i % 2 === 0 ? 'primary' : 'info') as 'primary' | 'info',
         }))} />
       </div>
+      <div class="hero-amount">
+        <div class="hero-bars-title">총 매출</div>
+        <div class="hero-amount-value">{fmtKRW(analytics.total_revenue)}</div>
+        <div class="hero-facts">
+          <div class="hero-fact"><span>CTR (배너)</span><b>{fmtPct(analytics.ctr)}</b></div>
+          <div class="hero-fact"><span>활성 캠페인</span><b>{analytics.active_campaigns}건</b></div>
+          <div class="hero-fact"><span>LTV · CAC</span><b>수집 중</b></div>
+        </div>
+      </div>
     </div>
 
-    <CmsKpiGrid columns={3} cards={[
-      { label: '총 매출',       value: fmtKRW(analytics.total_revenue),   sub: '확정 예약 기준 누적 매출',   tone: 'primary' },
-      { label: '구매 전환율',   value: fmtPct(analytics.conversion_rate), sub: '방문 대비 예약 완료 비율',   tone: 'info' },
-      { label: 'CTR (배너)',    value: fmtPct(analytics.ctr),             sub: '배너 노출 대비 클릭률',      tone: 'info' },
-      { label: '활성 캠페인',   value: analytics.active_campaigns, unit: '건', sub: '현재 진행 중인 프로모션', tone: 'primary', size: 'sm' },
-      { label: 'LTV',           value: '—', sub: '데이터 수집 중 (Phase 4 예정)', tone: 'neutral', size: 'sm' },
-      { label: 'CAC',           value: '—', sub: '데이터 수집 중 (Phase 4 예정)', tone: 'neutral', size: 'sm' },
-    ]} />
   {/if}
 
   <!-- 탭2: 쿠폰 성과 -->
@@ -268,6 +268,21 @@
     flex: 0 0 auto; padding-right: 24px;
     border-right: 1px solid var(--cs-surface-gray);
   }
+  /* 3D 원형 그래프의 회색 카드 배경은 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+  .hero-ring :global(.s3d) { background: transparent; }
+  /* 총 매출 — 숫자 전용 폰트 + 겹친 그림자 두께(상담 대시보드 '전체 상담 세션' 숫자와 같은 입체 숫자) */
+  .hero-amount { flex: 0 0 auto; min-width: 210px; display: flex; flex-direction: column; justify-content: center; gap: 12px; padding-left: 24px; border-left: 1px solid var(--cs-surface-gray); perspective: 600px; }
+  .hero-amount-value {
+    font-family: var(--font-en-d-din); font-weight: 700; font-size: 40px; line-height: 1.1; color: var(--cs-text);
+    font-variant-numeric: tabular-nums; display: inline-block; transform-origin: 0% 70%;
+    text-shadow: 1px 1px 0 color-mix(in srgb, var(--cs-purple-light) 80%, #ffffff), 2px 2px 0 color-mix(in srgb, var(--cs-purple-light) 65%, #ffffff), 3px 3px 0 color-mix(in srgb, var(--cs-purple-light) 50%, #ffffff), 4px 7px 8px rgba(16, 11, 50, 0.22);
+    transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .hero-amount:hover .hero-amount-value { transform: translateZ(40px) rotateX(-10deg) rotateY(12deg) scale(1.12); }
+  .hero-facts { display: flex; flex-direction: column; gap: 6px; }
+  .hero-fact { display: flex; justify-content: space-between; gap: 16px; font: var(--text-pc-script-12); color: var(--cs-text-mid); }
+  .hero-fact b { font-family: var(--font-en-d-din); font-weight: 700; font-size: 14px; color: var(--cs-text); }
+  @media (prefers-reduced-motion: reduce) { .hero-amount-value { transition: none; } }
   .hero-bars { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 14px; }
   .hero-bars-title { font: var(--text-pc-body-14); font-weight: 700; color: var(--cs-text); }
 

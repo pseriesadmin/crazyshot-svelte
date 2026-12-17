@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation'
   import type { ChatSession } from '$lib/types/chat'
   import { subscribeToSessions } from '$lib/services/chatService'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
   import { getCategoryLabel } from '$lib/constants/cannedResponseCategories'
 
   interface TopCannedResponse {
@@ -54,17 +54,36 @@
     goto('/cms/chat?session=' + id)
   }
 
-  // 0~100 비율 계산 (분모 0 방어) — CmsStatRing.value는 반드시 비율값
-  function pct(numerator: number, denominator: number): number {
-    if (!denominator) return 0
-    return Math.max(0, Math.min(100, (numerator / denominator) * 100))
-  }
+  // 3D 원형 그래프의 구간 1개 = 전체(분모) 중 차지하는 비율. 분모가 0이면 빈 링(가운데 숫자는 그대로 건수)
+  const ringSeg = (label: string, count: number, denominator: number, color: string): { label: string; value: number; color: string }[] => [
+    { label, value: denominator > 0 ? count : 0, color },
+  ]
 
   // ── 히어로: 상태별(진행중/대기/종료) 원형 그래프 3종 ─────────────────────
   const openCount = $derived(sessions.filter((s) => s.status === 'open').length)
   const pendingCount = $derived(sessions.filter((s) => s.status === 'pending').length)
   const closedCount = $derived(sessions.filter((s) => s.status === 'closed').length)
   const totalCount = $derived(sessions.length)
+
+  // 전체 상담 세션 숫자 — 값이 바뀔 때마다 이전 값에서 새 값으로 0.9초 동안 세어 올린다(모션 줄이기 설정이면 즉시)
+  let shownTotal = $state(0)
+  $effect(() => {
+    const target = totalCount
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      shownTotal = target
+      return
+    }
+    const from = untrack(() => shownTotal)
+    const t0 = performance.now()
+    let raf = 0
+    const tick = (now: number): void => {
+      const t = Math.min(1, (now - t0) / 900)
+      shownTotal = from + (target - from) * (1 - Math.pow(1 - t, 3))
+      if (t < 1) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  })
 
   // ── 최근 중요 알림 목록 — is_urgent 세션을 최신순 상위 5건만 ─────────────
   const urgentSessions = $derived(
@@ -98,17 +117,17 @@
     <div class="hero-stats">
       <div class="hero-rings">
         <div class="hero-ring">
-          <CmsStatRing value={pct(openCount, totalCount)} centerText={String(openCount)} label="진행중" tone="primary" size={128} />
+          <CmsStatRing3D segments={ringSeg('진행중', openCount, totalCount, 'var(--cs-purple)')} max={totalCount} centerValue={openCount} label="진행중" size={168} />
         </div>
         <div class="hero-ring">
-          <CmsStatRing value={pct(pendingCount, totalCount)} centerText={String(pendingCount)} label="대기" tone="warn" size={128} />
+          <CmsStatRing3D segments={ringSeg('대기', pendingCount, totalCount, 'var(--cs-warning)')} max={totalCount} centerValue={pendingCount} label="대기" size={168} />
         </div>
         <div class="hero-ring">
-          <CmsStatRing value={pct(closedCount, totalCount)} centerText={String(closedCount)} label="종료" tone="neutral" size={128} />
+          <CmsStatRing3D segments={ringSeg('종료', closedCount, totalCount, 'var(--cs-purple-dark)')} max={totalCount} centerValue={closedCount} label="종료" size={168} />
         </div>
       </div>
       <div class="hero-summary">
-        <span class="hero-summary-total">{totalCount}</span>
+        <span class="hero-summary-total">{Math.round(shownTotal)}</span>
         <span class="hero-summary-label">전체 상담 세션</span>
       </div>
     </div>
@@ -203,7 +222,8 @@
   .hero-rings {
     display: flex;
     gap: 24px;
-    flex: 0 0 auto;
+    flex: 3 1 0;
+    min-width: 0;
     padding-right: 24px;
     border-right: 1px solid var(--cs-surface-gray);
   }
@@ -212,10 +232,17 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  /* 3D 원형 그래프의 회색 카드 배경은 대시보드에서는 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+  .hero-ring :global(.s3d) {
+    background: transparent;
   }
 
   .hero-summary {
-    flex: 1;
+    flex: 1 1 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -223,10 +250,44 @@
     gap: 4px;
   }
 
+  /* 입체 숫자: 숫자 전용 폰트 토큰 + 겹친 그림자로 두께를 만들고, 마우스를 올리면 앞으로 떠오르며 기운다 */
+  .hero-summary {
+    perspective: 600px;
+  }
   .hero-summary-total {
     font: var(--text-pc-htitle-25);
+    font-family: var(--font-en-d-din); /* 숫자 전용 폰트 토큰 */
+    font-weight: 700;
     color: var(--cs-text);
     font-variant-numeric: tabular-nums;
+    display: inline-block;
+    font-size: 40px;
+    line-height: 1.1;
+    text-shadow:
+      1px 1px 0 color-mix(in srgb, var(--cs-purple-light) 80%, #ffffff),
+      2px 2px 0 color-mix(in srgb, var(--cs-purple-light) 65%, #ffffff),
+      3px 3px 0 color-mix(in srgb, var(--cs-purple-light) 50%, #ffffff),
+      4px 7px 8px rgba(16, 11, 50, 0.22);
+    transform-origin: 50% 70%;
+    transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1), text-shadow 0.25s;
+    animation: summary-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .hero-summary:hover .hero-summary-total {
+    transform: translateZ(40px) rotateX(-10deg) rotateY(12deg) scale(1.18);
+    text-shadow:
+      1px 1px 0 color-mix(in srgb, var(--cs-purple-light) 85%, #ffffff),
+      2px 2px 0 color-mix(in srgb, var(--cs-purple-light) 75%, #ffffff),
+      3px 3px 0 color-mix(in srgb, var(--cs-purple-light) 65%, #ffffff),
+      4px 4px 0 color-mix(in srgb, var(--cs-purple-light) 55%, #ffffff),
+      5px 5px 0 color-mix(in srgb, var(--cs-purple-light) 45%, #ffffff),
+      7px 11px 12px rgba(16, 11, 50, 0.32);
+  }
+  @keyframes summary-rise {
+    from { opacity: 0; transform: translateY(14px) rotateX(55deg) scale(0.9); }
+    to { opacity: 1; transform: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hero-summary-total { animation: none; transition: none; }
   }
 
   .hero-summary-label {
@@ -491,6 +552,8 @@
       flex-direction: column;
     }
     .hero-rings {
+      flex: none;
+      align-self: stretch;
       border-right: none;
       border-bottom: 1px solid var(--cs-surface-gray);
       padding-right: 0;

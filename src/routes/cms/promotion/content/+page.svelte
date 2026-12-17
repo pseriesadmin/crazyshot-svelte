@@ -1,8 +1,7 @@
 <script lang="ts">
   import type { PageData } from './$types'
-  import CmsKpiGrid from '$lib/components/cms/CmsKpiGrid.svelte'
-  import CmsStatRing from '$lib/components/cms/CmsStatRing.svelte'
-  import CmsStatBars from '$lib/components/cms/CmsStatBars.svelte'
+  import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
 
   interface Props { data: PageData }
   let { data }: Props = $props()
@@ -28,23 +27,25 @@
     <p class="page-sub">사용자 로그 게시물 현황과 인기 콘텐츠를 확인합니다.</p>
   </div>
 
-  <CmsKpiGrid columns={3} cards={[
-    { label: '총 게시물 수', value: data.stats.total_posts.toLocaleString('ko-KR'), unit: '건', tone: 'primary' },
-    { label: '게시된 게시물', value: data.stats.published_posts.toLocaleString('ko-KR'), unit: '건', tone: 'info' },
-    { label: '총 조회수', value: data.stats.total_views.toLocaleString('ko-KR'), unit: '회', tone: 'primary' },
-  ]} />
-
   <div class="hero-stats">
     <div class="hero-ring">
-      <CmsStatRing value={publishRate} label="게시율" tone="primary" size={140} />
+      <CmsStatRing3D segments={[{ label: '게시된 게시물', value: data.stats.total_posts > 0 ? data.stats.published_posts : 0, color: 'var(--cs-purple)' }]} max={data.stats.total_posts} centerValue={Math.round(publishRate)} unit="%" label="게시율" size={168} />
     </div>
     <div class="hero-bars">
       <div class="hero-bars-title">카테고리별 게시물 수 (평균 조회수 {avgViews.toLocaleString('ko-KR')}회)</div>
-      <CmsStatBars unit="건" items={LOG_TYPES.map((type, i) => ({
+      <CmsStatBarsH3D unit="건" items={LOG_TYPES.map((type, i) => ({
         label: type,
         value: data.stats.posts_by_log_type[type] ?? 0,
         tone: (i % 2 === 0 ? 'primary' : 'info') as 'primary' | 'info',
       }))} />
+    </div>
+    <div class="hero-bars">
+      <div class="hero-bars-title">게시물 · 조회 현황</div>
+      <CmsStatBarsH3D items={[
+        { label: '총 게시물 수',  value: data.stats.total_posts,     tone: 'primary' },
+        { label: '게시된 게시물', value: data.stats.published_posts, tone: 'info' },
+        { label: '총 조회수',     value: data.stats.total_views,     tone: 'primary' },
+      ]} />
     </div>
   </div>
 
@@ -102,6 +103,8 @@
     flex: 0 0 auto; padding-right: 24px;
     border-right: 1px solid var(--cs-surface-gray);
   }
+  /* 3D 원형 그래프의 회색 카드 배경은 쓰지 않는다(그래프만 흰 패널 위에 놓는다) */
+  .hero-ring :global(.s3d) { background: transparent; }
   .hero-bars { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 14px; }
   .hero-bars-title { font: var(--text-pc-body-14); font-weight: 700; color: var(--cs-text); }
 
