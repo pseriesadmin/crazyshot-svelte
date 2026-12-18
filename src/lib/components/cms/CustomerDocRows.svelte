@@ -5,6 +5,8 @@
   import { tick, untrack } from 'svelte'
   import { csToast } from '$lib/utils/toast'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
+  import MediaViewer from '$lib/components/common/MediaViewer.svelte'
+  import type { MediaViewerItem } from '$lib/types/media-viewer'
   import type { SuggestPickerOption } from '$lib/types/suggest-picker'
   import { validateUploadFile, isDocUploadTooLarge, DOC_UPLOAD_TOO_LARGE_MESSAGE } from '$lib/utils/fileValidation'
   import { identityRequiredMet, foreignRequiredMet } from '$lib/utils/docApproval'
@@ -44,8 +46,8 @@
   type DocType = 'identity' | 'foreign'
 
   // ── 뷰어·다운로드(서명 URL) ──
-  let viewerUrl = $state<string | null>(null)
-  let viewerIsPdf = $state(false)
+  // 공통 뷰어(MediaViewer) — 이미지는 확대·축소·끌어서 이동, PDF는 PDF 뷰어. 서명 URL은 60초 만료라 내려받기 버튼은 끈다(행의 내려받기 버튼이 새 URL로 받는다)
+  let viewerItems = $state<MediaViewerItem[]>([])
   let viewerTitle = $state('본인증명 문서')
   let signing = $state(false)
 
@@ -74,8 +76,7 @@
     const signed = await requestSignedDocUrl(type, index)
     if (!signed) return
     viewerTitle = title
-    viewerIsPdf = signed.isPdf
-    viewerUrl = signed.url
+    viewerItems = [{ url: signed.url, name: title, type: signed.isPdf ? 'pdf' : 'image' }]
   }
 
   async function downloadDoc(type: DocType, index: number, filename: string) {
@@ -429,22 +430,8 @@
   </div>
 {/snippet}
 
-{#if viewerUrl}
-  <div class="doc-viewer-backdrop" role="presentation" onclick={() => (viewerUrl = null)}>
-    <div class="doc-viewer-dialog" role="dialog" aria-modal="true" aria-label="{viewerTitle} 보기" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-      <div class="doc-viewer-header">
-        <span class="doc-viewer-title">{viewerTitle}</span>
-        <button type="button" class="doc-viewer-close" onclick={() => (viewerUrl = null)} aria-label="닫기">✕</button>
-      </div>
-      <div class="doc-viewer-body">
-        {#if viewerIsPdf}
-          <iframe src={viewerUrl} title={viewerTitle} class="doc-viewer-iframe"></iframe>
-        {:else}
-          <img src={viewerUrl} alt={viewerTitle} class="doc-viewer-img" />
-        {/if}
-      </div>
-    </div>
-  </div>
+{#if viewerItems.length > 0}
+  <MediaViewer items={viewerItems} title={viewerTitle} downloadable={false} onclose={() => (viewerItems = [])} />
 {/if}
 
 <style>
@@ -529,53 +516,4 @@
   .btn-doc-cancel:hover { background: var(--cs-surface-gray); }
   .btn-reupload.btn-reupload-cancel { background: rgba(255,53,53,0.08); color: var(--cs-red-badge); }
   .btn-reupload:disabled { opacity: 0.5; cursor: default; }
-  /* 본인증명 파일 뷰어 모달 */
-  .doc-viewer-backdrop {
-    position: fixed; inset: 0; z-index: 400;
-    background: rgba(16,11,50,0.72);
-    display: flex; align-items: center; justify-content: center;
-  }
-  .doc-viewer-dialog {
-    background: var(--cs-white);
-    border-radius: var(--cms-radius-lg);
-    display: flex; flex-direction: column;
-    width: min(860px, calc(100vw - 40px));
-    max-height: calc(100vh - 80px);
-    overflow: hidden;
-  }
-  .doc-viewer-header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 16px 20px;
-    border-bottom: 1px solid #ECEBF4;
-    flex-shrink: 0;
-  }
-  .doc-viewer-title {
-    font: var(--text-pc-body-14);
-    font-weight: 700;
-    color: var(--cs-text);
-  }
-  .doc-viewer-close {
-    display: flex; align-items: center; justify-content: center;
-    width: 28px; height: 28px;
-    background: none; border: none;
-    border-radius: var(--radius-sm);
-    font-size: 14px; color: var(--cs-text-mid);
-    cursor: pointer;
-    transition: background 0.12s;
-  }
-  .doc-viewer-close:hover { background: rgba(59,47,138,0.08); color: var(--cs-text); }
-  .doc-viewer-body {
-    flex: 1; overflow: auto;
-    display: flex; align-items: center; justify-content: center;
-    background: #F3F4F6;
-    min-height: 400px;
-  }
-  .doc-viewer-img {
-    max-width: 100%; max-height: calc(100vh - 160px);
-    object-fit: contain;
-  }
-  .doc-viewer-iframe {
-    width: 100%; height: calc(100vh - 160px);
-    border: none;
-  }
 </style>
