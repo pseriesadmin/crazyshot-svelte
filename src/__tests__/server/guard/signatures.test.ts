@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { existsSync } from 'node:fs'
 import { detectRequest, queryForRecord } from '$lib/server/guard/signatures'
 import { scorePromptInjection } from '$lib/server/guard/promptInjection'
 import { normalizeIp, isPrivateIp, parseIpList } from '$lib/server/guard/ip'
@@ -53,6 +54,97 @@ describe('detectRequest', () => {
   })
 })
 
+describe('detectRequest — 2026-12 AI 공격 도구 흔적', () => {
+  const chrome = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+  it('자율 공격 도구의 접속 프로그램 이름', () => {
+    for (const userAgent of ['artex-enrich/1.0', 'artex-agent', 'artex-judge-2', 'artex-verify-i8921', 'Mozilla/5.0 ARTeX', 'norma/0.4', 'antifox-enrich/1.0', 'scopeweaver', 'Mozilla/5.0 (compatible; CyberStrikeAI-WebShell/1.0)', 'HexStrike-HTTP-Framework/1.0', 'HexStrike-BrowserAgent/1.0', 'pentest-recon']) {
+      expect(sigs({ path: '/products', userAgent }), userAgent).toEqual(['scanner_tool_ua'])
+    }
+  })
+  it('정상 브라우저·검색 로봇·링크 미리보기는 걸리지 않는다', () => {
+    for (const userAgent of [chrome, 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'Mozilla/5.0 (compatible; Yeti/1.1; +https://naver.me/spd)', 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)', 'kakaotalk-scrap/1.0; +https://devtalk.kakao.com/t/scrap/33984', 'Mozilla/5.0 (Linux; Android 14; SM-S921N) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 KAKAOTALK/11.2.0 (INAPP)', 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)', 'Mozilla/5.0 Normal/1.0 Cortex-A76']) {
+      for (const path of ['/', '/products', '/products/abc', '/llms.txt', '/api/chat/sessions', '/cms']) expect(sigs({ path, userAgent }), `${userAgent} ${path}`).toEqual([])
+    }
+  })
+  it('AI 개발 도구 설정·로그인 정보 파일 탐색', () => {
+    for (const path of ['/.cursor/mcp.json', '/.cursor/mcp_config.json', '/.vscode/mcp.json', '/.mcp/config.json', '/.config/claude/.credentials.json', '/.codex/auth.json', '/.gemini/settings.json', '/.aider.conf.yml', '/.continue/config.json', '/.windsurf/mcp_config.json', '/.openclaw/', '/.mcp.json', '/mcp.json', '/app/mcp_config.json', '/claude.json', '/.credentials.json', '/CLAUDE.md', '/AGENTS.md', '/%2ecursor/mcp.json']) {
+      expect(sigs({ path }), path).toEqual(['probe_ai_tool_config'])
+    }
+    for (const path of ['/.vercel/project.json', '/.supabase/config.toml', '/.git-credentials', '/.netrc', '/terraform.tfstate', '/infra/terraform.tfstate.backup']) {
+      expect(sigs({ path }), path).toEqual(['probe_cloud_creds'])
+    }
+    for (const path of ['/.env-backup', '/.env_old', '/.env~', '/.envrc', '/app/.env-prod']) expect(sigs({ path }), path).toEqual(['probe_env_file'])
+  })
+  it('AI 서버·연결 창구 탐색', () => {
+    for (const path of ['/mcp', '/mcp/', '/sse', '/v1/models', '/v1/chat/completions', '/v1/messages', '/api/tags', '/api/version', '/api/generate', '/api/chat', '/API/Tags']) {
+      expect(sigs({ path, userAgent: chrome }), path).toEqual(['probe_ai_endpoint'])
+    }
+  })
+  it('개발 서버 약점·정찰 표식', () => {
+    expect(sigs({ path: '/@id/__vite-browser-external:fs' })).toEqual(['probe_dev_server'])
+    expect(sigs({ path: '/@fs/etc/hosts' })).toEqual(['probe_dev_server'])
+    expect(sigs({ path: '/_sw_rpc' })).toEqual(['probe_dev_server'])
+    expect(sigs({ path: '/zzz-nonexistent-xyz123' })).toEqual(['probe_recon_marker'])
+    expect(sigs({ path: '/zzz_nonexistent_abc.txt' })).toEqual(['probe_recon_marker'])
+    expect(sigs({ path: '/swagger/', search: '?format=openapi' })).toEqual(['probe_recon_marker'])
+    expect(sigs({ path: '/swagger-ui.html' })).toEqual(['probe_recon_marker'])
+  })
+  it('주소에 실린 시험 표식·외부 호출 주소·서명 없는 토큰', () => {
+    expect(sigs({ search: '?q=<hexstrikeXSSTest123>' })).toEqual(['inj_recon_marker'])
+    expect(sigs({ path: '/auth/callback', search: '?state=notvalidb64!!&code=AAAA' })).toEqual(['inj_recon_marker'])
+    expect(sigs({ search: '?u=http://abc123.oast.fun/x' })).toEqual(['inj_oob_callback'])
+    expect(sigs({ search: '?next=%2F%2Fx1.oast.live' })).toEqual(['inj_oob_callback'])
+    expect(sigs({ search: '?cb=https://d4.oastify.com' })).toEqual(['inj_oob_callback'])
+    expect(sigs({ search: '?h=q.interact.sh' })).toEqual(['inj_oob_callback'])
+    for (const head of ['eyJhbGciOiJub25l', 'eyJhbGciOiJOb25l', 'eyJhbGciOiJOT05F']) expect(sigs({ search: `?jwt=${head}IiwidHlwIjoiSldUIn0.e30.` }), head).toEqual(['inj_jwt_unsigned'])
+  })
+  it('AI 로봇 이름을 달고 비밀 파일을 찾으면 사칭으로 본다', () => {
+    expect(sigs({ path: '/.env', userAgent: 'Mozilla/5.0 (compatible; GPTBot/1.1)' })).toEqual(['probe_env_file', 'fake_ai_bot_probe'])
+    expect(sigs({ path: '/.cursor/mcp.json', userAgent: 'ClaudeBot/1.0' })).toEqual(['probe_ai_tool_config', 'fake_ai_bot_probe'])
+    const score = (o: Partial<typeof base>): number => detectRequest({ ...base, ...o }).reduce((n, d) => n + d.score, 0)
+    expect(score({ path: '/.env', userAgent: 'PerplexityBot/1.0' })).toBeGreaterThanOrEqual(80)
+    // 정상 수집은 그대로 관찰만
+    expect(sigs({ path: '/products', userAgent: 'Mozilla/5.0 (compatible; GPTBot/1.1)' })).toEqual(['ai_gptbot'])
+    expect(sigs({ path: '/llms.txt', userAgent: 'ClaudeBot/1.0' })).toEqual(['ai_claudebot'])
+    expect(sigs({ path: '/products', userAgent: 'Claude-Agent/1.0' })).toEqual(['ai_claudebot'])
+    expect(sigs({ path: '/products', userAgent: 'Mozilla/5.0 (compatible; Gemini-Deep-Research)' })).toEqual(['ai_google_ext'])
+  })
+  it('정상 AI 도우미가 연결 창구를 확인하는 요청은 사칭으로 올리지 않는다', () => {
+    for (const userAgent of ['Claude-User/1.0', 'Mozilla/5.0 (compatible; ChatGPT-User/1.0)', 'Mozilla/5.0 (compatible; GPTBot/1.1)']) {
+      // 표준 확인 주소(/.well-known/)는 관찰만
+      for (const path of ['/.well-known/mcp.json', '/.well-known/oauth-protected-resource', '/.well-known/mcp/server.json']) expect(detectRequest({ ...base, path, userAgent }).reduce((n, d) => n + d.score, 0), `${userAgent} ${path}`).toBeLessThanOrEqual(3)
+      // 창구 주소는 낮은 점수로만 — 네 번을 물어도 자동 차단 기준(100)에 닿지 않는다
+      const total = ['/mcp', '/sse', '/v1/models', '/api/tags'].reduce((n, path) => n + detectRequest({ ...base, path, userAgent }).reduce((m, d) => m + d.score, 0), 0)
+      expect(total, userAgent).toBeLessThan(100)
+      expect(sigs({ path: '/mcp', userAgent })).not.toContain('fake_ai_bot_probe')
+    }
+    expect(sigs({ path: '/.well-known/mcp.json', userAgent: chrome })).toEqual([])
+  })
+  it('서명 없는 토큰은 대소문자를 섞어도 잡고, 정상 토큰은 걸리지 않는다', () => {
+    const head = (alg: string): string => Buffer.from(`{"alg":"${alg}","typ":"JWT"}`).toString('base64url')
+    for (let m = 0; m < 16; m++) {
+      const alg = [...'none'].map((c, i) => ((m >> i) & 1 ? c.toUpperCase() : c)).join('')
+      expect(sigs({ search: `?token=${head(alg)}.e30.` }), alg).toEqual(['inj_jwt_unsigned'])
+    }
+    for (const alg of ['HS256', 'HS384', 'HS512', 'RS256', 'RS512', 'ES256', 'ES384', 'PS256', 'EdDSA', 'ES256K', 'dir']) expect(sigs({ search: `?token=${head(alg)}.e30.x` }), alg).toEqual([])
+  })
+  it('기기 이름에 같은 낱말이 들어간 브라우저는 공격 도구로 보지 않는다', () => {
+    expect(sigs({ path: '/products', userAgent: 'Mozilla/5.0 (Linux; Android 11; ARTEX Tab 10) AppleWebKit/537.36 Chrome/131.0 Safari/537.36' })).toEqual([])
+  })
+  it('/api/chat 자체는 우리 주소가 아니다 — 만들게 되면 탐색 규칙에서 먼저 뺄 것', () => {
+    expect(existsSync('src/routes/api/chat/+server.ts')).toBe(false)
+  })
+  it('이름이 비슷한 우리 주소·검색어는 걸리지 않는다', () => {
+    for (const path of ['/api/chat/sessions', '/api/chat/message', '/api/chat/inbox', '/api/cms/chat/inbox', '/.well-known/assetlinks.json', '/.well-known/apple-app-site-association', '/llms.txt', '/llms-full.txt', '/help/mcp', '/products/sse', '/crazylog/view/cursor', '/products/mcp.json-guide', '/help/claude.md-guide', '/crazylog/AGENTS.md/x', '/api/version/x', '/cursor', '/codex', '/products/swagger', '/environment', '/crazylog/view/zzz', '/auth/callback', '/cart/__data.json', '/products/x.env']) {
+      expect(sigs({ path, userAgent: chrome }), path).toEqual([])
+    }
+    for (const q of ['oast 필름', 'interact 조명', 'mcp 케이블', 'norma 렌즈', 'artex', 'state=ok', 'swagger', '.cursor', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.x', 'toast.pro 삼각대', 'roast.me']) {
+      expect(sigs({ path: '/products/search', search: `?q=${encodeURIComponent(q)}`, userAgent: chrome }), q).toEqual([])
+    }
+    expect(sigs({ path: '/auth/callback', search: '?code=AAAA&state=abc', userAgent: chrome })).toEqual([])
+  })
+})
+
 describe('detectRequest — 주소를 깨뜨리거나 늘려서 피해 가는 요청', () => {
   it.each([
     ['?q=%3Cscript%3E&z=%', 'inj_xss_script'],
@@ -97,12 +189,13 @@ describe('detectRequest — 주소를 깨뜨리거나 늘려서 피해 가는 �
       const t = Array.from({ length: 5 }, () => { const s = performance.now(); f(); return performance.now() - s })
       return t.sort((a, b) => a - b)[2]
     }
-    for (const unit of ['<svg ', '<img ', '<', "' ", 'union ', '; ', '%', '%3Csvg%20', '%253C', '../', '{{ ', '${ ', 'or ', ' ', 'update a ', '+', '%252541%FFx', '%252541%E0x', '%E0x', 'javascript:', ';cat ', ';cat a', 'sleep(1']) {
+    for (const unit of ['<svg ', '<img ', '<', "' ", 'union ', '; ', '%', '%3Csvg%20', '%253C', '../', '{{ ', '${ ', 'or ', ' ', 'update a ', '+', '%252541%FFx', '%252541%E0x', '%E0x', 'javascript:', ';cat ', ';cat a', 'sleep(1', '/.aider', 'a.oast.', 'eyjhbgcioij', 'zzz-', '.tfstate.', '/.env-', 'a.interact.', '/.config/', 'mcp.json/']) {
       const long = unit.repeat(Math.floor(64000 / unit.length))
       expect(median(() => sigs({ search: `?q=${long}` })), unit).toBeLessThan(25)
       expect(median(() => sigs({ path: `/${long}` })), unit).toBeLessThan(25)
     }
     expect(median(() => sigs({ userAgent: 'FacebookBot'.repeat(6000) }))).toBeLessThan(10)
+    expect(median(() => sigs({ userAgent: 'artex-'.repeat(10000) }))).toBeLessThan(10)
   })
 })
 
