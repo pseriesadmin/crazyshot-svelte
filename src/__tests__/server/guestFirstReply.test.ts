@@ -82,7 +82,9 @@ describe('sendGuestFirstReply', () => {
     const r = await sendGuestFirstReply(t.admin, INPUT)
     expect(r?.cannedId).toBe('c1')
     expect(t.inserts).toHaveLength(1)
-    expect(t.inserts[0]).toMatchObject({ session_id: 's1', sender_type: 'admin', content: CANNED.content, message_type: 'text' })
+    expect(t.inserts[0]).toMatchObject({ session_id: 's1', sender_type: 'admin', content: CANNED.content, message_type: 'action_card' })
+    // 연락처 입력칸 표식(2026-12-18) — 카드 요소가 없는 텍스트 답변도 입력칸을 위해 카드로 나간다
+    expect(t.inserts[0]).toMatchObject({ action_payload: { type: 'canned_cta', button_label: '', action_url: null, canned_response_id: 'c1', collect_phone: true } })
     expect(push).toHaveBeenCalledOnce()
   })
 
@@ -115,7 +117,18 @@ describe('비회원 영업시간 외 응답 (22:00~09:00 KST)', () => {
     const r = await sendGuestFirstReply(t.admin, { ...INPUT, now })
     expect(r).toMatchObject({ cannedId: 'c2', kind: 'off_hours' })
     expect(t.inserts).toHaveLength(1)
-    expect(t.inserts[0]).toMatchObject({ sender_type: 'admin', content: OFF.content })
+    expect(t.inserts[0]).toMatchObject({ sender_type: 'admin', content: OFF.content, message_type: 'action_card' })
+    // 영업 외 답변도 연락처 입력칸 표식이 함께 나간다(2026-12-18)
+    expect(t.inserts[0]).toMatchObject({ action_payload: { type: 'canned_cta', canned_response_id: 'c2', collect_phone: true } })
+  })
+
+  it('두 옵션을 한 카드에 함께 지정해도 영업 외에는 입력칸이 붙은 카드 1건만 나간다', async () => {
+    const both = { ...CANNED, id: 'c3' }
+    const t = makeAdmin({ canned: both, offCanned: both })
+    const r = await sendGuestFirstReply(t.admin, { ...INPUT, now: kst(23) })
+    expect(r).toMatchObject({ cannedId: 'c3', kind: 'off_hours' })
+    expect(t.inserts).toHaveLength(1)
+    expect(t.inserts[0]).toMatchObject({ message_type: 'action_card', action_payload: { collect_phone: true } })
   })
 
   it.each([kst(9), kst(14), kst(21, 59)])('영업 중(%s)에는 첫 문의 답변을 보낸다', async (now) => {

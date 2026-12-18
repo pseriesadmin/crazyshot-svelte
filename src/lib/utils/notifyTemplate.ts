@@ -20,6 +20,7 @@ export type NotifyVarKey =
   | '반납기한'
   | '택배사'
   | '운송장번호'
+  | '링크'
 
 export interface NotifyVarDef {
   key: NotifyVarKey
@@ -47,6 +48,8 @@ export const NOTIFY_VARIABLES: Record<NotifyVarKey, NotifyVarDef> = {
   // 반출·운송장 알림 전용(2026-10-27) — 값이 없으면 그 변수가 든 줄은 통째로 빠진다(applyNotifyTemplate)
   택배사: { key: '택배사', label: '택배사', sample: '두발히어로', worst: '두발히어로택배사' },
   운송장번호: { key: '운송장번호', label: '운송장 번호', sample: '1234567890123', worst: '12345678901234567890' },
+  // 채팅창 랜딩 링크(2026-12-18) — 상담 답장 알림(푸시·문자)에서 값이 채워진다(관리자 답변 푸시·상담 문자만, 다른 알림은 빈 칸). 문자는 문장에 이 변수가 없으면 끝에 링크를 붙인다.
+  링크: { key: '링크', label: '채팅 링크', sample: 'https://crazyshot.kr/?chat=open', worst: 'https://crazyshot.kr/?chat=open' },
 }
 
 const RESERVATION_VARS: NotifyVarKey[] = ['고객이름', '상품명', '예약코드', '수령일시', '반납일시']
@@ -99,7 +102,7 @@ export const NOTIFY_SPECS: NotifyTypeSpec[] = [
   { notifyType: 'dhero_place_guide', vars: RESERVATION_VARS, sms: true, defaultMessage: '{{상품명}} 두발히어로 배송이 접수됐어요. 채팅에서 수령 위치를 등록해 주세요.' },
   { notifyType: 'payment_cancelled_reissue', vars: RESERVATION_VARS, sms: false, defaultMessage: '{{상품명}} 기존 결제가 취소됐어요. 잠시 후 새 계약서가 발송됩니다.' },
   { notifyType: 'event_coupon_issued', vars: ['고객이름', '할인내용'], sms: false, defaultMessage: '{{할인내용}} 쿠폰을 받으셨어요! 지금 확인해보세요.' },
-  { notifyType: 'admin_chat_reply', vars: ['고객이름', '답변내용'], sms: false, defaultMessage: '{{답변내용}}' },
+  { notifyType: 'admin_chat_reply', vars: ['고객이름', '답변내용', '링크'], sms: false, defaultMessage: '{{답변내용}}' },
   { notifyType: 'chat_unanswered', vars: ['고객이름'], sms: false, defaultMessage: '문의하신 내용에 아직 답변이 없어요. 잠시 후 다시 확인해 주세요.' },
   { notifyType: 'contract_sent', vars: ['고객이름', '상품명', '예약코드'], sms: true, defaultMessage: '계약서를 확인하고 서명해주세요.' },
   { notifyType: 'contract_signed_customer', vars: ['고객이름', '상품명', '예약코드'], sms: true, defaultMessage: '{{예약코드}} 예약의 서명이 정상 접수됐어요.' },

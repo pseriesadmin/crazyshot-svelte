@@ -4,6 +4,7 @@
  *       근거 없는 질문은 보내지 않고 / 카드가 빈 content로도 저장·조회된다.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
@@ -74,9 +75,18 @@ describe.skipIf(!isStage)('크레이지챗 추천형 — 실DB', () => {
     expect(msgs).toHaveLength(0)
   })
 
-  it('추천형 설정 컬럼이 DB에 있고 기본은 꺼짐이다(Migration 669)', async () => {
+  // 설정의 "현재 값"은 관리자가 CMS에서 언제든 바꿀 수 있어 테스트가 기대하면 안 된다(2026-10-13 Stage에서 관리자가 켜 두어 실패한 사례).
+  // 그래서 DB에는 컬럼이 있고 참/거짓 값이라는 것만 확인하고, "기본은 꺼짐"은 마이그레이션 정의로 확인한다.
+  it('추천형 설정 컬럼이 DB에 있고 참/거짓 값이다(Migration 669)', async () => {
     const { data, error } = await admin.from('crazychat_settings').select('recommend_enabled, recommend_observe').limit(1).single()
     expect(error).toBeNull()
-    expect(data).toEqual({ recommend_enabled: false, recommend_observe: false })
+    expect(typeof data?.recommend_enabled).toBe('boolean')
+    expect(typeof data?.recommend_observe).toBe('boolean')
+  })
+
+  it('추천형 스위치의 기본값은 꺼짐으로 정의돼 있다(Migration 669 파일)', () => {
+    const sql = readFileSync('supabase/migrations/20261008010001_669_crazychat_recommend.sql', 'utf-8')
+    expect(sql).toMatch(/recommend_enabled boolean NOT NULL DEFAULT false/)
+    expect(sql).toMatch(/recommend_observe boolean NOT NULL DEFAULT false/)
   })
 })

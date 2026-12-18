@@ -1,5 +1,6 @@
 // POST /api/chat/admin-reply — 관리자 메시지 전송
 import { clipAnswerVar } from '$lib/utils/notifyTemplate'
+import { CHAT_OPEN_URL } from '$lib/utils/chatOpenLink'
 import { requireMenuAccessApi } from '$lib/server/requireMenuAccess'
 import { json } from '@sveltejs/kit'
 import { env } from '$env/dynamic/private'
@@ -167,7 +168,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     title: '상담 답장이 도착했어요',
     body: replyPreview,
     link: '/',
-  }, { vars: { 답변내용: clipAnswerVar(content) } })
+  }, { vars: { 답변내용: clipAnswerVar(content), 링크: CHAT_OPEN_URL } })
 
   return json({ message })
 }

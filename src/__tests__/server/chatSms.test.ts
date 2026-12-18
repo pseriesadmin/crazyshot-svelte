@@ -13,10 +13,15 @@ const env: Record<string, string> = {}
 vi.mock('$env/dynamic/private', () => ({ env }))
 let isDev = false
 vi.mock('$app/environment', () => ({ get dev() { return isDev } }))
+// 푸시알림 설정 '상담 답장 알림' 안내문장(없으면 null)
+let messageOverride: string | null = null
+vi.mock('$lib/server/notifyMessages', () => ({ getNotifyMessageOverride: async () => messageOverride }))
 const sendSms = vi.fn()
 vi.mock('$lib/server/sms', () => ({ sendSms: (...a: unknown[]) => sendSms(...a) }))
 
-const { sendChatReplySms, getChatSmsTarget } = await import('$lib/server/chatSms')
+const chatSmsMod = await import('$lib/server/chatSms')
+const { sendChatReplySms, getChatSmsTarget } = chatSmsMod
+const chatSmsModule = () => chatSmsMod
 const { isChatSmsEligible } = await import('$lib/utils/chatSmsEligible')
 
 const base = { sender_type: 'admin', message_type: 'text', content: '네, 가능합니다.', action_payload: null, deleted_at: null }
@@ -45,6 +50,8 @@ interface Opts {
   texts?: string[]
   insertError?: { code: string; message: string }
   anonymous?: boolean
+  /** 비회원이 답변 알림 카드로 등록한 번호(chat_guest_contacts) */
+  registeredPhone?: string
   /** 최근 24시간 발송 수(방금 넣은 행 포함) */
   adminCount?: number
   customerCount?: number
@@ -89,6 +96,7 @@ function makeAdmin(o: Opts) {
           }
           return { data: null, error: null }
         }
+        if (table === 'chat_guest_contacts') return { data: o.registeredPhone ? { phone: o.registeredPhone } : null, error: null }
         if (table === 'user_profiles') return { data: o.profile === undefined ? null : o.profile, error: null }
         if (single) return { data: o.message === undefined ? { ...base, session_id: 's1', chat_sessions: { user_id: 'u1' } } : o.message, error: null }
         return { data: (o.texts ?? ['010-1234-5678 로 답 주세요']).map((content) => ({ content })), error: null }
@@ -140,13 +148,14 @@ describe('sendChatReplySms', () => {
   beforeEach(() => {
     isDev = false
     Object.assign(env, { SOLAPI_API_KEY: 'k', SOLAPI_API_SECRET: 's', SMS_SENDER_PHONE: '0200000000', SUPABASE_SERVICE_ROLE_KEY: 'server-key' })
+    messageOverride = null
     sendSms.mockReset().mockResolvedValue(undefined)
   })
 
-  it('접두어를 붙여 발송하고 sent 로 기록(번호는 가려 저장)', async () => {
+  it('안내문장을 등록하지 않았으면 고정 안내+링크만 발송하고 sent 로 기록(번호는 가려 저장)', async () => {
     const t = makeAdmin({})
     expect(await sendChatReplySms(t.admin, INPUT)).toEqual({ ok: true })
-    expect(sendSms).toHaveBeenCalledWith('01012345678', '[크레이지샷] 네, 가능합니다.\nhttps://crazyshot.kr/?chat=open')
+    expect(sendSms).toHaveBeenCalledWith('01012345678', '[크레이지샷] 채팅을 확인해주세요.\nhttps://crazyshot.kr/?chat=open')
     expect(t.logs[0]).toMatchObject({ message_id: 'm1', admin_id: 'a1', status: 'pending', phone_masked: '*******5678' })
     expect(t.updates.at(-1)).toMatchObject({ status: 'sent' })
   })
@@ -264,9 +273,72 @@ describe('sendChatReplySms', () => {
     expect(sendSms).not.toHaveBeenCalled()
     expect(t.updates.at(-1)).toMatchObject({ status: 'failed' })
   })
-  it('문자 한도를 넘는 긴 글은 거절', async () => {
-    const t = makeAdmin({ message: { ...base, content: '가'.repeat(1000), session_id: 's1', chat_sessions: { user_id: 'u1' } } })
-    expect(await sendChatReplySms(t.admin, INPUT)).toMatchObject({ ok: false, status: 400 })
+  it('등록 번호 비회원: 가린 번호로 확인하면 등록 번호로 발송', async () => {
+    const t = makeAdmin({ anonymous: true, registeredPhone: '01055556666' })
+    expect(await getChatSmsTarget(t.admin, 'm1')).toMatchObject({ ok: true, phone: '01055556666', editable: false, registeredGuest: true })
+    expect(await sendChatReplySms(t.admin, { ...INPUT, confirmPhone: '010-****-6666' })).toEqual({ ok: true })
+    expect(sendSms).toHaveBeenCalledWith('01055556666', expect.any(String))
+  })
+  it('등록 번호 비회원: 가린 번호와 다른 확인값(직접 입력 포함)은 409', async () => {
+    for (const typed of ['01055556666', '010-****-7777', '']) {
+      const t = makeAdmin({ anonymous: true, registeredPhone: '01055556666' })
+      expect(await sendChatReplySms(t.admin, { ...INPUT, confirmPhone: typed })).toMatchObject({ ok: false, status: 409 })
+    }
     expect(sendSms).not.toHaveBeenCalled()
+  })
+  it('안내문장을 등록했으면 그 문장 + 끝에 채팅 링크(문장에 링크 변수가 없을 때)', async () => {
+    messageOverride = '{{고객이름}}님, 문의하신 내용 답변이 도착했어요.'
+    const t = makeAdmin({ profile: { phone: '010-9999-0000', full_name: '홍길동' } as never })
+    expect(await sendChatReplySms(t.admin, { ...INPUT, confirmPhone: '01099990000' })).toEqual({ ok: true })
+    expect(sendSms).toHaveBeenCalledWith('01099990000', '[크레이지샷] 홍길동님, 문의하신 내용 답변이 도착했어요.\nhttps://crazyshot.kr/?chat=open')
+  })
+  it('{{링크}} 변수를 넣으면 그 자리에 링크가 들어가고 끝에 또 붙이지 않는다', async () => {
+    messageOverride = '답변 확인: {{링크}}'
+    expect(await sendChatReplySms(makeAdmin({}).admin, INPUT)).toEqual({ ok: true })
+    expect(sendSms).toHaveBeenCalledWith('01012345678', '[크레이지샷] 답변 확인: https://crazyshot.kr/?chat=open')
+  })
+  it('{{답변내용}}을 넣으면 그 답변이 문자에 실린다', async () => {
+    messageOverride = '{{답변내용}}'
+    expect(await sendChatReplySms(makeAdmin({}).admin, INPUT)).toEqual({ ok: true })
+    expect(sendSms).toHaveBeenCalledWith('01012345678', '[크레이지샷] 네, 가능합니다.\nhttps://crazyshot.kr/?chat=open')
+  })
+  it('안내문장이 치환 결과 비면 고정 안내로 발송', async () => {
+    messageOverride = '{{고객이름}}'
+    expect(await sendChatReplySms(makeAdmin({}).admin, INPUT)).toEqual({ ok: true })
+    expect(sendSms).toHaveBeenCalledWith('01012345678', '[크레이지샷] 채팅을 확인해주세요.\nhttps://crazyshot.kr/?chat=open')
+  })
+  it('답변이 아주 길어도 문자에는 싣지 않으므로 고정 안내로 발송', async () => {
+    const t = makeAdmin({ message: { ...base, content: '가'.repeat(1000), session_id: 's1', chat_sessions: { user_id: 'u1' } } })
+    expect(await sendChatReplySms(t.admin, INPUT)).toEqual({ ok: true })
+    expect(sendSms).toHaveBeenCalledWith('01012345678', '[크레이지샷] 채팅을 확인해주세요.\nhttps://crazyshot.kr/?chat=open')
+  })
+})
+
+describe('canShowChatSmsButton — 문자 보내기 버튼 노출(비회원은 번호 등록 시에만)', () => {
+  const { canShowChatSmsButton } = chatSmsModule()
+  function fake(o: { userId?: string | null; anonymous?: boolean; authError?: boolean; registered?: boolean; regError?: boolean }) {
+    return {
+      auth: { admin: { getUserById: vi.fn(async () => (o.authError ? { data: null, error: { message: 'x' } } : { data: { user: { is_anonymous: o.anonymous ?? false } }, error: null })) } },
+      from: vi.fn((table: string) => {
+        const chain: Record<string, unknown> = {}
+        chain.select = vi.fn(() => chain)
+        chain.eq = vi.fn(() => chain)
+        chain.maybeSingle = vi.fn(async () => {
+          if (table === 'chat_sessions') return { data: o.userId === null ? null : { user_id: o.userId ?? 'u1' }, error: null }
+          return o.regError ? { data: null, error: { message: 'x' } } : { data: o.registered ? { session_id: 's1' } : null, error: null }
+        })
+        return chain
+      }),
+    } as never
+  }
+  it('회원은 항상 노출', async () => { expect(await canShowChatSmsButton(fake({ anonymous: false }), 's1')).toBe(true) })
+  it('비회원은 등록 번호가 있을 때만 노출', async () => {
+    expect(await canShowChatSmsButton(fake({ anonymous: true, registered: true }), 's1')).toBe(true)
+    expect(await canShowChatSmsButton(fake({ anonymous: true, registered: false }), 's1')).toBe(false)
+  })
+  it('확인하지 못하면 숨김', async () => {
+    expect(await canShowChatSmsButton(fake({ userId: null }), 's1')).toBe(false)
+    expect(await canShowChatSmsButton(fake({ authError: true }), 's1')).toBe(false)
+    expect(await canShowChatSmsButton(fake({ anonymous: true, regError: true }), 's1')).toBe(false)
   })
 })

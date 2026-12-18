@@ -9,7 +9,9 @@ import { env } from '$env/dynamic/private'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { sendSms } from './sms'
 import { extractPhoneDigits } from './managedChatMatch'
-import { classifySms, smsByteLength, withSmsPrefix } from '$lib/utils/notifyTemplate'
+import { maskKrMobile } from './guestContact'
+import { applyNotifyTemplate, classifySms, clipAnswerVar, smsByteLength, withSmsPrefix, type NotifyVars } from '$lib/utils/notifyTemplate'
+import { getNotifyMessageOverride } from './notifyMessages'
 import { isChatSmsEligible } from '$lib/utils/chatSmsEligible'
 import { CHAT_OPEN_URL } from '$lib/utils/chatOpenLink'
 
@@ -23,10 +25,49 @@ const DAILY_LIMIT_TOTAL = 200
 export type ChatSmsError = { ok: false; status: number; error: string }
 /** editable=비회원 — 관리자가 받는 번호를 직접 넣는다. phone 은 대화에서 찾은 번호(없으면 '') */
 export type ChatSmsTarget =
-  | { ok: true; phone: string; editable: boolean; content: string; sessionId: string; userId: string }
+  | { ok: true; phone: string; editable: boolean; registeredGuest: boolean; content: string; sessionId: string; userId: string; customerName: string }
   | ChatSmsError
 
 const fail = (status: number, error: string): ChatSmsError => ({ ok: false, status, error })
+
+/** 푸시알림 설정 '상담 답장 알림'의 안내문장이 비어 있을 때 쓰는 고정 안내 문구 — 접두어 '[크레이지샷] '는 withSmsPrefix 가 붙인다 */
+export const CHAT_SMS_NOTICE = '채팅을 확인해주세요.'
+
+/**
+ * 이 상담에서 '문자 보내기' 버튼을 보여도 되는지(2026-12-18, Stephen 지시):
+ * 회원은 항상, 비회원은 답변 알림 카드로 번호를 등록한 경우에만. 확인하지 못하면 보이지 않게 닫는다(false).
+ */
+export async function canShowChatSmsButton(admin: SupabaseClient, sessionId: string): Promise<boolean> {
+  const { data: session, error: sessionErr } = await admin.from('chat_sessions').select('user_id').eq('id', sessionId).maybeSingle()
+  const userId = (session as { user_id: string | null } | null)?.user_id
+  if (sessionErr || !userId) return false
+  const { data: authData, error: authErr } = await admin.auth.admin.getUserById(userId)
+  if (authErr || !authData?.user) return false
+  if (!authData.user.is_anonymous) return true
+  const { data: reg, error: regErr } = await admin.from('chat_guest_contacts').select('session_id').eq('session_id', sessionId).maybeSingle()
+  return !regErr && !!reg
+}
+
+/**
+ * 문자 본문(2026-12-18, Stephen 지시): 푸시알림 설정 '상담 답장 알림'(admin_chat_reply)의 안내문장 + 채팅창 랜딩 링크.
+ *  · 변수 {{고객이름}} · {{답변내용}} · {{링크}} 치환. 문장에 {{링크}}가 없으면 끝 줄에 링크를 붙인다(문자는 단방향이라 답장은 링크로 받는다).
+ *  · 안내문장을 등록하지 않았으면 고정 안내(CHAT_SMS_NOTICE)만 보낸다 — 푸시 기본값은 답변 원문이지만, 문자는 잠금화면에 그대로 보이므로 원문은 관리자가 {{답변내용}}을 직접 넣었을 때만 싣는다.
+ */
+export async function buildChatSmsText(
+  admin: SupabaseClient,
+  input: { content: string; customerName: string },
+): Promise<string> {
+  const override = await getNotifyMessageOverride(admin, 'admin_chat_reply')
+  const vars: NotifyVars = {
+    ...(input.customerName ? { 고객이름: input.customerName } : {}),
+    답변내용: clipAnswerVar(input.content),
+    링크: CHAT_OPEN_URL,
+  }
+  const rendered = override ? applyNotifyTemplate(override, vars) : ''
+  const body = rendered || CHAT_SMS_NOTICE
+  const withPrefix = withSmsPrefix(body)
+  return override && /\{\{\s*링크\s*\}\}/.test(override) && rendered ? withPrefix : `${withPrefix}\n${CHAT_OPEN_URL}`
+}
 
 const maskPhone = (digits: string): string => '*'.repeat(Math.max(digits.length - 4, 0)) + digits.slice(-4)
 const maskDigits = (text: string): string => text.replace(/\d{7,}/g, (m) => maskPhone(m)).slice(0, 500)
@@ -61,11 +102,12 @@ export async function getChatSmsTarget(admin: SupabaseClient, messageId: string)
 
   const { data: profileRow, error: profileErr } = await admin
     .from('user_profiles')
-    .select('phone, withdrawal_status')
+    .select('phone, withdrawal_status, full_name')
     .eq('id', userId)
     .maybeSingle()
   if (profileErr) return fail(500, '고객 정보를 확인하지 못했습니다.')
-  const profile = profileRow as { phone: string | null; withdrawal_status?: string | null } | null
+  const profile = profileRow as { phone: string | null; withdrawal_status?: string | null; full_name?: string | null } | null
+  const customerName = typeof profile?.full_name === 'string' ? profile.full_name : ''
   if (profile?.withdrawal_status === 'requested' || profile?.withdrawal_status === 'purged') {
     return fail(422, '탈퇴 신청한 회원에게는 보낼 수 없습니다.')
   }
@@ -80,7 +122,18 @@ export async function getChatSmsTarget(admin: SupabaseClient, messageId: string)
     phone = extractPhoneDigits(profile?.phone ?? '')[0]
     if (!phone) return fail(422, '보낼 휴대폰 번호가 없습니다.')
   } else {
-    // 비회원: 이 대화에서 가장 최근에 적은 번호
+    // 비회원: 답변 알림 카드로 등록한 번호가 있으면 그것을 쓴다(상담원에게는 가린 번호만 보인다, Migration #922)
+    const { data: regRow, error: regErr } = await admin
+      .from('chat_guest_contacts')
+      .select('phone')
+      .eq('session_id', msg.session_id)
+      .maybeSingle()
+    if (regErr) return fail(500, '고객 정보를 확인하지 못했습니다.')
+    const registered = (regRow as { phone: string } | null)?.phone
+    if (registered) {
+      return { ok: true, phone: registered, editable: false, registeredGuest: true, content: msg.content as string, sessionId: msg.session_id, userId, customerName }
+    }
+    // 등록 번호가 없으면 이 대화에서 가장 최근에 적은 번호
     const { data: msgs, error: msgsErr } = await admin
       .from('chat_messages')
       .select('content')
@@ -95,7 +148,7 @@ export async function getChatSmsTarget(admin: SupabaseClient, messageId: string)
     }
   }
 
-  return { ok: true, phone: phone ?? '', editable, content: msg.content as string, sessionId: msg.session_id, userId }
+  return { ok: true, phone: phone ?? '', editable, registeredGuest: false, content: msg.content as string, sessionId: msg.session_id, userId, customerName }
 }
 
 // 직접 넣은 값은 휴대폰 번호 하나만 허용한다(앞뒤에 다른 글자·숫자가 섞이면 거절)
@@ -142,12 +195,15 @@ export async function sendChatReplySms(
     const entered = parseEnteredPhone(input.confirmPhone.trim())
     if (!entered) return fail(400, '휴대폰 번호를 확인해 주세요.')
     to = entered
+  } else if (target.registeredGuest) {
+    // 화면에는 가린 번호만 나가므로, 확인값도 가린 번호와 같아야 한다
+    if (maskKrMobile(target.phone) !== input.confirmPhone) return fail(409, '받는 번호가 바뀌었습니다. 다시 확인해 주세요.')
   } else if (target.phone !== input.confirmPhone) {
     return fail(409, '받는 번호가 바뀌었습니다. 다시 확인해 주세요.')
   }
 
-  // 끝에 채팅창이 열리는 링크를 붙인다(문자는 단방향이라 답장은 이 링크로 받는다)
-  const text = `${withSmsPrefix(target.content)}\n${CHAT_OPEN_URL}`
+  // 문자 본문 = 푸시알림 설정 '상담 답장 알림' 안내문장 + 채팅창 링크(buildChatSmsText)
+  const text = await buildChatSmsText(admin, { content: target.content, customerName: target.customerName })
   if (classifySms(smsByteLength(text)) === 'OVER') return fail(400, '문자로 보내기에는 글이 너무 깁니다.')
   if (dev) return fail(503, '개발 환경에서는 실제 문자를 보내지 않습니다.')
   // sendSms 는 설정이 없으면 조용히 건너뛰므로, '보냄'으로 기록되지 않게 먼저 확인한다

@@ -1,5 +1,6 @@
 <script lang="ts">
   import LinkifiedText from './LinkifiedText.svelte'
+  import CheckIcon from '$lib/components/common/CheckIcon.svelte'
   // PRD.1.7.5 — ActionCard: 6종 액션 카드 렌더링
   // Figma node: 2497:8761 (product card with CTA), 2497:8702
 
@@ -33,6 +34,7 @@
     onctamodal?: (info: CtaModalRequest) => void
     /** 카드와 함께 보낸 안내 문구 — 카드 안에서 CTA 버튼 바로 위에 보여 준다(문구를 읽은 뒤 버튼을 누르는 순서) */
     script?: string | null
+    /** 카드 안 입력칸(비회원 연락처)에서 고객 발신 텍스트를 채팅으로 보낸다 — ChatWindow.handleSend */
   }
 
   let { payload, onaction, messageId, isAdmin = false, oncouponapprove, onctamodal, script = null }: Props = $props()
@@ -101,6 +103,74 @@
   )
   // 썸네일만 있는 카드(대표 이미지·버튼 문구·링크 없음) — 버튼을 숨긴다(서버가 button_label을 빈 문자열로 보낸다)
   let hideCta = $derived((payload.type === 'canned_cta' || payload.type === 'RESERVATION_STATUS_CARD') && payload.button_label === '' && !safeActionUrl(payload.action_url)) // RESERVATION_STATUS_CARD: 반납 안내(택배) 등 버튼 없는 사전 안내 카드(2026-12-06)
+  // 비회원 우선 자동답변 카드의 '답변 알림 받기' 영역(2026-12-18, Migration #922) — 서버가 payload.collect_phone=true 로 보낸 카드의 고객 화면에만 보인다.
+  // 번호는 채팅 메시지가 아니라 /api/chat/guest-contact 로 따로 저장돼 상담원에게는 가린 번호만 보이고, 상담 종료 시 삭제된다.
+  let collectPhone = $derived(payload.type === 'canned_cta' && payload.collect_phone === true && !isAdmin && !!messageId)
+  let phoneInput = $state('')
+  let phoneConsent = $state(false)
+  let phoneBusy = $state(false)
+  let phoneChanging = $state(false)
+  let phoneDismissed = $state(false)
+  let phoneMasked = $state<string | null>(null)
+  let phoneLoaded = $state(false)
+
+  $effect(() => {
+    if (!collectPhone || !messageId) return
+    const id = messageId
+    fetch(`/api/chat/guest-contact?message_id=${encodeURIComponent(id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { masked?: string | null } | null) => { if (d) phoneMasked = d.masked ?? null })
+      .catch(() => {})
+      .finally(() => { phoneLoaded = true })
+  })
+
+  /** 휴대폰 번호(010 등)가 맞는지 숫자만 남겨 검사한다 */
+  function isKrMobile(raw: string): boolean {
+    return /^01[016789]\d{7,8}$/.test(raw.replace(/\D/g, ''))
+  }
+  /** 입력 중 010-1234-5678 형태로 자동 하이픈 */
+  function onPhoneInput(e: Event): void {
+    const d = (e.currentTarget as HTMLInputElement).value.replace(/\D/g, '').slice(0, 11)
+    phoneInput = d.length < 4 ? d : d.length < 8 ? `${d.slice(0, 3)}-${d.slice(3)}` : d.length < 11 ? `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}` : `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`
+  }
+  async function callGuestContact(method: 'POST' | 'DELETE'): Promise<{ masked: string | null } | null> {
+    try {
+      const res = await fetch('/api/chat/guest-contact', {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(method === 'POST' ? { message_id: messageId, phone: phoneInput, consent: phoneConsent } : { message_id: messageId }),
+      })
+      const d = (await res.json().catch(() => ({}))) as { masked?: string | null; error?: string }
+      if (!res.ok) {
+        csToast.error(d.error ?? '처리하지 못했어요. 잠시 후 다시 시도해 주세요.')
+        return null
+      }
+      return { masked: d.masked ?? null }
+    } catch {
+      csToast.error('처리하지 못했어요. 잠시 후 다시 시도해 주세요.')
+      return null
+    }
+  }
+  async function submitPhone(): Promise<void> {
+    if (phoneBusy) return
+    if (!isKrMobile(phoneInput)) { csToast.error('휴대폰 번호를 정확히 입력해 주세요.'); return }
+    if (!phoneConsent) { csToast.error('위 내용에 동의해 주세요.'); return }
+    phoneBusy = true
+    const r = await callGuestContact('POST')
+    phoneBusy = false
+    if (!r) return
+    phoneMasked = r.masked
+    phoneChanging = false
+    phoneInput = ''
+    phoneConsent = false
+  }
+  async function deletePhone(): Promise<void> {
+    if (phoneBusy) return
+    phoneBusy = true
+    const r = await callGuestContact('DELETE')
+    phoneBusy = false
+    if (r) { phoneMasked = null; phoneChanging = false }
+  }
   // CTA 버튼 레이블 + 색상 결정
   // 취소문의 카드: 고객에게는 '대여 정보 확인', 관리자에게는 payload 의 '취소문의 확인'
   let ctaLabel = $derived(payload.type === 'cancel_inquiry' && !isAdmin ? '대여 정보 확인' : (payload.button_label ?? ctaDefaults(payload.type).label))
@@ -550,8 +620,54 @@
   {/if}
 {/snippet}
 
+{#snippet phoneForm()}
+  {#if !phoneLoaded || phoneDismissed}
+    <!-- 확인 전·거절 후에는 표시하지 않는다 -->
+  {:else if phoneMasked && !phoneChanging}
+    <div class="phone-box">
+      <p class="phone-done">알림 등록 완료</p>
+      <p class="phone-note">{phoneMasked} 번호로 답변 알림을 보내드릴게요. 상담원에게는 번호가 보이지 않아요.</p>
+      <div class="phone-actions">
+        <button type="button" class="cta-btn cta-btn--purple phone-btn" disabled={phoneBusy} onclick={() => { phoneChanging = true }}>번호 변경</button>
+        <button type="button" class="cta-btn cta-btn--purple phone-btn" disabled={phoneBusy} onclick={() => void deletePhone()}>삭제</button>
+      </div>
+    </div>
+  {:else}
+    <form class="phone-box" onsubmit={(e) => { e.preventDefault(); void submitPhone() }}>
+      <p class="phone-title">답변 알림 받기 (선택)</p>
+      <ul class="phone-list">
+        <li>답변 알림 문자 발송에만 사용</li>
+        <li>상담원에게는 번호가 보이지 않아요</li>
+        <li>상담 종료 시 자동 삭제</li>
+      </ul>
+      <label class="phone-label" for="guest-phone-{messageId}">휴대폰 번호</label>
+      <input
+        id="guest-phone-{messageId}"
+        class="phone-input"
+        type="tel"
+        inputmode="tel"
+        autocomplete="tel"
+        maxlength="13"
+        placeholder="010-0000-0000"
+        value={phoneInput}
+        oninput={onPhoneInput}
+        disabled={phoneBusy}
+      />
+      <button type="button" class="phone-consent" aria-pressed={phoneConsent} onclick={() => { phoneConsent = !phoneConsent }}>
+        <CheckIcon checked={phoneConsent} />
+        <span>위 내용에 동의합니다 (필수)</span>
+      </button>
+      <div class="phone-actions">
+        <button type="submit" class="cta-btn cta-btn--purple phone-btn" disabled={phoneBusy}>{phoneBusy ? '저장 중' : '알림 받기'}</button>
+        <button type="button" class="cta-btn cta-btn--purple phone-btn" disabled={phoneBusy} onclick={() => { if (phoneChanging) phoneChanging = false; else phoneDismissed = true }}>직접 확인할게요</button>
+      </div>
+    </form>
+  {/if}
+{/snippet}
+
 {#snippet scriptText()}
   {#if script}<p class="card-script"><LinkifiedText text={script} /></p>{/if}
+  {#if collectPhone}{@render phoneForm()}{/if}
 {/snippet}
 
 <div class="action-card" class:expired={isBlocked}>
@@ -994,6 +1110,32 @@
   .cta-btn--orange { background: var(--cs-orange); }
 
   .cta-btn--full { width: 100%; }
+
+  /* 비회원 '답변 알림 받기' 영역 — 말풍선 배경(회색)과 구분되도록 입력칸은 흰 면, 보더·그림자 없음 */
+  .phone-box { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 8px; }
+  .phone-title { margin: 0; font: var(--text-pc-body-14); font-weight: 700; color: var(--cs-text); }
+  .phone-list { margin: 0; padding-left: 16px; font: var(--text-pc-script-12); line-height: 1.6; color: var(--cs-text-dark); }
+  .phone-label { font: var(--text-pc-script-12); color: var(--cs-text-dark); }
+  .phone-input {
+    width: 100%;
+    box-sizing: border-box;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: var(--cs-white);
+    padding: 6px 14px;
+    min-height: 40px;
+    font: var(--text-pc-body-14);
+    line-height: 1.5;
+    color: var(--cs-text);
+  }
+  .phone-input::placeholder { color: var(--cs-text-light); }
+  .phone-input:focus { outline: 2px solid var(--cs-purple); outline-offset: -2px; }
+  .phone-consent { display: flex; align-items: center; gap: 6px; padding: 4px 0; border: none; background: none; cursor: pointer; font: var(--text-pc-script-12); color: var(--cs-text); text-align: left; }
+  .phone-actions { display: flex; gap: 6px; }
+  .phone-btn { flex: 1; margin-top: 0; }
+  .phone-btn:disabled { background: var(--cs-disabled-button); }
+  .phone-done { margin: 0; font: var(--text-pc-body-14); font-weight: 700; line-height: 1.5; color: var(--cs-purple); }
+  .phone-note { margin: 0; font: var(--text-pc-script-12); line-height: 1.5; color: var(--cs-text-dark); }
 
   /* 단순 카드 */
   .simple-content {
