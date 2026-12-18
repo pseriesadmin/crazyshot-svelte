@@ -101,6 +101,7 @@
     "exceljs": "4.4.0",
     "firebase": "^12.17.0",
     "firebase-admin": "^14.7.0",
+    "heic-to": "1.6.7",
     "hwp-convert": "^1.13.0",
     "jspreadsheet-ce": "^5.0.4",
     "jszip": "^3.10.1",

@@ -29,6 +29,7 @@
   import PdfViewer from '$lib/components/common/PdfViewer.svelte'
   import { csToast } from '$lib/utils/toast'
   import { createDeleteSafetyToast } from '$lib/utils/deleteSafetyToast.svelte'
+  import { convertHeicUrlToJpeg } from '$lib/utils/heicConvert'
   import { editBaseRatio } from '$lib/utils/mediaEditSize'
   import type { MediaViewerItem } from '$lib/types/media-viewer'
 
@@ -68,7 +69,23 @@
   let stageW = $state(0)
   let stageH = $state(0)
   let failedUrls = $state<Record<string, boolean>>({})
+  // 브라우저가 그리지 못한 이미지(아이폰 HEIC 등)는 JPEG 로 바꿔 보여 준다 — 원본 주소 → 변환된 임시 주소
+  let convertedUrls = $state<Record<string, string>>({})
+  let convertingUrl = $state<string | null>(null)
+  const convertTried = new Set<string>()
+  let viewerClosed = false // 변환을 기다리는 중 뷰어가 닫히면, 늦게 도착한 임시 주소를 바로 해제한다
+  async function onImageError(url: string): Promise<void> {
+    if (convertTried.has(url)) { failedUrls[url] = true; return }
+    convertTried.add(url)
+    convertingUrl = url
+    const converted = await convertHeicUrlToJpeg(url)
+    if (viewerClosed) { if (converted) URL.revokeObjectURL(converted); return }
+    if (convertingUrl === url) convertingUrl = null
+    if (converted) convertedUrls[url] = converted
+    else failedUrls[url] = true
+  }
   let dragging = $state(false)
+  let pinching = $state(false)
 
   const current = $derived<MediaViewerItem | null>(items[index] ?? null)
   const YT_ID = /^[\w-]{11}$/
@@ -90,6 +107,9 @@
     rotation = 0
     panX = 0
     panY = 0
+    touchPoints.clear()
+    pinch = null
+    pinching = false
   })
 
   // 삭제 후 항목이 줄어든 경우 번호 보정 / 모두 사라지면 닫기
@@ -108,6 +128,8 @@
     return () => {
       document.body.classList.remove('mv-open')
       document.body.style.overflow = prev
+      viewerClosed = true
+      for (const u of Object.values(convertedUrls)) URL.revokeObjectURL(u)
       if (edObjectUrl) URL.revokeObjectURL(edObjectUrl)
       if (mobObjectUrl) URL.revokeObjectURL(mobObjectUrl)
       mobKeyReset()
@@ -135,20 +157,59 @@
   }
   function pick(i: number): void { index = i; gridMode = false }
 
-  // 확대 상태에서 끌어서 이동
+  // 확대 상태에서 끌어서 이동 + 터치 두 손가락 모으기·벌리기(핀치) 확대·축소 — iOS·Android 에서도 이미지를 확대·축소할 수 있다
   let dragStart: { x: number; y: number; px: number; py: number } | null = null
+  const touchPoints = new Map<number, { x: number; y: number }>()
+  let pinch: { dist: number; zoom: number; midX: number; midY: number; px: number; py: number } | null = null
+  function pinchGeometry(): { dist: number; midX: number; midY: number } | null {
+    const pts = [...touchPoints.values()]
+    if (pts.length < 2) return null
+    const [a, b] = pts
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y), midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 }
+  }
   function onPointerDown(e: PointerEvent): void {
-    if (zoom <= 1 || !isImage) return
+    if (!isImage) return
+    touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId) } catch { /* 이미 끝난 포인터 — 캡처 없이도 이동·핀치는 계속 동작 */ }
+    const g = pinchGeometry()
+    if (g && g.dist > 0) {
+      // 두 번째 손가락이 닿으면 핀치 시작(끌기는 멈춤)
+      pinch = { dist: g.dist, zoom, midX: g.midX, midY: g.midY, px: panX, py: panY }
+      pinching = true
+      dragStart = null
+      dragging = false
+      return
+    }
+    if (zoom <= 1) return
     dragStart = { x: e.clientX, y: e.clientY, px: panX, py: panY }
     dragging = true
-    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   }
   function onPointerMove(e: PointerEvent): void {
+    if (touchPoints.has(e.pointerId)) touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (pinch) {
+      const g = pinchGeometry()
+      if (!g) return
+      const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinch.zoom * (g.dist / pinch.dist)))
+      zoom = next
+      if (next <= 1) { panX = 0; panY = 0 } else { panX = pinch.px + (g.midX - pinch.midX); panY = pinch.py + (g.midY - pinch.midY) }
+      return
+    }
     if (!dragStart) return
     panX = dragStart.px + (e.clientX - dragStart.x)
     panY = dragStart.py + (e.clientY - dragStart.y)
   }
-  function onPointerUp(): void { dragStart = null; dragging = false }
+  function onPointerUp(e?: PointerEvent): void {
+    if (e) touchPoints.delete(e.pointerId)
+    if (pinch && touchPoints.size < 2) {
+      pinch = null
+      pinching = false
+      // 손가락 하나가 남아 있고 확대 상태면 그 손가락으로 이어서 끌 수 있게 한다
+      const rest = [...touchPoints.values()][0]
+      if (rest && zoom > 1) { dragStart = { x: rest.x, y: rest.y, px: panX, py: panY }; dragging = true; return }
+    }
+    dragStart = null
+    dragging = false
+  }
   function onWheel(e: WheelEvent): void {
     if (!isImage || gridMode) return
     e.preventDefault()
@@ -1435,12 +1496,14 @@
           {/key}
         {:else if failedUrls[current.url]}
           <p class="mv-fail">이미지를 불러올 수 없어요.</p>
+        {:else if convertingUrl === current.url}
+          <p class="mv-fail">이미지를 변환하고 있어요.</p>
         {:else}
           <img
             class="mv-img"
             class:grab={zoom > 1}
-            class:dragging
-            src={current.url}
+            class:dragging={dragging || pinching}
+            src={convertedUrls[current.url] ?? current.url}
             alt={displayName}
             draggable="false"
             style={`max-width:${Math.max((swapAxes ? stageH : stageW) - 0, 0)}px;max-height:${Math.max((swapAxes ? stageW : stageH) - 0, 0)}px;transform:translate(${panX}px,${panY}px) rotate(${rotation}deg) scale(${zoom});`}
@@ -1448,7 +1511,7 @@
             onpointermove={onPointerMove}
             onpointerup={onPointerUp}
             onpointercancel={onPointerUp}
-            onerror={() => { if (current) failedUrls[current.url] = true }}
+            onerror={() => { if (current) void onImageError(current.url) }}
           />
         {/if}
       {/if}

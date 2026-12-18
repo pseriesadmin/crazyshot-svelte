@@ -129,9 +129,8 @@
           : [])
   )
 
-  const previewTitle = $derived(
-    contentMode === 'existing' ? '현재 편집된 내용 미리보기' : (selectedTemplate?.title ?? '')
-  )
+  // existing(계약서 보기·현재 편집본) 모드는 제목 줄을 그리지 않는다 — 바로 인쇄할 때 불필요하게 찍히던 문구라 요소 자체를 제거
+  const previewTitle = $derived(selectedTemplate?.title ?? '')
 
   /**
    * 스프레드시트형 미리보기 문서 — 2026-08-21 신규.
@@ -811,12 +810,9 @@
           {/if}
           {#if showPreview}
             <div class="doc-page" class:doc-page-html={!!previewHtmlDocument} bind:this={docPageEl}>
-              <div
-                class="preview-title"
-                class:preview-title-existing={contentMode === 'existing'}
-              >
-                {previewTitle}
-              </div>
+              {#if contentMode !== 'existing'}
+                <div class="preview-title">{previewTitle}</div>
+              {/if}
               {#if contentMode === 'template' && selectedTemplate?.authoring_mode === 'canvas'}
                 <div class="preview-canvas-notice">
                   고정 캔버스형 계약서입니다. 발송 후 고객 서명 화면에서 배경 서식과 서명 필드를 확인할 수 있습니다.
@@ -1082,13 +1078,6 @@
     font: var(--text-pc-script-12);
     color: var(--cs-warning);
     line-height: 1.5;
-  }
-
-  /* 미리보기 제목 — existing 모드 구분 */
-  .preview-title-existing {
-    color: var(--cs-text-mid);
-    font-size: 13px;
-    font-weight: 700;
   }
 
   /* 바디 */
