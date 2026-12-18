@@ -324,7 +324,9 @@ export function subscribeToChatMessages(
 export function subscribeToAllMessages(
   onMessage: (message: ChatMessage) => void,
   /** 관리자가 대화를 삭제해 행이 '대화가 삭제되었습니다.'로 바뀐 경우(Migration #733) — 카드 미리보기를 서버 기준으로 다시 맞추기 위함 */
-  onDeleted?: (message: ChatMessage) => void
+  onDeleted?: (message: ChatMessage) => void,
+  /** 연결 상태 변화(SUBSCRIBED·CHANNEL_ERROR·TIMED_OUT·CLOSED) — 끊김을 감지해 다시 연결하기 위함 */
+  onStatus?: (status: string) => void
 ): () => void {
   const uid = ++_channelSeq
   let builder = supabase
@@ -343,7 +345,7 @@ export function subscribeToAllMessages(
       }
     )
   }
-  const channel = builder.subscribe()
+  const channel = builder.subscribe((status) => onStatus?.(status))
 
   return () => {
     supabase.removeChannel(channel)
@@ -358,7 +360,9 @@ export function subscribeToAllMessages(
 let _sessionsChannelSeq = 0
 
 export function subscribeToSessions(
-  onUpdate: (session: ChatSession) => void
+  onUpdate: (session: ChatSession) => void,
+  /** 연결 상태 변화 — 끊김을 감지해 다시 연결하기 위함 */
+  onStatus?: (status: string) => void
 ): () => void {
   const handlePayload = (payload: { new: unknown }) => {
     const s = payload.new as ChatSession
@@ -370,7 +374,7 @@ export function subscribeToSessions(
     .channel(`chat:sessions:${uid}`)
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_sessions' }, handlePayload)
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chat_sessions' }, handlePayload)
-    .subscribe()
+    .subscribe((status) => onStatus?.(status))
 
   return () => {
     supabase.removeChannel(channel)
