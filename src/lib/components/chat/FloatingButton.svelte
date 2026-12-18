@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { browser } from '$app/environment'
   // PRD.1.7 — FloatingChatButton: fab-bar 내 채팅 fab-btn
   // 구조: dev/cart fab-bar 패턴 동일 적용
   // 아이콘: 커스텀 SVG (35×35 viewBox, 52px 표시)
@@ -6,9 +7,10 @@
   import { tick } from 'svelte'
   import ChatBottomSheet from './ChatBottomSheet.svelte'
   import ChatIcon from '$lib/components/common/ChatIcon.svelte'
-  import { chatStore, toggleChat, resetUnreadCount, setUnreadCount, pushMessage, setActiveSession, applyMessageUpdate } from '$lib/stores/chat.svelte'
+  import { chatStore, toggleChat, openChat, resetUnreadCount, setUnreadCount, pushMessage, setActiveSession, applyMessageUpdate } from '$lib/stores/chat.svelte'
   import { subscribeToChatMessages, loadUserSession, getUnreadCount } from '$lib/services/chatService'
   import { supabase } from '$lib/services/supabase'
+  import type { ChatMessage } from '$lib/types/chat'
 
   interface Props {
     userId: string
@@ -58,6 +60,42 @@
     bouncing = false
     tick().then(() => requestAnimationFrame(() => requestAnimationFrame(() => { bouncing = true }))) // 클래스를 뗀 뒤 스타일 반영(두 프레임)을 기다려야 재생 중 연속 도착에서도 처음부터 다시 재생된다
   })
+
+  // ── 답변 수신 토스트(2026-12-18): 채팅이 닫혀 있는 동안 상담원·자동 답변이 실시간으로 도착하면 아이콘에서 좌측으로 펼쳐지는 안내를 띄운다.
+  // 같은 사이트 안(어느 화면이든)에서만 동작한다 — 사이트를 떠나거나 탭을 닫으면 실시간 연결이 끊겨 문자·푸시로만 알릴 수 있다.
+  // 채팅창을 강제로 열지 않고, 누를 때만 연다. 페이지 재진입 시 복원된 기존 미읽음은 내용을 모르므로 토스트 없이 배지·바운스만 쓴다.
+  // 2026-12-18 개정: 시간으로 사라지지 않고, 사용자가 읽을 때(채팅을 열 때)까지 계속 보인다. 새로고침 후에도 이어지도록 마지막 답변 문구를 sessionStorage 에 보관하고,
+  // 미읽음이 남아 있는 동안만 노출한다(읽어서 미읽음이 0이 되면 자동으로 거둔다).
+  const TOAST_STORE_KEY = 'cs_reply_toast'
+  let toastText = $state<string | null>(browser ? sessionStorage.getItem(TOAST_STORE_KEY) : null)
+  let toastKey = $state(0)
+
+  function previewOf(msg: ChatMessage): string {
+    const text = (msg.content ?? '').replace(/\s+/g, ' ').trim()
+    return text || '답변을 확인해 주세요'
+  }
+  function hideToast(): void {
+    toastText = null
+    if (browser) sessionStorage.removeItem(TOAST_STORE_KEY)
+  }
+  function showToastFor(msg: ChatMessage): void {
+    if (msg.sender_type === 'user' || msg.admin_only === true || msg.message_type === 'system' || msg.deleted_at) return
+    if (chatStore.isOpen) return
+    toastText = previewOf(msg)
+    toastKey += 1 // 연속 도착 시 모션을 처음부터 다시 재생
+    if (browser) sessionStorage.setItem(TOAST_STORE_KEY, toastText)
+  }
+  function handleToastClick(e: MouseEvent): void {
+    e.stopPropagation()
+    hideToast()
+    onBeforeToggle?.()
+    openChat()
+    resetUnreadCount()
+  }
+  // 채팅이 열리면(어떤 경로로든) 읽은 것으로 보고 토스트를 거둔다.
+  $effect(() => { if (isOpen) hideToast() })
+  // 미읽음이 0이면(다른 경로로 읽음 처리됐거나 새로고침 직후 미읽음 조회 전) 보이지 않는다. 문구는 보관돼 있어 미읽음이 복원되면 다시 보인다.
+  const toastVisible = $derived(toastText !== null && unreadCount > 0 && !isOpen)
 
   function handleToggle(e: MouseEvent) {
     e.stopPropagation()
@@ -111,7 +149,9 @@
     if (!sessionId) return
 
     const unsub = subscribeToChatMessages(sessionId, (msg) => {
+      const isNew = !chatStore.messages.some((m) => m.id === msg.id)
       pushMessage(msg)
+      if (isNew) showToastFor(msg)
     }, undefined, (deleted) => applyMessageUpdate(deleted))
     return unsub
   })
@@ -119,12 +159,25 @@
 
 {#if !hideFab}
   <!-- fab-btn — dev/cart 패턴 동일 (배경 없음, drop-shadow, scale hover) -->
-  <div class="chat-fab-wrap" class:bounce-tilt={bouncing} onanimationend={(e) => { if (e.animationName.endsWith('chat-bounce-tilt')) bouncing = false }}>
+  <div class="chat-fab-wrap">
+    <!-- 답변 토스트는 아이콘 모션(바운스·틸트) 바깥에 둔다 — 안에 있으면 토스트까지 아래위로 흔들린다 -->
+    {#if toastVisible && toastText !== null}
+      {#key toastKey}
+        <div role="status" aria-live="polite" style="display: contents">
+          <button type="button" class="reply-toast" onclick={handleToastClick} aria-label={`새 답변이 도착했어요. ${toastText}`}>
+            <span class="reply-toast-text">{toastText}</span>
+          </button>
+        </div>
+      {/key}
+    {/if}
+
+    <div class="fab-motion" class:bounce-tilt={bouncing} onanimationend={(e) => { if (e.animationName.endsWith('chat-bounce-tilt')) bouncing = false }}>
     <!-- 전파 확산 링: 미읽음 메시지 도착 시 표시 -->
     {#if unreadCount > 0 && !isOpen}
       <span class="ripple ripple-1" aria-hidden="true"></span>
       <span class="ripple ripple-2" aria-hidden="true"></span>
     {/if}
+
 
     <button
       class="fab-btn"
@@ -146,6 +199,7 @@
         <span class="unread-badge" aria-hidden="true">{badgeLabel}</span>
       {/if}
     </button>
+    </div>
   </div>
 {/if}
 
@@ -175,7 +229,8 @@
      FAB는 화면 우측 끝에 붙어 있으므로 모션이 우측 밖으로 넘치지 않게 좌측 방향으로만 확장한다:
      transform-origin을 우측 하단으로 두어 확대는 좌측으로 자라고, 기울기는 좌측(반시계)으로만 간다.
      크기·위치(70px/40px)는 변경하지 않는다. */
-  .chat-fab-wrap.bounce-tilt {
+  .fab-motion { position: relative; display: flex; align-items: center; justify-content: center; }
+  .fab-motion.bounce-tilt {
     transform-origin: 100% 85%;
     animation: chat-bounce-tilt 0.9s cubic-bezier(0.28, 0.84, 0.42, 1) 1;
   }
@@ -192,7 +247,81 @@
 
   /* 모션 감소 설정 사용자는 재생하지 않음 */
   @media (prefers-reduced-motion: reduce) {
-    .chat-fab-wrap.bounce-tilt { animation: none; }
+    .fab-motion.bounce-tilt { animation: none; }
+  }
+
+
+  /* 답변 수신 토스트 — 아이콘 왼쪽에 붙어 우→좌로 펼쳐진다(clip-path 로 글자 왜곡 없이 열림). 면 색만 사용, 보더·그림자 없음 */
+  .reply-toast {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    /* 모바일 바 전체가 scale(0.7)이라, 화면 폭 90%로 보이게 하려면 1/0.7 만큼 보정한다 */
+    width: calc(70vw / 0.7);
+    transform-origin: right center;
+    box-sizing: border-box;
+    padding: 14px 100px 14px 36px; /* 오른쪽은 아이콘(70px)+여백만큼 비워 글자가 아이콘 밑으로 들어가지 않게 */
+    overflow: hidden;
+    border: none;
+    border-radius: 60px;
+    /* 투명 블러: 배경이 비치도록 면 색을 60% 불투명으로 두고 뒤 화면을 흐리게 한다(보더·그림자 없음) */
+    background: color-mix(in srgb, var(--cs-dark, #100B32) 60%, transparent);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    color: var(--cs-white, #fff);
+    text-align: left;
+    cursor: pointer;
+    animation:
+      reply-toast-grow 0.53s cubic-bezier(0.25, 0.1, 0.25, 1) both,
+      reply-toast-float 3.6s ease-in-out 0.6s infinite; /* 펼침이 끝난 뒤 대기 동안 미세하게 둥둥 */
+  }
+  .reply-toast:hover { background: color-mix(in srgb, var(--cs-purple, #3B2F8A) 60%, transparent); }
+  .reply-toast-text {
+    font: var(--text-m-title-18L); /* 모바일: 기존 title-21(볼드)에서 한 사이즈 아래 + 볼드 없는 L 등급 */
+    line-height: 1.45;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 대기 중 둥둥: 위아래 ±3px + 아주 약한 부풀림. 시작·끝이 펼침 종료 자세(translateY(-50%), scale 1)와 같아 이음새가 없다. */
+  @keyframes reply-toast-float {
+    0%, 100% { transform: translateY(-50%) scale(1); }
+    50%      { transform: translateY(calc(-50% - 3px)) scale(1.012); }
+  }
+  /* 모바일: 아이콘 자리(70px)에서 화면 폭 70%까지 좌측으로 가로 확장하며 목표를 크게 지나쳤다가 감쇠하며 되돌아온다(튕김).
+     확장 시점에 말풍선이 부풀었다 가라앉는 버블(scale)을 살짝 더한다 — 오른쪽(아이콘) 끝을 기준으로 커져 좌측으로만 자란다. 아래위 이동 없음.
+     바 전체가 scale(0.7)이라 폭은 1/0.7 로 보정. 기존 0.8s → 0.53s(50% 빠르게). */
+  @keyframes reply-toast-grow {
+    0%   { width: 70px; opacity: 0; transform: translateY(-50%) scale(0.9); }
+    12%  { opacity: 1; }
+    40%  { width: calc(83vw / 0.7); transform: translateY(-50%) scale(1.08); }
+    56%  { width: calc(62vw / 0.7); transform: translateY(-50%) scale(0.97); }
+    72%  { width: calc(74vw / 0.7); transform: translateY(-50%) scale(1.03); }
+    86%  { width: calc(68vw / 0.7); transform: translateY(-50%) scale(0.995); }
+    100% { width: calc(70vw / 0.7); opacity: 1; transform: translateY(-50%) scale(1); }
+  }
+  /* 우측(아이콘)에서 좌측으로 미끄러져 나오며 열리고, 목표 지점을 지나쳤다가 감쇠하며 제자리로 돌아온다(튕김).
+     글자 왜곡을 피하려고 scale 대신 이동(translateX)+열림(clip-path)만 쓴다. 진폭은 직전의 약 45~50%씩 줄인다. */
+  @keyframes reply-toast-open {
+    0%   { transform: translate(55%, -50%);  clip-path: inset(0 0 0 100% round 60px); opacity: 0; }
+    10%  { opacity: 1; }
+    45%  { transform: translate(-9%, -50%);  clip-path: inset(0 0 0 0 round 60px); opacity: 1; }
+    62%  { transform: translate(4%, -50%);   clip-path: inset(0 0 0 0 round 60px); }
+    77%  { transform: translate(-2%, -50%);  clip-path: inset(0 0 0 0 round 60px); }
+    90%  { transform: translate(0.8%, -50%); clip-path: inset(0 0 0 0 round 60px); }
+    100% { transform: translate(0, -50%);    clip-path: inset(0 0 0 0 round 60px); opacity: 1; }
+  }
+  @media (min-width: 640px) {
+    .reply-toast { width: 260px; right: calc(100% - 14px); padding: 10px 22px 10px 18px; border-radius: var(--radius-xl, 30px); animation: reply-toast-open 0.28s cubic-bezier(0.25, 0.1, 0.25, 1) both, reply-toast-float 3.6s ease-in-out 0.4s infinite; gap: 2px; overflow: visible; }
+    .reply-toast-text { font-size: 13px; font-weight: 700; line-height: 1.4; } /* PC 는 기존 값 유지 */
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .reply-toast { animation: none; }
   }
 
   /* dev/cart fab-btn 패턴 동일 */

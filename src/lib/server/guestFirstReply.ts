@@ -118,14 +118,16 @@ export async function sendGuestFirstReply(
     if (claimErr) throw new Error(claimErr.message)
     if (!claimed || claimed.length === 0) return null
 
-    const payload = buildCannedCtaPayload(canned)
+    // 비회원 우선 자동답변 카드에는 항상 휴대폰 연락처 입력칸을 붙인다(2026-12-18) — 카드 요소가 없는 텍스트 답변도 카드로 보낸다
+    const base = buildCannedCtaPayload(canned)
+    const payload = { ...(base ?? { type: 'canned_cta' as const, button_label: '', action_url: null, product_image: null, canned_response_id: canned.id }), collect_phone: true }
     const { data: inserted, error: insertErr } = await admin
       .from('chat_messages')
       .insert({
         session_id: input.sessionId,
         sender_type: 'admin',
         content: await wrapAutoReply(admin, 'canned_auto_reply', canned.content, input.userId),
-        message_type: payload ? 'action_card' : 'text',
+        message_type: 'action_card',
         action_payload: payload,
       })
       .select()

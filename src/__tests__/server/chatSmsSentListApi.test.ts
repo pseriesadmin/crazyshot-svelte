@@ -10,6 +10,9 @@ vi.mock('$env/static/public', () => ({ PUBLIC_SUPABASE_URL: 'https://test.supaba
 vi.mock('$lib/server/requireMenuAccess', () => ({ requireMenuAccessApi: vi.fn().mockResolvedValue(null) }))
 vi.mock('$lib/server/getCmsRoleForAction', () => ({ getCmsRoleForAction: vi.fn().mockResolvedValue('partner') }))
 
+// 버튼 노출 판정은 chatSms.test.ts 에서 따로 검증한다
+vi.mock('$lib/server/chatSms', () => ({ canShowChatSmsButton: vi.fn().mockResolvedValue(true) }))
+
 const OLD = '11111111-1111-4111-8111-111111111111'
 const NEW = '22222222-2222-4222-8222-222222222222'
 // 통합 뒤 상태: 발송 기록의 session_id 는 옛 대화, 메시지는 새 대화에 있다

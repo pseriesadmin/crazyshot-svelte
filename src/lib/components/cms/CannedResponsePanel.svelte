@@ -360,7 +360,27 @@
     {#if localContent}
       <div class="content-preview">
         <span class="preview-label">내용 미리보기 (채팅 표시)</span>
-        <div class="preview-bubble">{localContent}</div>
+        <div class="preview-bubble">
+          {localContent}
+          {#if localGuestFirst || localGuestOffHours}
+            <!-- 비회원 우선 자동 발송 지정 답변 — 서버가 카드 하단에 연락처 입력칸을 자동으로 붙인다(guestFirstReply.ts). 실제 카드 모양의 미리보기(조작 불가) -->
+            <div class="preview-phone" aria-hidden="true">
+              <b class="preview-phone-title">답변 알림 받기 (선택)</b>
+              <ul class="preview-phone-list">
+                <li>답변 알림 문자 발송에만 사용</li>
+                <li>상담원에게는 번호가 보이지 않아요</li>
+                <li>상담 종료 시 자동 삭제</li>
+              </ul>
+              <span class="preview-phone-label">휴대폰 번호</span>
+              <span class="preview-phone-input">010-0000-0000</span>
+              <span class="preview-phone-label">위 내용에 동의합니다 (필수)</span>
+              <div class="preview-phone-row">
+                <span class="preview-phone-btn">알림 받기</span>
+                <span class="preview-phone-btn">직접 확인할게요</span>
+              </div>
+            </div>
+          {/if}
+        </div>
         {#if localMedia.length > 0}
           <div class="preview-media">
             {#each localMedia as m, i (i)}
@@ -762,6 +782,29 @@
     color: var(--cs-dark);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  /* 비회원 우선 자동 발송 카드의 연락처 입력칸 미리보기 — 채팅 카드(ActionCard .phone-form)와 같은 모양, 조작 불가 */
+  .preview-phone { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-width: 300px; pointer-events: none; }
+  .preview-phone-title { font: 700 13px/1.5 'Noto Sans KR', sans-serif; }
+  .preview-phone-list { margin: 0; padding-left: 16px; font: 400 12px/1.6 'Noto Sans KR', sans-serif; color: var(--cs-text-mid); }
+  .preview-phone-label { font: 400 12px/1.5 'Noto Sans KR', sans-serif; color: var(--cs-text-mid); }
+  .preview-phone-input {
+    background: var(--cs-white);
+    border-radius: var(--radius-sm);
+    padding: 8px 14px;
+    font: 700 13px/1.5 'Noto Sans KR', sans-serif;
+    color: var(--cs-text-light, #aaa);
+  }
+  .preview-phone-row { display: flex; gap: 6px; }
+  .preview-phone-btn {
+    flex: 1;
+    background: var(--cs-purple);
+    border-radius: 10px;
+    padding: 5px 10px;
+    text-align: center;
+    font: 700 13px/1.5 'Noto Sans KR', sans-serif;
+    color: var(--cs-white);
   }
 
   /* 하단 액션 */

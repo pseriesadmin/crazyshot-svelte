@@ -1180,6 +1180,8 @@
   // 답변 문자 보내기(2026-12-07) — 회원: 1차 클릭은 등록 번호를 보여주고 5초 안의 2차 클릭에 발송.
   // 비회원: 클릭하면 버튼을 덮는 번호 레이어가 열리고(대화에 남긴 번호를 미리 채움) '보내기'로 발송, 바깥을 누르면 닫힌다
   let smsSentIds = $state<string[]>([])
+  // 버튼 노출 여부 — 회원은 항상, 비회원은 번호를 등록한 경우에만(서버가 판정, 확인 전에는 숨김)
+  let smsAvailable = $state(false)
   let smsArmed = $state<{ messageId: string; phone: string; editable: boolean } | null>(null)
   let smsBusyId = $state<string | null>(null)
   let smsArmTimer: ReturnType<typeof setTimeout> | null = null
@@ -1193,12 +1195,15 @@
   $effect(() => {
     const sid = selectedSessionId
     smsSentIds = []
+    smsAvailable = false
     disarmSms()
     if (!sid) return
     fetch(`/api/cms/chat/sessions/${sid}/sms`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { sent?: string[] } | null) => {
-        if (selectedSessionId === sid && d?.sent) smsSentIds = [...new Set([...smsSentIds, ...d.sent])]
+      .then((d: { sent?: string[]; canSms?: boolean } | null) => {
+        if (selectedSessionId !== sid) return
+        if (d?.sent) smsSentIds = [...new Set([...smsSentIds, ...d.sent])]
+        smsAvailable = d?.canSms === true
       })
       .catch(() => {})
     return () => { if (smsArmTimer) clearTimeout(smsArmTimer) }
@@ -2051,7 +2056,7 @@
             onadmindelete={handleAdminDeleteMessage}
             adminDeleteArmedId={msgDelete.pendingKey?.startsWith('msg:') ? msgDelete.pendingKey.slice(4) : null}
             adminDeleteBusyId={msgDelete.busyKey?.startsWith('msg:') ? msgDelete.busyKey.slice(4) : null}
-            onsms={handleSendSms}
+            onsms={smsAvailable ? handleSendSms : undefined}
             {smsSentIds}
             smsArmedId={smsArmed?.messageId ?? null}
             smsPhoneInput={smsArmed?.editable ? smsArmed.phone : null}

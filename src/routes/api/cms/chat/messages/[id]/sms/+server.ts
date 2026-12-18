@@ -7,6 +7,7 @@ import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { getChatSmsTarget, sendChatReplySms } from '$lib/server/chatSms'
+import { maskKrMobile } from '$lib/server/guestContact'
 import type { RequestHandler } from './$types'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -19,7 +20,8 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 
   const target = await getChatSmsTarget(createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY), params.id)
   if (!target.ok) return json({ error: target.error }, { status: target.status })
-  return json({ phone: target.phone, editable: target.editable })
+  // 비회원이 답변 알림 카드로 등록한 번호는 상담원에게 가려서 보여준다
+  return json({ phone: target.registeredGuest ? maskKrMobile(target.phone) : target.phone, editable: target.editable })
 }
 
 export const POST: RequestHandler = async ({ params, locals, request }) => {
