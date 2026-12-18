@@ -90,9 +90,16 @@ export function pathForRecord(path: string): string {
 interface PathRule { signature: string; re: RegExp }
 
 const PROBE_RULES: PathRule[] = [
-  { signature: 'probe_env_file', re: /(?:^|\/)\.env(?:\.|$|\/)/ },
+  { signature: 'probe_env_file', re: /(?:^|\/)\.env(?:[._~-]|rc$|$|\/)/ },
   { signature: 'probe_git_dir', re: /(?:^|\/)\.(?:git|svn|hg)(?:\/|$)/ },
-  { signature: 'probe_cloud_creds', re: /(?:^|\/)\.(?:aws|ssh|docker|kube|claude)(?:\/|$)|\/(?:id_rsa|credentials|service[-_]?account(?:key|[-_]key)?\.json)$/ },
+  { signature: 'probe_cloud_creds', re: /(?:^|\/)\.(?:aws|ssh|docker|kube|claude|vercel|supabase)(?:\/|$)|\/(?:id_rsa|credentials|\.git-credentials|\.netrc|service[-_]?account(?:key|[-_]key)?\.json)$|\.tfstate(?:\.backup)?$/ },
+  // AI 개발 도구(편집기·명령줄 도우미·연결 설정)의 설정·로그인 정보 — 폴더 이름을 하나씩 적는다(/.well-known/ 은 정상 주소)
+  { signature: 'probe_ai_tool_config', re: /(?:^|\/)\.(?:cursor|codex|gemini|continue|windsurf|openclaw|mcp|aider[\w.-]*)(?:\/|$)|(?:^|\/)\.config\/claude(?:\/|$)|\/(?:\.?mcp\.json|mcp_config\.json|claude\.json|\.credentials\.json)$|^\/(?:claude|agents)\.md$/ },
+  // AI 서버·연결 창구가 열려 있는지 떠보는 주소 — 우리 주소(/api/chat/… 등)와 겹치지 않게 정확히 일치할 때만.
+  // ⚠ 이 목록의 주소를 실제로 만들게 되면 여기서 먼저 뺀다(signatures.test.ts 가 /api/chat 을 지킨다)
+  { signature: 'probe_ai_endpoint', re: /^\/(?:mcp|sse|v1\/(?:models|chat\/completions|messages)|api\/(?:tags|version|generate|chat))\/?$/ },
+  { signature: 'probe_dev_server', re: /^\/(?:@id\/__vite-|@fs\/|_sw_rpc(?:\/|$))/ },
+  { signature: 'probe_recon_marker', re: /zzz[-_]nonexistent|^\/swagger(?:[-./]|$)/ },
   { signature: 'probe_wordpress', re: /\/(?:wp-admin|wp-login|wp-content|wp-includes|xmlrpc\.php)/ },
   { signature: 'probe_db_admin', re: /\/(?:phpmyadmin|pma|adminer|myadmin)(?:\/|\.|$)/ },
   { signature: 'probe_php_script', re: /\.php\d?(?:$|\/)/ },
@@ -114,20 +121,24 @@ const INJECTION_RULES: PathRule[] = [
   { signature: 'inj_ssrf_internal', re: /169\.254\.169\.254|metadata\.google\.internal|\b(?:file|gopher|dict|ldap|jar):\/\//i },
   { signature: 'inj_cmd_exec', re: /[;|&]\s*(?:cat|wget|curl|bash|sh|nc|powershell)\s+(?:-[a-z]|[~.]{0,2}\/[\w.]|\.\w|https?:|[\w.-]{1,80}\.[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})|\$\(\s*(?:cat|curl|wget|id|whoami)\b/i },
   { signature: 'inj_log4shell', re: /\$\{\s*jndi\s*:/i },
+  { signature: 'inj_oob_callback', re: /[\w-]\.oast\.(?:live|me|online|pro|fun|site|today)\b|[\w-]\.interact\.sh\b|\boastify\.com\b/ },
+  // 서명 없는 로그인 토큰의 머리글(대소문자를 섞은 16가지 — 검사 문자열이 소문자라 소문자로 적는다, 정상 토큰 머리글과는 겹치지 않는다)
+  { signature: 'inj_jwt_unsigned', re: /eyjhbgcioij[uo][bt][20]5[lf]/ },
+  { signature: 'inj_recon_marker', re: /hexstrikexsstest|[?&]state=notvalidb64/ },
   { signature: 'inj_template', re: /\{\{\s*(?:constructor|__proto__|config|self)\b|\$\{\s*(?:7\s*\*\s*7|process\.)/i },
 ]
 
 /** 공격 도구 — 이 UA 는 정상 고객이 쓰지 않는다 */
-const SCANNER_UA = /\b(?:sqlmap|nikto|nuclei|nmap|masscan|zgrab|acunetix|wpscan|dirbuster|gobuster|feroxbuster|ffuf|wfuzz|burpsuite|havij|openvas|nessus|arachni|metasploit|hydra|medusa|commix|xsstrike|jaeles|projectdiscovery|httpx-toolkit)\b/i
+const SCANNER_UA = /\b(?:sqlmap|nikto|nuclei|nmap|masscan|zgrab|acunetix|wpscan|dirbuster|gobuster|feroxbuster|ffuf|wfuzz|burpsuite|havij|openvas|nessus|arachni|metasploit|hydra|medusa|commix|xsstrike|jaeles|projectdiscovery|httpx-toolkit|antifox|scopeweaver|cyberstrikeai|hexstrike|pentest-recon|norma\/\d)\b|\bartex(?:-[a-z]|\s*$)/i
 
 /** AI 크롤러·AI 에이전트 — 관찰 기록만(점수 낮음) */
 const AI_AGENT_UA: Array<[string, RegExp]> = [
   ['ai_gptbot', /GPTBot|ChatGPT-User|OAI-SearchBot/i],
-  ['ai_claudebot', /ClaudeBot|Claude-Web|anthropic-ai|Claude-User/i],
+  ['ai_claudebot', /ClaudeBot|Claude-Web|anthropic-ai|Claude-User|Claude-Agent/i],
   ['ai_perplexity', /PerplexityBot|Perplexity-User/i],
   ['ai_commoncrawl', /CCBot/i],
   ['ai_bytespider', /Bytespider/i],
-  ['ai_google_ext', /Google-Extended|GoogleOther/i],
+  ['ai_google_ext', /Google-Extended|GoogleOther|Gemini-Deep-Research/i],
   ['ai_meta', /Meta-ExternalAgent|FacebookBot.*AI/i],
   ['ai_amazon', /Amazonbot/i],
   ['ai_apple', /Applebot-Extended/i],
@@ -154,8 +165,12 @@ export function detectRequest(info: RequestInfo): Detection[] {
   const isApiOrCms = decodedPath.startsWith('/api/') || decodedPath.startsWith('/cms')
 
   for (const r of staticFile ? [] : PROBE_RULES) {
+    // 표준 확인 주소(/.well-known/)는 정상 앱·AI 도우미가 묻는 곳이라 AI 도구 설정 탐색으로 보지 않는다
+    if (r.signature === 'probe_ai_tool_config' && decodedPath.startsWith('/.well-known/')) continue
     if (r.re.test(decodedPath)) {
-      out.push({ category: 'probe', signature: r.signature, severity: 2, score: 30 })
+      // 창구 주소는 정상 AI 도우미도 물어보므로 낮은 점수로 관찰한다
+      const soft = r.signature === 'probe_ai_endpoint'
+      out.push({ category: 'probe', signature: r.signature, severity: soft ? 1 : 2, score: soft ? 15 : 30 })
       break // 같은 요청에서 탐색 규칙은 가장 먼저 맞은 하나만
     }
   }
@@ -176,7 +191,10 @@ export function detectRequest(info: RequestInfo): Detection[] {
     out.push({ category: 'scanner', signature: 'scanner_tool_ua', severity: 3, score: 50 })
   } else {
     const ai = AI_AGENT_UA.find(([, re]) => re.test(ua))
-    if (ai) {
+    if (ai && out.some((d) => d.category === 'probe' && d.signature !== 'probe_ai_endpoint')) {
+      // 진짜 AI 수집 로봇은 비밀 파일을 찾지 않는다 — 로봇 이름을 빌린 탐색으로 본다
+      out.push({ category: 'scanner', signature: 'fake_ai_bot_probe', severity: 3, score: 50 })
+    } else if (ai) {
       out.push({ category: 'ai_agent', signature: ai[0], severity: 1, score: 3 })
     } else if (isApiOrCms) {
       const auto = AUTOMATION_UA.find(([, re]) => re.test(ua))
