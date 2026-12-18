@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { isFreshNewSession, mergeFetchedSessions, createRefetchScheduler, NEW_SESSION_WINDOW_MS } from '$lib/utils/chatSessionSync'
+import { isFreshNewSession, mergeFetchedSessions, createRefetchScheduler, shouldFlashForMessage, isNewerIso, FLASH_MAX_AGE_MS, NEW_SESSION_WINDOW_MS } from '$lib/utils/chatSessionSync'
 import type { ChatSession } from '$lib/types/chat'
 
 const NOW = Date.parse('2026-11-26T03:00:00Z')
@@ -153,5 +153,48 @@ describe('AdminChatPanel 배선 — 소스 점검(핵심 연결만)', () => {
   it('재조회 예약은 예약기(createRefetchScheduler)로만 한다', () => {
     expect(src).toContain('createRefetchScheduler(')
     expect(src).not.toContain('scheduleSessionsRefetch')
+  })
+})
+
+describe('shouldFlashForMessage — 방금 온 새 대화만 카드 점멸', () => {
+  const now = Date.parse('2026-12-18T07:30:00Z')
+  const iso = (offsetMs: number) => new Date(now - offsetMs).toISOString()
+  it('방금 온 메시지는 점멸한다', () => {
+    expect(shouldFlashForMessage({ created_at: iso(1000) }, iso(60_000), now)).toBe(true)
+  })
+  it('오래전에 만들어진 메시지가 늦게 전달돼도 점멸하지 않는다', () => {
+    expect(shouldFlashForMessage({ created_at: iso(FLASH_MAX_AGE_MS + 1000) }, null, now)).toBe(false)
+  })
+  it('카드의 마지막 시각보다 옛 메시지는 점멸하지 않는다', () => {
+    expect(shouldFlashForMessage({ created_at: iso(5000) }, iso(1000), now)).toBe(false)
+  })
+  it('관리자 전용 기록·삭제된 대화는 점멸하지 않는다', () => {
+    expect(shouldFlashForMessage({ created_at: iso(1000), admin_only: true }, null, now)).toBe(false)
+    expect(shouldFlashForMessage({ created_at: iso(1000), deleted_at: iso(500) }, null, now)).toBe(false)
+  })
+})
+
+describe('isNewerIso — 표기가 달라도 시각으로 비교', () => {
+  it('같은 시각의 Z / +00:00 표기는 앞서는 것으로 오판하지 않는다', () => {
+    expect(isNewerIso('2026-12-18T07:00:00.000Z', '2026-12-18 07:00:00+00:00')).toBe(false)
+    expect(isNewerIso('2026-12-18 07:00:01+00:00', '2026-12-18T07:00:00.000Z')).toBe(true)
+  })
+})
+
+describe('AdminChatPanel 배선 — 새 수신 표시·실시간 재연결 소스 점검', () => {
+  const src = readFileSync('src/lib/components/chat/AdminChatPanel.svelte', 'utf8')
+  it('구독 effect 가 재연결 값을 읽고 정리 시 disposed 로 상태 콜백을 무시한다', () => {
+    expect(src.match(/void realtimeEpoch/g)?.length).toBe(2)
+    expect(src).toContain("onRealtimeStatus('sessions', status)")
+    expect(src).toContain("onRealtimeStatus('messages', status)")
+    expect(src.match(/if \(!disposed\) onRealtimeStatus/g)?.length).toBe(2)
+  })
+  it('새 수신 표시는 세션 선택·탭 복귀 때 해제된다', () => {
+    expect(src).toContain('clearUnread(sid)')
+    expect(src).toContain('if (selectedSessionId) clearUnread(selectedSessionId)')
+  })
+  it('서버 따라잡기는 시각 비교(isNewerIso)와 깜박임 나이 제한을 쓴다', () => {
+    expect(src).toContain('isNewerIso(f.last_message_at, prev)')
+    expect(src).toContain('<= FLASH_MAX_AGE_MS')
   })
 })

@@ -118,3 +118,27 @@ export function shouldApplyIncomingPreview(existingLastAt: string | null | undef
   if (!existingLastAt || !messageCreatedAt) return true
   return ms(messageCreatedAt) >= ms(existingLastAt)
 }
+
+/** 이 시간보다 오래전에 만들어진 메시지는 '방금 온 알림'이 아니라 늦게 전달된 옛 메시지로 본다 */
+export const FLASH_MAX_AGE_MS = 2 * 60 * 1000
+
+/**
+ * 목록 카드를 깜박여 알릴 만한 새 메시지인지.
+ * - 관리자 전용 내부 기록(admin_only)·삭제된 대화는 알리지 않는다.
+ * - 만들어진 지 오래된 메시지(늦게 전달·재전송)와 카드가 이미 아는 마지막 시각보다 옛 메시지는 알리지 않는다.
+ */
+export function shouldFlashForMessage(
+  message: Pick<ChatMessage, 'created_at' | 'admin_only' | 'deleted_at'>,
+  existingLastAt: string | null | undefined,
+  now: number = Date.now()
+): boolean {
+  if (message.admin_only === true || message.deleted_at) return false
+  const created = ms(message.created_at)
+  if (created > 0 && now - created > FLASH_MAX_AGE_MS) return false
+  return shouldApplyIncomingPreview(existingLastAt, message.created_at)
+}
+
+/** ISO 시각 문자열 a 가 b 보다 나중인지 — 'Z' 와 '+00:00' 표기가 섞여도 시각으로 비교한다(문자열 사전식 비교 금지) */
+export function isNewerIso(a: string | null | undefined, b: string | null | undefined): boolean {
+  return ms(a) > ms(b)
+}

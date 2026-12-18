@@ -29,7 +29,7 @@
     markMessagesRead,
   } from '$lib/services/chatService'
   import { setSessions, upsertSession, pushMessage, applyIncomingMessagePreview } from '$lib/stores/chat.svelte'
-  import { isFreshNewSession, mergeFetchedSessions, mergeMessagesById, createRefetchScheduler } from '$lib/utils/chatSessionSync'
+  import { isFreshNewSession, shouldFlashForMessage, isNewerIso, FLASH_MAX_AGE_MS, mergeFetchedSessions, mergeMessagesById, createRefetchScheduler } from '$lib/utils/chatSessionSync'
   import { chatStore } from '$lib/stores/chat.svelte'
   import { supabase } from '$lib/services/supabase'
   import type { ChatSession, ChatMessage, ChatSessionStatus, CsRecord, ActionPayload, CtaModalRequest } from '$lib/types/chat'
@@ -301,6 +301,10 @@
   let pendingDeleteId = $state<string | null>(null)
   let isDeleting = $state(false)
   let flashingSessionIds = $state<Set<string>>(new Set())
+  // 관리자가 아직 열어 보지 않은 새 수신 대화 — 카드 배경을 유지해 표시한다(열면 해제)
+  let unreadSessionIds = $state<Set<string>>(new Set())
+  // 실시간 연결을 다시 맺을 때 올리는 값 — 구독 effect 가 이 값을 읽어 다시 실행된다
+  let realtimeEpoch = $state(0)
 
   // CS-A1: 상담 메모 목록(최신 등록순) — 2026-10-17 단일 덮어쓰기 → 단문 메모 무한 등록 목록으로 확장
   let csRecords = $state<CsRecord[]>([])
@@ -546,6 +550,52 @@
     }, 1900)
   }
 
+  function markUnread(sessionId: string): void {
+    if (sessionId === selectedSessionId && document.visibilityState === 'visible') return
+    if (unreadSessionIds.has(sessionId)) return
+    unreadSessionIds = new Set(unreadSessionIds).add(sessionId)
+  }
+  function clearUnread(sessionId: string): void {
+    if (!unreadSessionIds.has(sessionId)) return
+    const next = new Set(unreadSessionIds)
+    next.delete(sessionId)
+    unreadSessionIds = next
+  }
+
+  // 실시간 연결 끊김 자동 복구 — 끊김(오류·시간초과·닫힘)이 3초 넘게 이어지면 구독을 다시 맺고 목록을 서버 기준으로 따라잡는다.
+  // 재연결 간격은 3초에서 시작해 두 배씩 늘며 최대 30초. 연결이 되살아나면 즉시 초기화.
+  let sessionsLive = false
+  let messagesLive = false
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let reconnectDelay = 3000
+  function scheduleReconnect(): void {
+    if (reconnectTimer) return
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000)
+      realtimeEpoch += 1
+    }, reconnectDelay)
+  }
+  function onRealtimeStatus(kind: 'sessions' | 'messages', status: string): void {
+    const live = status === 'SUBSCRIBED'
+    if (kind === 'sessions') sessionsLive = live
+    else messagesLive = live
+    if (live) {
+      if (sessionsLive && messagesLive) {
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
+        reconnectDelay = 3000
+      }
+      // 끊겼다 돌아온 사이 놓친 대화를 서버 기준으로 따라잡는다
+      refetchScheduler.schedule(0)
+      return
+    }
+    scheduleReconnect()
+  }
+  // 아무 상태 알림 없이 연결이 사라진 경우(오래 열어 둔 화면 등)를 잡는 점검 — 연결이 없으면 다시 맺는다
+  function ensureRealtime(): void {
+    if (!supabase.realtime.isConnected() || !sessionsLive || !messagesLive) scheduleReconnect()
+  }
+
   // 세션 목록 초기화 — 마운트 시 1회만 (Realtime이 이후 갱신 담당)
   let storeInitialized = false
   $effect(() => {
@@ -707,6 +757,8 @@
 
   // 전체 세션 Realtime 구독 (INSERT/UPDATE만 — DELETE 방어는 서비스 레이어에서 처리)
   $effect(() => {
+    void realtimeEpoch
+    let disposed = false
     const unsub = subscribeToSessions((session) => {
       const existedBefore = chatStore.sessions.some((s) => s.id === session.id)
       // 목록에 없던 '옛 세션'의 이벤트는 고객 이름·미리보기가 빠진 원본 행이라 그대로 끼워 넣으면 과거 카드가 튀어나온다 —
@@ -725,27 +777,40 @@
         flashSession(session.id)
         refetchScheduler.schedule(800)
       }
-    })
-    return unsub
+    }, (status) => { if (!disposed) onRealtimeStatus('sessions', status) })
+    return () => { disposed = true; sessionsLive = false; unsub() }
   })
 
   // 전체 메시지 Realtime 구독 — 목록의 마지막 메시지 미리보기·정렬을 새 메시지 도착 즉시 갱신
   $effect(() => {
+    void realtimeEpoch
+    let disposed = false
     const unsub = subscribeToAllMessages((message) => {
+      // 카드가 알고 있던 마지막 시각은 미리보기 반영 전에 읽어 둔다(반영 후엔 새 메시지 시각으로 바뀐다)
+      const prevLastAt = chatStore.sessions.find((s) => s.id === message.session_id)?.last_message_at
       applyIncomingMessagePreview(message)
-      // 기존 채팅목록에 새 대화(수신/발신) 도착 시 점멸 표시
-      flashSession(message.session_id)
+      // 기존 채팅목록에 '방금 온' 새 대화(수신/발신)일 때만 점멸 — 늦게 전달된 옛 메시지·관리자 전용 기록은 알리지 않는다
+      if (shouldFlashForMessage(message, prevLastAt)) {
+        flashSession(message.session_id)
+        if (message.sender_type === 'user') markUnread(message.session_id)
+      }
       // 긴급 배지(is_urgent)는 서버가 의도분류 로그를 근거로 계산하는 값이라 Realtime payload에 없다 —
       // 메시지 도착 후 잠시 뒤(의도 로그 기록 대기) 목록을 다시 받아 배지를 즉시 반영·해제한다
       if (!message.admin_only) refetchScheduler.schedule()
     }, () => {
       // 삭제된 대화가 카드의 마지막 대화였다면 카드가 삭제 전 문구를 계속 보이므로 서버 기준으로 다시 맞춘다
       refetchScheduler.schedule(300)
-    })
+    }, (status) => { if (!disposed) onRealtimeStatus('messages', status) })
     return () => {
+      disposed = true
+      messagesLive = false
       unsub()
-      refetchScheduler.cancel()
     }
+  })
+  // 화면을 떠날 때만 예약된 재조회·재연결을 정리한다(재연결로 구독을 다시 맺을 때는 지우지 않는다)
+  $effect(() => () => {
+    refetchScheduler.cancel()
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   })
 
   // 실시간으로 받은 세션의 도착 시각(이 브라우저 시계) — 서버·브라우저 시계 차이와 무관하게 '방금 들어온 세션'을 보존하는 기준
@@ -757,6 +822,16 @@
     const startedAt = Date.now()
     const { sessions, error } = await loadAdminSessions()
     if (error) return
+    // 실시간으로 못 받은 새 수신 대화 따라잡기 — 서버 목록의 마지막 대화 시각이 화면이 알던 시각보다 앞서고 고객이 보낸 것이면 새 수신으로 표시
+    const knownLast = new Map(chatStore.sessions.map((x) => [x.id, x.last_message_at]))
+    for (const f of sessions) {
+      const prev = knownLast.get(f.id)
+      if (prev && f.last_message_at && isNewerIso(f.last_message_at, prev) && f.last_message_sender === 'user') {
+        // 배경 표시는 항상 켜되, 깜박임은 방금 온 것일 때만(오래된 메시지를 따라잡을 때 반복 점멸 방지)
+        if (Date.now() - Date.parse(f.last_message_at) <= FLASH_MAX_AGE_MS) flashSession(f.id)
+        markUnread(f.id)
+      }
+    }
     const merged = mergeFetchedSessions(chatStore.sessions, sessions, startedAt, { arrivedAt: sessionArrivedAt, excludeIds: deletedSessionIds })
     const kept = chatStore.sessions.filter((s) => openedFromSearch.has(s.id) && !merged.some((m) => m.id === s.id))
     setSessions([...merged, ...kept])
@@ -768,7 +843,8 @@
   // open 세션이 1시간 비활성 시 pending으로 자동 전환되는 조건을 수동 새로고침 없이도 반영
   $effect(() => {
     const timer = setInterval(() => { void refreshSessionsFromServer() }, 5 * 60 * 1000)
-    return () => clearInterval(timer)
+    const watchdog = setInterval(ensureRealtime, 20_000)
+    return () => { clearInterval(timer); clearInterval(watchdog) }
   })
 
   // 세션 전체에 대한 북마크 id 집합 — 최초 로드 시 1회 조회 후 이전 페이지 병합에도 재사용
@@ -849,9 +925,12 @@
     let lastRun = 0
     function resync(): void {
       if (document.visibilityState !== 'visible') return
+      // 숨겨진 사이 도착해 표시가 켜진 '지금 보던 대화'는 돌아오면 읽은 것으로 본다
+      if (selectedSessionId) clearUnread(selectedSessionId)
       const now = Date.now()
       if (now - lastRun < 2000) return
       lastRun = now
+      ensureRealtime()
       refetchScheduler.schedule(0)
       void reloadLatestMessages()
     }
@@ -1039,6 +1118,7 @@
 
   function handleSelectSession(sid: string): void {
     selectedSessionId = sid
+    clearUnread(sid)
     // admin_id는 관리자가 실제로 답변(admin-reply/admin-attachment)할 때만 배정한다 —
     // 열람만으로 배정하면 긴급 판정·긴급 푸시가 무력화된다(service-operations.md §13 ④)
   }
@@ -1832,6 +1912,7 @@
               class="session-card"
               class:selected={session.id === selectedSessionId}
               class:flash={flashingSessionIds.has(session.id)}
+              class:unread={unreadSessionIds.has(session.id) && session.id !== selectedSessionId}
               onclick={() => handleSelectListSession(session)}
               onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleSelectListSession(session) }}
               role="option"
@@ -2625,6 +2706,8 @@
   }
   .session-card:hover    { background: var(--cs-lilac); }
   .session-card.selected { background: var(--cs-lilac); }
+  .session-card.unread,
+  .session-card.unread:hover { background: var(--cs-purple-op10); }
   .session-card.flash    { animation: session-card-flash 0.6s ease-in-out 3; }
 
   /* "빠른문의" 리마인더 카드 — 가장 옅은 레드 토큰(red-5%)으로 일반 세션카드와 구분.
