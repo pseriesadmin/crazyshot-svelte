@@ -813,6 +813,8 @@
         if (!loaded) { pendingRealtime.push(msg); return }
         const already = messages.some((m) => m.id === msg.id)
         if (!already) messages = [...messages, msg]
+        // 비회원이 번호를 등록하면 새로고침 없이 '문자 보내기' 버튼을 바로 보여준다
+        if (msg.action_payload?.type === 'guest_contact_registered') refreshSmsState(sid)
         // 새 사용자 메시지 도착 시 즉시 읽음 처리 (관리자 패널 열려 있음)
         markMessagesRead(sid, ['user'])
       },
@@ -1192,12 +1194,8 @@
     smsArmed = null
   }
 
-  $effect(() => {
-    const sid = selectedSessionId
-    smsSentIds = []
-    smsAvailable = false
-    disarmSms()
-    if (!sid) return
+  // 보낸 문자 기록·문자 보내기 가능 여부를 서버 기준으로 다시 읽는다(선택 시 + 비회원이 번호를 등록한 직후)
+  function refreshSmsState(sid: string): void {
     fetch(`/api/cms/chat/sessions/${sid}/sms`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { sent?: string[]; canSms?: boolean } | null) => {
@@ -1206,6 +1204,15 @@
         smsAvailable = d?.canSms === true
       })
       .catch(() => {})
+  }
+
+  $effect(() => {
+    const sid = selectedSessionId
+    smsSentIds = []
+    smsAvailable = false
+    disarmSms()
+    if (!sid) return
+    refreshSmsState(sid)
     return () => { if (smsArmTimer) clearTimeout(smsArmTimer) }
   })
 

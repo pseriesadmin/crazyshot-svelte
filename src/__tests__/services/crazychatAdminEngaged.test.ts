@@ -84,3 +84,19 @@ describe('isAdminEngaged (조회 포함)', () => {
     expect(await isAdminEngaged(admin, 'sess-1', 'admin-1', NOW)).toBe(true)
   })
 })
+
+describe('관리자 전용 기록은 응대로 보지 않는다(소스 가드 — 비회원 번호 등록 알림 등, 2026-12-18)', () => {
+  it('최근 관리자 답변을 읽는 4곳 모두 admin_only=false 조건을 건다', async () => {
+    const fs = await import('node:fs')
+    const files: [string, number][] = [
+      ['src/lib/server/crazychat/engagement.ts', 1],
+      ['src/routes/api/chat/message/+server.ts', 2],
+      ['src/lib/server/guestFirstReply.ts', 1],
+    ]
+    for (const [f, n] of files) {
+      const src = fs.readFileSync(f, 'utf8')
+      const hits = src.match(/\.eq\('sender_type', 'admin'\)\s*\n\s*\.eq\('admin_only', false\)/g) ?? []
+      expect(hits.length, f).toBe(n)
+    }
+  })
+})

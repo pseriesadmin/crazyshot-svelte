@@ -50,6 +50,8 @@ export type ActionCardType =
   | 'cancel_inquiry'
   // 고객 반납정보 등록 완료 알림 (고객 발신 — 고객·관리자 양쪽 채팅에 노출, 관리자 CTA 는 예약 패널의 검수 탭, 고객은 안내 문구만)
   | 'return_submitted'
+  // 비회원이 답변 알림용 번호를 등록함 (관리자 전용 system 메시지, admin_only=true — 문자 보내기 버튼 노출 신호)
+  | 'guest_contact_registered'
 
 export type ActionCardButtonColor = 'purple' | 'red' | 'green' | 'orange'
 

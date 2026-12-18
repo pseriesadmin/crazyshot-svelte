@@ -89,6 +89,7 @@ export async function sendGuestFirstReply(
         .select('created_at')
         .eq('session_id', input.sessionId)
         .eq('sender_type', 'admin')
+        .eq('admin_only', false) // 관리자 전용 기록(번호 등록 알림 등)은 응대로 보지 않는다
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle()

@@ -15,12 +15,15 @@ vi.mock('$lib/server/guard/rateLimit', () => ({ takeRate: (...a: [unknown, { buc
 const MSG = '11111111-1111-4111-8111-111111111111'
 let msgRow: unknown
 let upserts: Record<string, unknown>[] = []
+let inserts: { table: string; row: Record<string, unknown> }[] = []
+let insertError: { message: string } | null = null
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
     from: (table: string) => {
       const chain: Record<string, unknown> = {}
       for (const m of ['select', 'eq']) chain[m] = () => chain
       chain.maybeSingle = async () => ({ data: table === 'chat_messages' ? msgRow : null, error: null })
+      chain.insert = async (row: Record<string, unknown>) => { inserts.push({ table, row }); return { error: insertError } }
       chain.upsert = async (row: Record<string, unknown>) => { upserts.push(row); return { error: null } }
       return chain
     },
@@ -42,6 +45,8 @@ const OK = { message_id: MSG, phone: '010-1234-5678', consent: true }
 beforeEach(() => {
   rateAllowed = {}
   upserts = []
+  inserts = []
+  insertError = null
   takeRate.mockClear()
   msgRow = { session_id: 's1', chat_sessions: { user_id: 'u1', status: 'open' } }
 })
@@ -84,5 +89,22 @@ describe('POST /api/chat/guest-contact', () => {
     expect(res.data).toEqual({ registered: true, masked: '010-****-5678' })
     expect(upserts[0]).toMatchObject({ session_id: 's1', phone: '01012345678' })
     expect(JSON.stringify(res.data)).not.toContain('1234')
+  })
+  it('등록하면 관리자에게만 보이는 알림 기록(가린 번호)이 남는다', async () => {
+    await call(OK)
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0].table).toBe('chat_messages')
+    expect(inserts[0].row).toMatchObject({ session_id: 's1', admin_only: true, message_type: 'system', action_payload: { type: 'guest_contact_registered' } })
+    expect(String(inserts[0].row.content)).toContain('010-****-5678')
+    expect(JSON.stringify(inserts[0].row)).not.toContain('01012345678')
+  })
+  it('알림 기록 저장이 실패해도 등록은 성공이다', async () => {
+    insertError = { message: 'x' }
+    expect((await call(OK)).status).toBe(200)
+  })
+  it('실패한 요청(권한·횟수 초과)에는 알림 기록을 남기지 않는다', async () => {
+    rateAllowed = { guest_contact_phone: false }
+    await call(OK)
+    expect(inserts).toHaveLength(0)
   })
 })
