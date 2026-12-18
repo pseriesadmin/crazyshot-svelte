@@ -73,6 +73,16 @@ export const POST: RequestHandler = async ({ request, locals, getClientAddress }
     .from('chat_guest_contacts')
     .upsert({ session_id: own.sessionId, phone, consented_at: now, updated_at: now }, { onConflict: 'session_id' })
   if (error) return json({ error: '등록하지 못했어요. 잠시 후 다시 시도해 주세요.' }, { status: 500 })
+  // 관리자 상담 화면에만 보이는 알림 기록(admin_only) — 번호는 가린 값만. 실패해도 등록은 성공으로 둔다.
+  const { error: noteErr } = await admin.from('chat_messages').insert({
+    session_id: own.sessionId,
+    sender_type: 'admin',
+    message_type: 'system',
+    admin_only: true,
+    content: `고객이 답변 알림 문자를 신청했어요. (${maskKrMobile(phone)})`,
+    action_payload: { type: 'guest_contact_registered' },
+  })
+  if (noteErr) console.error('[guest-contact] 관리자 알림 기록 실패:', noteErr.message)
   return json({ registered: true, masked: maskKrMobile(phone) })
 }
 

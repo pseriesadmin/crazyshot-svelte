@@ -696,7 +696,7 @@
     }
   }
 
-  /** 사진 삽입: group=한 묶음(레이아웃은 도구줄에서 변경) / each=사진마다 별도 묶음. pos 생략 시 현재 커서 위치. */
+  /** 사진 삽입: group=한 묶음(레이아웃은 도구줄에서 변경) / each=사진마다 별도 묶음(기본 — 블록마다 끌어 옮길 수 있다). pos 생략 시 현재 커서 위치. */
   async function insertImages(files: File[], mode: 'group' | 'each', pos?: number) {
     if (!editor || files.length === 0) return
     let list = files
@@ -1299,6 +1299,8 @@
     const dom = editor.view.nodeDOM(sel.pos)
     if (!(dom instanceof HTMLElement) || !dom.contains(fig)) return
     if ((sel.node.attrs.images as ImageItem[]).length < 2) return
+    // 개별사진(세로로 나열) 묶음은 사진 끌기가 아니라 블록 통째 이동(PM 드래그)을 쓴다 — 가로채면 묶음을 위아래로 옮길 수 없다(2026-12-18)
+    if (sel.node.attrs.layout === 'individual') return
     e.preventDefault() // PM의 노드 통째 드래그가 시작되지 않게(이미 선택된 묶음 안에서만 가로챔)
     const idx = Number(fig.dataset.idx)
     activeImgIdx = idx
@@ -1938,7 +1940,7 @@
 <!-- 편집기 안 팝오버 폼(링크·유튜브·사진 설명·표)의 submit이 바깥 <form>(예: 상품 신규등록)의 제출로 번지지 않게 막는다 -->
 <div class="rc-root" bind:this={rootEl} data-variant={variant} class:rc-mobile={isMobile} onsubmit={(e) => e.stopPropagation()}>
   {#if tip}<div class="rc-tip" bind:this={tipEl} class:rc-tip-below={tip.below} style={`left: ${tip.x}px; top: ${tip.y}px`} role="tooltip">{tip.text}</div>{/if}
-  <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" multiple hidden onchange={(e) => void insertImages(pickedFiles(e), 'group')} />
+  <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" multiple hidden onchange={(e) => void insertImages(pickedFiles(e), 'each')} />
   <input bind:this={attachInput} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" multiple hidden onchange={(e) => void insertImages(pickedFiles(e), 'each')} />
   <input bind:this={addToGroupInput} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" multiple hidden onchange={(e) => void addToGroup(pickedFiles(e))} />
 
@@ -2108,7 +2110,7 @@
         <button type="button" class="rc-ib" class:rc-ib-on={head} aria-pressed={head} aria-label={head ? '대표 해제' : '대표 지정'} title={head ? '대표 해제' : '대표 지정'} onclick={() => setHead(head ? null : curIdx())}>{@render icon('star')}</button>
         <button type="button" class="rc-ib" aria-label="앞으로" title="앞으로" disabled={curIdx() === 0} onclick={() => moveImage(-1)}><ChevronIcon size={6} direction="left" color="currentColor" /></button>
         <button type="button" class="rc-ib" aria-label="뒤로" title="뒤로" disabled={curIdx() >= groupAttrs.images.length - 1} onclick={() => moveImage(1)}><ChevronIcon size={6} direction="right" color="currentColor" /></button>
-        <span class="rc-ctx-count" title="선택한 묶음의 사진을 끌어서 순서를 바꿀 수 있어요">{curIdx() + 1}/{groupAttrs.images.length}</span>
+        <span class="rc-ctx-count" title={groupAttrs.layout === 'individual' ? undefined : '선택한 묶음의 사진을 끌어서 순서를 바꿀 수 있어요'}>{curIdx() + 1}/{groupAttrs.images.length}</span>
         <button type="button" class="rc-ib" data-sheet-btn aria-label="사진 설명(대체 텍스트)" title="사진 설명(대체 텍스트)" onclick={(e) => openSheet('alt', e)}>{@render icon('alt')}</button>
         <button
           type="button"

@@ -623,6 +623,23 @@ describe('RichContentEditor — mount', () => {
       expect(down.defaultPrevented).toBe(false)
     })
 
+    it('개별사진 묶음(여러 장)은 사진 끌기를 가로채지 않는다 — 블록 통째로 위아래 이동할 수 있어야 한다', async () => {
+      mountEditor([{ type: 'image', layout: 'individual', images: [img('a'), img('b'), img('c')] }])
+      await ready()
+      const editor = editorOf()
+      editor.commands.setNodeSelection(0)
+      await wait()
+      const figs = stubFigRects(editor)
+      const down = ptr('pointerdown', 50)
+      figs[0].dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(false)
+    })
+
+    it('사진 버튼으로 여러 장을 올리면 사진마다 따로 끌어 옮길 수 있는 별도 블록이 된다(소스 가드)', async () => {
+      const src = (await import('node:fs')).readFileSync('src/lib/components/editor/RichContentEditor.svelte', 'utf8')
+      expect(src).toMatch(/bind:this=\{photoInput\}[^\n]*insertImages\(pickedFiles\(e\), 'each'\)/)
+    })
+
     it('폭은 모서리 점 드래그로, 정렬은 서식 도구줄 정렬 버튼으로 바꾸면 문서와 저장 형식에 반영된다(별도 "사진 크기·정렬" 시트는 없다)', async () => {
       mountEditor([{ type: 'image', layout: 'individual', images: [img('a')], width: 50 }])
       await ready()
