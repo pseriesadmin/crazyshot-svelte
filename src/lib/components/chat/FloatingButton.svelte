@@ -278,7 +278,7 @@
     cursor: pointer;
     animation:
       reply-toast-grow 0.53s cubic-bezier(0.25, 0.1, 0.25, 1) both,
-      reply-toast-float 3.6s ease-in-out 0.6s infinite; /* 펼침이 끝난 뒤 대기 동안 미세하게 둥둥 */
+      reply-toast-float 2.6s ease-in-out 0.6s infinite; /* 펼침이 끝난 뒤 대기 동안 미세하게 둥둥 */
   }
   .reply-toast:hover { background: color-mix(in srgb, var(--cs-purple, #3B2F8A) 60%, transparent); }
   .reply-toast-text {
@@ -288,10 +288,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* 대기 중 둥둥: 위아래 ±3px + 아주 약한 부풀림. 시작·끝이 펼침 종료 자세(translateY(-50%), scale 1)와 같아 이음새가 없다. */
+  /* 대기 중 둥둥: 위아래 약 7px(바 축소 0.7 적용 후 약 5px) + 눈에 보이는 부풀림. 시작·끝이 펼침 종료 자세(translateY(-50%), scale 1)와 같아 이음새가 없다.
+     (2026-12-18: 기존 ±3px·1.2%는 바 축소 후 2px 안팎이라 움직임이 거의 보이지 않아 키움) */
   @keyframes reply-toast-float {
     0%, 100% { transform: translateY(-50%) scale(1); }
-    50%      { transform: translateY(calc(-50% - 3px)) scale(1.012); }
+    50%      { transform: translateY(calc(-50% - 7px)) scale(1.035); }
   }
   /* 모바일: 아이콘 자리(70px)에서 화면 폭 70%까지 좌측으로 가로 확장하며 목표를 크게 지나쳤다가 감쇠하며 되돌아온다(튕김).
      확장 시점에 말풍선이 부풀었다 가라앉는 버블(scale)을 살짝 더한다 — 오른쪽(아이콘) 끝을 기준으로 커져 좌측으로만 자란다. 아래위 이동 없음.
@@ -317,7 +318,7 @@
     100% { transform: translate(0, -50%);    clip-path: inset(0 0 0 0 round 60px); opacity: 1; }
   }
   @media (min-width: 640px) {
-    .reply-toast { width: 260px; right: calc(100% - 14px); padding: 10px 22px 10px 18px; border-radius: var(--radius-xl, 30px); animation: reply-toast-open 0.28s cubic-bezier(0.25, 0.1, 0.25, 1) both, reply-toast-float 3.6s ease-in-out 0.4s infinite; gap: 2px; overflow: visible; }
+    .reply-toast { width: 260px; right: calc(100% - 14px); padding: 10px 22px 10px 18px; border-radius: var(--radius-xl, 30px); animation: reply-toast-open 0.28s cubic-bezier(0.25, 0.1, 0.25, 1) both, reply-toast-float 2.6s ease-in-out 0.4s infinite; gap: 2px; overflow: visible; }
     .reply-toast-text { font-size: 13px; font-weight: 700; line-height: 1.4; } /* PC 는 기존 값 유지 */
   }
   @media (prefers-reduced-motion: reduce) {
