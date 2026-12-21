@@ -19,6 +19,8 @@
   import RentalJourneyStepper from '$lib/components/common/RentalJourneyStepper.svelte'
   import QrScannerOverlay from '$lib/components/common/QrScannerOverlay.svelte'
   import MediaViewer from '$lib/components/common/MediaViewer.svelte'
+  import ImageGroupCard, { type ImageGroupItem } from '$lib/components/common/ImageGroupCard.svelte'
+  import CheckIcon from '$lib/components/common/CheckIcon.svelte'
   import { supabase } from '$lib/services/supabase'
   import {
     INSPECTION_ISSUE_TYPES,
@@ -870,6 +872,107 @@
     const t = issueMedia[index]
     if (t) URL.revokeObjectURL(t.previewUrl)
     issueMedia = issueMedia.filter((_, i) => i !== index)
+  }
+
+  // ── 출고검수 카드(Migration #923, 2026-12-18) — 수령 전 관리자가 상품 사진을 무제한 등록 → '등록확인' 체크 시 고객 채팅으로 '대여상품 출고검수' 카드 전달.
+  // 반납검수의 '등록확인'(return)과 같은 표에 짝으로 기록한다.
+  interface ReleaseMedia { path: string; name: string; url: string | null }
+  let relMedia     = $state<ReleaseMedia[]>([])
+  let relConfirmed = $state<string | null>(null)
+  let relReturnConfirmed = $state<string | null>(null)
+  let relLoadedFor = $state<number | null>(null)
+  let relUploading = $state(0)
+  let relBusy      = $state(false)
+  const relImages = $derived<ImageGroupItem[]>(relMedia.map((m) => ({ key: m.path, name: m.name, url: m.url })))
+
+  async function loadRelease(id: number): Promise<void> {
+    try {
+      const res = await fetch(`/api/cms/reservations/${id}/release-inspection`)
+      if (!res.ok || relLoadedFor !== id) return
+      const b = (await res.json()) as { media: ReleaseMedia[]; confirmed_at: string | null; return_confirmed_at: string | null }
+      relMedia = b.media; relConfirmed = b.confirmed_at; relReturnConfirmed = b.return_confirmed_at
+    } catch {
+      csToast.error('출고검수 정보를 불러오지 못했습니다.')
+    }
+  }
+  $effect(() => {
+    if (activeTab !== 'inspection') return
+    const id = row.reservation_id
+    if (untrack(() => relLoadedFor) === id) return
+    relLoadedFor = id
+    relMedia = []; relConfirmed = null; relReturnConfirmed = null
+    void loadRelease(id)
+  })
+
+  async function saveRelease(next: ReleaseMedia[]): Promise<boolean> {
+    const res = await fetch(`/api/cms/reservations/${row.reservation_id}/release-inspection`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ media: next.map((m) => ({ path: m.path })) }),
+    })
+    const b = (await res.json().catch(() => ({}))) as { error?: string }
+    if (!res.ok) { csToast.error(b.error ?? '저장하지 못했습니다.'); return false }
+    return true
+  }
+
+  async function pickReleaseFiles(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    const id = row.reservation_id
+    let next = relMedia
+    for (const file of files) {
+      relUploading++
+      try {
+        const signRes = await fetch(`/api/cms/reservations/${id}/release-inspection/sign`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content_type: file.type, size: file.size }),
+        })
+        const sign = (await signRes.json().catch(() => ({}))) as { path?: string; token?: string; error?: string }
+        if (!signRes.ok || !sign.path || !sign.token) { csToast.error(sign.error ?? '업로드 준비에 실패했습니다.'); continue }
+        const { error: upErr } = await supabase.storage.from('return-evidence').uploadToSignedUrl(sign.path, sign.token, file, { contentType: file.type })
+        if (upErr) { csToast.error('파일을 올리지 못했습니다.'); continue }
+        next = [...next, { path: sign.path, name: `출고검수_${next.length + 1}`, url: URL.createObjectURL(file) }]
+        relMedia = next
+      } catch {
+        csToast.error('파일을 올리는 중 오류가 발생했습니다.')
+      } finally {
+        relUploading--
+      }
+    }
+    if (relUploading === 0 && relMedia.length > 0 && !(await saveRelease(relMedia))) await loadRelease(id)
+  }
+
+  async function removeReleaseMedia(path: string): Promise<void> {
+    const next = relMedia.filter((m) => m.path !== path)
+    const prev = relMedia
+    relMedia = next
+    if (!(await saveRelease(next))) relMedia = prev
+  }
+
+  async function confirmRelease(kind: 'release' | 'return', checked: boolean): Promise<void> {
+    if (relBusy || relUploading > 0) return
+    relBusy = true
+    try {
+      const res = await fetch(`/api/cms/reservations/${row.reservation_id}/release-inspection/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, checked }),
+      })
+      const b = (await res.json().catch(() => ({}))) as { error?: string; confirmed_at?: string; return_confirmed_at?: string | null }
+      if (!res.ok) { csToast.error(b.error ?? '등록확인에 실패했습니다.'); return }
+      if (kind === 'release') {
+        relConfirmed = b.confirmed_at ?? new Date().toISOString()
+        csToast.success('출고검수를 고객 채팅으로 전달했습니다.')
+      } else {
+        relReturnConfirmed = checked ? (b.return_confirmed_at ?? new Date().toISOString()) : null
+      }
+    } catch {
+      csToast.error('등록확인 중 오류가 발생했습니다.')
+    } finally {
+      relBusy = false
+    }
   }
 
   function toggleAdminRetCheck(key: string): void {
@@ -4102,13 +4205,31 @@
 
     <!-- ─── Tab: 검수 (고객이 등록한 반납 증빙 — 1단계 읽기 전용) ─── -->
     {#if activeTab === 'inspection'}
+      <!-- 출고검수 카드 — 수령 전 상품 사진(무제한)·등록확인. 등록확인 시 고객 채팅으로 '대여상품 출고검수' 카드 전달 -->
+      <div class="ev-block rel-card">
+        <div class="ev-block-title">대여상품 출고검수</div>
+        {#if relImages.length > 0}
+          <ImageGroupCard images={relImages} title="출고검수" onremove={relConfirmed ? undefined : removeReleaseMedia} />
+        {/if}
+        {#if !relConfirmed}
+          <div class="ev-thumbs">
+            <label class="ev-thumb ev-thumb-add" aria-label="사진 추가">＋<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple disabled={relUploading > 0} onchange={pickReleaseFiles} /></label>
+          </div>
+        {/if}
+        <button type="button" class="rel-check" disabled={relBusy || relUploading > 0 || !!relConfirmed || relMedia.length === 0} aria-pressed={!!relConfirmed} onclick={() => confirmRelease('release', true)}>
+          <CheckIcon checked={!!relConfirmed} /><span>등록확인</span>
+        </button>
+      </div>
       <div class="section-title-row">
-        <div class="section-title">고객 반납정보 등록{evSubmission ? ` · ${EVIDENCE_METHOD_LABEL[evSubmission.method] ?? evSubmission.method}` : ''}</div>
+        <div class="section-title">반납검수{evSubmission ? ` · ${EVIDENCE_METHOD_LABEL[evSubmission.method] ?? evSubmission.method}` : ''}</div>
         {#if canRegisterAdminReturn && !evLoading && !evError}
           <!-- 관리자 직접 등록(모든 반납 방식) — 라운드 정사각 [+] 버튼, 누르면 아래에 등록 폼(아코디언)이 펼쳐진다 -->
           <button type="button" class="btn-add-square" class:is-open={adminRetOpen} aria-expanded={adminRetOpen} aria-label="반납정보 직접 등록" title="반납정보 직접 등록" onclick={() => (adminRetOpen = !adminRetOpen)}>＋</button>
         {/if}
       </div>
+      <button type="button" class="rel-check rel-check--ret" disabled={relBusy} aria-pressed={!!relReturnConfirmed} onclick={() => confirmRelease('return', !relReturnConfirmed)}>
+        <CheckIcon checked={!!relReturnConfirmed} /><span>등록확인</span>
+      </button>
       {#if adminRetOpen && canRegisterAdminReturn}
         <div class="ev-block cs-form admin-ret-form" transition:slide={{ duration: 200 }}>
           <div class="ev-block-title">반납정보 직접 등록</div>
@@ -4913,6 +5034,10 @@
   .ev-textarea { resize: vertical; min-height: 64px; }
   .ev-thumb { position: relative; }
   .ev-thumb img, .ev-thumb video { width: 100%; height: 100%; object-fit: cover; }
+  /* 출고·반납검수 등록확인 줄 — 체크 아이콘 + 글자(배경·테두리 없음) */
+  .rel-check { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; background: none; border: none; padding: 0; cursor: pointer; font: var(--text-pc-body-14); color: var(--cs-text); --check-w: 18px; }
+  .rel-check--ret { margin: 4px 0 12px; }
+  .rel-check:disabled { cursor: default; opacity: 0.6; }
   .ev-thumb-add { cursor: pointer; color: var(--cs-purple); font: var(--text-pc-title-18); }
   .ev-thumb-add input { display: none; }
   .ev-thumb-remove { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(16, 11, 50, 0.6); color: #fff; font-size: 13px; line-height: 1; cursor: pointer; }

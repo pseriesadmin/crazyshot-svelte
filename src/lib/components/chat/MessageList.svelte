@@ -4,6 +4,7 @@
   // Realtime INSERT → pushMessage → 자동 하단 스크롤
 
   import MessageBubble from './MessageBubble.svelte'
+  import { groupImageMessages } from '$lib/utils/chatImageGroup'
   import LoadingIndicator from '$lib/components/common/LoadingIndicator.svelte'
   import type { ChatMessage, ActionPayload, CtaModalRequest } from '$lib/types/chat'
 
@@ -45,6 +46,8 @@
     onbookmark?: (messageId: string) => void
     /** 관리자 화면 전용: 대화카드 삭제(관리자 발송 취소) — 삭제 안전 토스트 2단계. armedId = 1차 클릭으로 무장된 메시지 id */
     onadmindelete?: (messageId: string) => void
+    /** 이미지 묶음 카드의 삭제 — 묶음에 든 사진 id 전체(1차 클릭 무장 키 = 첫 사진 id) */
+    onadmindeletegroup?: (messageIds: string[]) => void
     adminDeleteArmedId?: string | null
     adminDeleteBusyId?: string | null
     /** 관리자 화면 전용: 답변 문자 보내기 상태 */
@@ -76,6 +79,7 @@
     ondelete,
     onbookmark,
     onadmindelete,
+    onadmindeletegroup,
     adminDeleteArmedId = null,
     adminDeleteBusyId = null,
     onsms,
@@ -89,6 +93,9 @@
     oncouponapprove,
     onctamodal,
   }: Props = $props()
+
+  // 연달아 올린 이미지는 대화카드 하나(썸네일 묶음)로 보인다 — 저장은 사진 1장 = 메시지 1건 그대로
+  const renderItems = $derived(groupImageMessages(messages))
 
   let listEl = $state<HTMLDivElement | null>(null)
   // 실제 버블들을 담는 내부 wrapper — 이 요소의 콘텐츠 크기 변화(이미지·폰트 로드 등으로 인한
@@ -208,16 +215,26 @@
       {#if isLoadingOlder}
         <p class="load-older-status">이전 대화 불러오는 중...</p>
       {/if}
-      {#each messages as message, i (message.id)}
-        {#if i === 0 || !isSameLocalDay(messages[i - 1].created_at, message.created_at)}
+      {#each renderItems as item, i (item.key)}
+        {@const message = item.kind === 'single' ? item.message : item.messages[item.messages.length - 1]}
+        {@const firstMessage = item.kind === 'single' ? item.message : item.messages[0]}
+        {@const prevItem = i > 0 ? renderItems[i - 1] : null}
+        {@const prevMessage = prevItem ? (prevItem.kind === 'single' ? prevItem.message : prevItem.messages[prevItem.messages.length - 1]) : null}
+        {#if !prevMessage || !isSameLocalDay(prevMessage.created_at, firstMessage.created_at)}
           <div class="date-divider" role="separator">
-            <span class="date-divider-badge">{formatDateDivider(message.created_at)}</span>
+            <span class="date-divider-badge">{formatDateDivider(firstMessage.created_at)}</span>
           </div>
         {/if}
-        <!-- id 앵커: 2026-09-08 북마크 "메시지로 이동" 기능이 scrollIntoView 대상으로 사용 -->
-        <div id="msg-{message.id}">
+        <!-- id 앵커: 2026-09-08 북마크 "메시지로 이동" 기능이 scrollIntoView 대상으로 사용 — 묶음 카드는 첫 사진 외 사진 id 도 같은 자리에 앵커를 둔다 -->
+        <div id="msg-{firstMessage.id}">
+          {#if item.kind === 'images'}
+            {#each item.messages.slice(1) as extra (extra.id)}
+              <span id="msg-{extra.id}" class="msg-anchor"></span>
+            {/each}
+          {/if}
           <MessageBubble
             {message}
+            groupMessages={item.kind === 'images' ? item.messages : undefined}
             isOwn={currentUserId === 'admin'
               ? message.sender_type === 'admin'
               : message.sender_type === 'user'}
@@ -227,8 +244,9 @@
             {onresend}
             {onbookmark}
             {onadmindelete}
-            adminDeleteArmed={adminDeleteArmedId === message.id}
-            adminDeleteBusy={adminDeleteBusyId === message.id}
+            {onadmindeletegroup}
+            adminDeleteArmed={item.kind === 'images' ? adminDeleteArmedId === firstMessage.id : adminDeleteArmedId === message.id}
+            adminDeleteBusy={item.kind === 'images' ? adminDeleteBusyId === firstMessage.id : adminDeleteBusyId === message.id}
             {onsms}
             smsSent={smsSentIds.includes(message.id)}
             smsArmed={smsArmedId === message.id}
@@ -249,6 +267,7 @@
 </div>
 
 <style>
+  .msg-anchor { display: block; height: 0; }
   /* Figma node 2497:8699 — chat list */
   .message-list {
     display: flex;

@@ -10,6 +10,8 @@
   import { mediaThumbUrl } from '$lib/utils/cannedBlocks'
   import { safeActionUrl } from '$lib/utils/safeActionUrl'
   import MediaViewer from '$lib/components/common/MediaViewer.svelte'
+  import ImageGroupCard, { type ImageGroupItem } from '$lib/components/common/ImageGroupCard.svelte'
+  import { supabase } from '$lib/services/supabase'
   import type { MediaViewerItem } from '$lib/types/media-viewer'
 
   interface Props {
@@ -171,6 +173,21 @@
     phoneBusy = false
     if (r) { phoneMasked = null; phoneChanging = false }
   }
+  // release_inspection — '대여상품 출고검수' 카드: 상품 사진 묶음(이미지 묶음 대화카드와 같은 공용 컴포넌트). 비공개 버킷이라 사진마다 서명 주소를 받는다.
+  let releaseSigned = $state<Record<string, string>>({})
+  $effect(() => {
+    if (payload.type !== 'release_inspection') return
+    for (const img of payload.release_images ?? []) {
+      if (releaseSigned[img.path]) continue
+      supabase.storage
+        .from('chat-attachments')
+        .createSignedUrl(img.path, 3600)
+        .then(({ data }) => { if (data?.signedUrl) releaseSigned[img.path] = data.signedUrl })
+    }
+  })
+  const releaseImages = $derived<ImageGroupItem[]>(
+    (payload.release_images ?? []).map((g) => ({ key: g.path, name: g.name, url: releaseSigned[g.path] ?? null }))
+  )
   // CTA 버튼 레이블 + 색상 결정
   // 취소문의 카드: 고객에게는 '대여 정보 확인', 관리자에게는 payload 의 '취소문의 확인'
   let ctaLabel = $derived(payload.type === 'cancel_inquiry' && !isAdmin ? '대여 정보 확인' : (payload.button_label ?? ctaDefaults(payload.type).label))
@@ -768,6 +785,8 @@
             <p class="product-link-badge">예약 취소 문의</p>
           {:else if payload.type === 'return_submitted'}
             <p class="product-link-badge">반납 등록 완료</p>
+          {:else if payload.type === 'release_inspection'}
+            <p class="product-link-badge">대여상품 출고검수</p>
           {/if}
           {#if payload.reservation_no}
             <p class="reservation-no">예약번호: {payload.reservation_no}</p>
@@ -783,6 +802,9 @@
               포함 옵션 {payload.options.map((o) => `${o.name} ${o.qty}개`).join(', ')}
             </p>
           {/if}
+        {/if}
+        {#if payload.type === 'release_inspection' && releaseImages.length > 0}
+          <ImageGroupCard images={releaseImages} title="출고검수" />
         {/if}
         {#if payload.product_price}
           <p class="product-price">{payload.product_price.toLocaleString()}원/일</p>
@@ -815,6 +837,8 @@
         {:else if payload.type === 'return_submitted' && !isAdmin}
           <!-- 고객 화면: 안내 전용(CTA 없음) — 관리자가 검수 탭에서 확인한다 -->
           <p class="shipment-pending-note">반납 정보가 등록되었습니다. 담당자가 확인 후 이 채팅으로 안내드립니다.</p>
+        {:else if payload.type === 'release_inspection'}
+          <!-- 출고검수 카드: 사진 확인 전용 — 누를 버튼 없음 -->
         {:else if hideCta}
           <!-- 썸네일만 있는 빠른답변 카드 — 누를 곳이 없으므로 버튼 없음 -->
         {:else}

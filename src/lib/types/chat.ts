@@ -50,6 +50,8 @@ export type ActionCardType =
   | 'cancel_inquiry'
   // 고객 반납정보 등록 완료 알림 (고객 발신 — 고객·관리자 양쪽 채팅에 노출, 관리자 CTA 는 예약 패널의 검수 탭, 고객은 안내 문구만)
   | 'return_submitted'
+  // 대여상품 출고검수 — 수령 전 관리자가 등록한 상품 사진 묶음을 고객에게 전달(관리자 발신, Migration #923)
+  | 'release_inspection'
   // 비회원이 답변 알림용 번호를 등록함 (관리자 전용 system 메시지, admin_only=true — 문자 보내기 버튼 노출 신호)
   | 'guest_contact_registered'
 
@@ -82,6 +84,8 @@ export interface ActionPayload {
   // RESERVATION_STATUS_CARD — "YYYY-MM-DD ~ YYYY-MM-DD" 형식 대여기간 표시용
   rental_period?: string
   product_image?: string       // Cloudinary public_id
+  // release_inspection — chat-attachments 안의 사진(저장 경로·표시 이름)
+  release_images?: { path: string; name: string }[]
   button_label?: string
   button_color?: ActionCardButtonColor
   action_url?: string

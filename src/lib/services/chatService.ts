@@ -389,11 +389,16 @@ export async function loadAdminSessions(
   status?: string
 ): Promise<{ sessions: ChatSession[]; error: string | null }> {
   const url = status ? `/api/chat/sessions?status=${status}` : '/api/chat/sessions'
-  const res = await fetch(url)
-  if (!res.ok) {
-    const { error } = await res.json().catch(() => ({ error: 'Network error' }))
-    return { sessions: [], error }
+  try {
+    const res = await fetch(url)
+    if (!res.ok) {
+      const { error } = await res.json().catch(() => ({ error: 'Network error' }))
+      return { sessions: [], error }
+    }
+    const { sessions } = await res.json()
+    return { sessions: sessions ?? [], error: null }
+  } catch {
+    // 네트워크가 끊긴 순간(탭 복귀·절전 복귀 직후 등)의 요청 실패 — 호출한 쪽은 error 가 있으면 보던 목록을 그대로 두고 다음 주기에 다시 시도한다
+    return { sessions: [], error: 'Network error' }
   }
-  const { sessions } = await res.json()
-  return { sessions: sessions ?? [], error: null }
 }
