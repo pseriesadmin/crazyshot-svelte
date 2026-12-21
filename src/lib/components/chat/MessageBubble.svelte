@@ -8,11 +8,14 @@
   // Figma: user(left, white) / admin·ai(right, lilac)
 
   import ActionCard from './ActionCard.svelte'
+  import ImageGroupCard, { type ImageGroupItem } from '$lib/components/common/ImageGroupCard.svelte'
   import { supabase } from '$lib/services/supabase'
   import type { ChatMessage, ActionPayload, CtaModalRequest } from '$lib/types/chat'
 
   interface Props {
     message: ChatMessage
+    /** 연달아 올린 이미지 묶음(2장 이상) — 있으면 message 는 묶음의 마지막 사진이고, 카드 하나에 썸네일 묶음으로 보인다 */
+    groupMessages?: ChatMessage[]
     isOwn?: boolean
     isAdmin?: boolean
     onaction?: (payload: ActionPayload) => void
@@ -22,6 +25,8 @@
     onbookmark?: (messageId: string) => void
     /** 관리자 화면 전용: 대화카드 삭제(관리자 발송 취소) — 상태줄 우측 끝 삭제 아이콘(삭제 가능한 메시지에만) */
     onadmindelete?: (messageId: string) => void
+    /** 이미지 묶음 카드 삭제 — 묶음에 든 사진 id 전체. 1차 클릭 무장 키는 첫 사진 id */
+    onadmindeletegroup?: (messageIds: string[]) => void
     /** 1차 클릭으로 무장된 상태(삭제 안전 토스트) — 아이콘이 경고색 유지 */
     adminDeleteArmed?: boolean
     adminDeleteBusy?: boolean
@@ -40,10 +45,15 @@
     onctamodal?: (info: CtaModalRequest) => void
   }
 
-  let { message, isOwn = false, isAdmin = false, onaction, ondelete, onresend, onbookmark, onadmindelete, adminDeleteArmed = false, adminDeleteBusy = false, onsms, smsSent = false, smsArmed = false, smsBusy = false, smsPhoneInput = null, onsmsphone, onsmssubmit, onsmscancel, oncouponapprove, onctamodal }: Props = $props()
+  let { message, groupMessages, isOwn = false, isAdmin = false, onaction, ondelete, onresend, onbookmark, onadmindelete, onadmindeletegroup, adminDeleteArmed = false, adminDeleteBusy = false, onsms, smsSent = false, smsArmed = false, smsBusy = false, smsPhoneInput = null, onsmsphone, onsmssubmit, onsmscancel, oncouponapprove, onctamodal }: Props = $props()
 
   // 관리자 발송 취소(대화카드 삭제) 가능 여부 — 서버·DB도 같은 규칙으로 다시 검증한다(고객 발신·결제/계약/쿠폰 카드는 불가)
-  let canAdminDelete = $derived(isAdmin && !!onadmindelete && isChatMessageDeletable(message))
+  let isGroup = $derived((groupMessages?.length ?? 0) >= 2)
+  let canAdminDelete = $derived(
+    isGroup
+      ? isAdmin && !!onadmindeletegroup && (groupMessages ?? []).every((m) => isChatMessageDeletable(m))
+      : isAdmin && !!onadmindelete && isChatMessageDeletable(message)
+  )
 
   // 문자 보내기 대상 여부 — 서버도 같은 규칙으로 다시 검증한다
   // 번호 레이어가 '문자 보내기' 버튼을 덮으므로, 바깥을 누르면 닫는다
@@ -59,7 +69,18 @@
   // $state(prop) 초기화가 안전함 (재마운트 문제 없음 — MessageList.svelte keyed each 검증 완료)
   let bookmarked = $state(message.is_bookmarked ?? false)
 
+  // 묶음 카드: 사진 전체를 한꺼번에 북마크/해제 — 일부만 북마크된 상태면 '해제'가 아니라 '전부 북마크'로 맞춘다
+  let groupBookmarked = $derived((groupMessages ?? []).length > 0 && (groupMessages ?? []).every((m) => m.is_bookmarked ?? false))
+  let bookmarkedNow = $derived(isGroup ? groupBookmarked : bookmarked)
+
   function handleBookmark(): void {
+    if (isGroup) {
+      const target = !groupBookmarked
+      for (const m of groupMessages ?? []) {
+        if ((m.is_bookmarked ?? false) !== target) onbookmark?.(m.id)
+      }
+      return
+    }
     bookmarked = !bookmarked
     onbookmark?.(message.id)
   }
@@ -152,6 +173,36 @@
       })
   })
 
+  // ── 이미지 묶음(2장 이상) 썸네일 ──
+  interface GroupImage { id: string; name: string; url: string }
+  let groupImages = $derived<GroupImage[]>(
+    isGroup
+      ? (groupMessages ?? []).map((m) => {
+          const parts = (m.content ?? '').split('\n')
+          return { id: m.id, name: parts[0] ?? '', url: parts[1] ?? parts[0] ?? '' }
+        })
+      : []
+  )
+  // 원본 주소 → 서명된 주소 (비공개 버킷, 1시간) — 단일 이미지와 같은 방식으로 사진마다 발급
+  let groupSigned = $state<Record<string, string>>({})
+  $effect(() => {
+    for (const img of groupImages) {
+      const raw = img.url
+      if (!raw || groupSigned[raw]) continue
+      if (raw.includes('/storage/v1/object/sign/')) { groupSigned[raw] = raw; continue }
+      const storagePath = extractStoragePath(raw)
+      if (!storagePath) continue
+      supabase.storage
+        .from('chat-attachments')
+        .createSignedUrl(storagePath, 3600)
+        .then(({ data }) => { if (data?.signedUrl) groupSigned[raw] = data.signedUrl })
+    }
+  })
+  // 공용 이미지 묶음 카드에 넘기는 항목(서명 전이면 url null → 로딩 칸)
+  let groupCardImages = $derived<ImageGroupItem[]>(
+    groupImages.map((g) => ({ key: g.id, name: g.name, url: groupSigned[g.url] ?? null }))
+  )
+
   // 파일뷰어 오버레이
   let viewerOpen = $state(false)
 
@@ -169,6 +220,12 @@
 
   // 삭제 확인
   function handleDelete() {
+    if (isGroup) {
+      if (confirm(`이 사진 ${groupImages.length}장을 모두 삭제하시겠습니까?`)) {
+        for (const g of groupImages) ondelete?.(g.id)
+      }
+      return
+    }
     if (confirm('이 메시지를 삭제하시겠습니까?')) {
       ondelete?.(message.id)
     }
@@ -186,7 +243,10 @@
     <div class="bubble bubble--attach" class:bubble--own={isOwn} class:bubble--other={!isOwn}>
 
       <!-- 이미지 썸네일 -->
-      {#if attachment.isImg}
+      {#if isGroup}
+        <!-- 연달아 올린 이미지 묶음 — 썸네일 격자, 누르면 공통 뷰어에서 묶음 전체를 넘겨 본다 -->
+        <ImageGroupCard images={groupCardImages} downloadable={!isOwn} />
+      {:else if attachment.isImg}
         <button class="thumb-btn" onclick={openViewer} aria-label="{attachment.name} 크게 보기">
           {#if signedUrl}
             <img src={signedUrl} alt={attachment.name} class="thumb-img" loading="lazy" />
@@ -213,17 +273,17 @@
           <path d="M5 8.5l2.8 2.8L13 5" stroke={message.is_read ? 'var(--cs-purple)' : 'var(--cs-text-light,#aaa)'} stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         {#if isOwn && ondelete}
-          <button class="del-btn" onclick={handleDelete} aria-label="메시지 삭제">✕</button>
+          <button class="del-btn" onclick={handleDelete} aria-label={isGroup ? '이미지 묶음 삭제' : '메시지 삭제'}>✕</button>
         {/if}
         {#if isAdmin}
           <button
             class="bookmark-btn"
-            class:bookmarked
+            class:bookmarked={bookmarkedNow}
             onclick={handleBookmark}
-            aria-label={bookmarked ? '북마크 해제' : '북마크 추가'}
-            aria-pressed={bookmarked}
+            aria-label={bookmarkedNow ? '북마크 해제' : '북마크 추가'}
+            aria-pressed={bookmarkedNow}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill={bookmarked ? 'var(--cs-purple)' : 'none'} stroke={bookmarked ? 'var(--cs-purple)' : 'var(--cs-text-light,#aaa)'} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill={bookmarkedNow ? 'var(--cs-purple)' : 'none'} stroke={bookmarkedNow ? 'var(--cs-purple)' : 'var(--cs-text-light,#aaa)'} stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
             </svg>
           </button>
@@ -234,7 +294,7 @@
             class="act-btn act-del msg-del-btn"
             class:act-del--confirming={adminDeleteArmed}
             disabled={adminDeleteBusy}
-            onclick={() => onadmindelete?.(message.id)}
+            onclick={() => (isGroup ? onadmindeletegroup?.(groupImages.map((g) => g.id)) : onadmindelete?.(message.id))}
             aria-label="대화 삭제"
             title={adminDeleteArmed ? '한 번 더 누르면 삭제됩니다' : '대화 삭제'}
           >
@@ -248,7 +308,7 @@
   </div>
 
   <!-- 파일뷰어 오버레이 -->
-  {#if viewerOpen}
+  {#if viewerOpen && !isGroup}
     <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
     <div
       class="viewer-backdrop"

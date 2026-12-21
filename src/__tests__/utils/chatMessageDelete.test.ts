@@ -31,9 +31,9 @@ describe('isChatMessageDeletable', () => {
   })
 })
 
-describe('DB 함수(Migration #733)와 막힌 카드 종류 목록 일치', () => {
+describe('DB 함수(Migration #924, 원본 #733)와 막힌 카드 종류 목록 일치', () => {
   it('마이그레이션 파일의 IN 목록 == NON_DELETABLE_CARD_TYPES', () => {
-    const sql = readFileSync(join(process.cwd(), 'supabase/migrations/20261020030000_733_chat_message_soft_delete.sql'), 'utf-8')
+    const sql = readFileSync(join(process.cwd(), 'supabase/migrations/20261219100000_924_release_inspection_card_not_deletable.sql'), 'utf-8')
     const m = sql.match(/v_type IN \(([^)]*)\)/)
     expect(m).not.toBeNull()
     const inSql = [...(m?.[1] ?? '').matchAll(/'([^']+)'/g)].map((x) => x[1]).sort()

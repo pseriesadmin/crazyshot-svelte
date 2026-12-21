@@ -1259,6 +1259,28 @@
     })
   }
 
+  // 이미지 묶음 카드 삭제 — 묶음에 든 사진 전체를 같은 2단계 안전 토스트로 지운다(무장 키 = 첫 사진 id). 하나라도 실패하면 실패로 알리고, 지워진 사진은 화면에서 바로 바뀐다
+  async function handleAdminDeleteGroup(messageIds: string[]): Promise<void> {
+    if (messageIds.length === 0) return
+    await msgDelete.handleAction(`msg:${messageIds[0]}`, async () => {
+      const deleted = new Set<string>()
+      let failed = false
+      for (const id of messageIds) {
+        const res = await fetch(`/api/cms/chat/messages/${encodeURIComponent(id)}`, { method: 'DELETE' })
+        if (res.ok) deleted.add(id)
+        else failed = true
+      }
+      if (deleted.size > 0) {
+        messages = messages.map((m) => deleted.has(m.id)
+          ? { ...m, message_type: 'system', content: DELETED_MESSAGE_TEXT, action_payload: { type: 'message_deleted' }, deleted_at: new Date().toISOString() }
+          : m)
+        refetchScheduler.schedule(300)
+      }
+      if (failed) throw new Error('')
+      return true
+    })
+  }
+
   // 답변 문자 보내기(2026-12-07) — 회원: 1차 클릭은 등록 번호를 보여주고 5초 안의 2차 클릭에 발송.
   // 비회원: 클릭하면 버튼을 덮는 번호 레이어가 열리고(대화에 남긴 번호를 미리 채움) '보내기'로 발송, 바깥을 누르면 닫힌다
   let smsSentIds = $state<string[]>([])
@@ -2142,6 +2164,7 @@
             isAdmin={true}
             onbookmark={handleBookmark}
             onadmindelete={handleAdminDeleteMessage}
+            onadmindeletegroup={handleAdminDeleteGroup}
             adminDeleteArmedId={msgDelete.pendingKey?.startsWith('msg:') ? msgDelete.pendingKey.slice(4) : null}
             adminDeleteBusyId={msgDelete.busyKey?.startsWith('msg:') ? msgDelete.busyKey.slice(4) : null}
             onsms={smsAvailable ? handleSendSms : undefined}

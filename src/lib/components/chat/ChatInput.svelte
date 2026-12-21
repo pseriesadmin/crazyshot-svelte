@@ -50,7 +50,8 @@
      * (취소하거나 다른 내용으로 덮어쓴 경우 undefined).
      */
     onsend?: (content: string, cannedResponseId?: string) => void
-    onattach?: (file: File) => void
+    /** 파일 1건 전송 — 여러 장을 고르면 한 장씩 차례로(앞 장이 끝난 뒤) 호출된다 */
+    onattach?: (file: File) => void | Promise<void>
     oninputstart?: () => void
     /** 관리자 모드: true 시 / 트리거로 캔드 리스폰스 드롭다운 활성화 */
     isAdmin?: boolean
@@ -440,12 +441,50 @@
     fileInputEl?.click()
   }
 
-  function handleFileChange(e: Event) {
+  // 한 번에 고를 수 있는 최대 장수 — 선택 순서대로 한 장씩 차례로 전송한다
+  const MAX_ATTACH_FILES = 10
+
+  async function handleFileChange(e: Event) {
     const input = e.target as HTMLInputElement
-    const file = input.files?.[0]
-    if (!file) return
-    onattach?.(file)
+    const picked = Array.from(input.files ?? [])
     input.value = ''
+    await sendPickedFiles(picked)
+  }
+
+  // 선택·드래그 공통 — 최대 장수 안내 후 선택 순서대로 한 장씩 전송
+  async function sendPickedFiles(picked: File[]) {
+    if (picked.length === 0) return
+    if (picked.length > MAX_ATTACH_FILES) {
+      csToast.error(`한 번에 ${MAX_ATTACH_FILES}개까지 첨부할 수 있어요.`)
+    }
+    // 부모의 업로드 중 가드(isUploading)가 겹치기를 막으므로, 앞 파일의 전송이 끝난 뒤에 다음 파일을 넘긴다
+    for (const file of picked.slice(0, MAX_ATTACH_FILES)) {
+      await onattach?.(file)
+    }
+  }
+
+  // 파일 끌어다 놓기 — 입력창 위로 파일을 끌면 배경색만 바뀌고, 놓으면 선택 때와 같이 전송한다
+  let dragDepth = $state(0)
+  const isFileDrag = (e: DragEvent): boolean => !!e.dataTransfer?.types?.includes('Files')
+  function handleDragEnter(e: DragEvent) {
+    if (disabled || !isFileDrag(e)) return
+    e.preventDefault()
+    dragDepth += 1
+  }
+  function handleDragOver(e: DragEvent) {
+    if (disabled || !isFileDrag(e)) return
+    e.preventDefault() // 없으면 drop 이 발생하지 않고 브라우저가 파일을 새 탭으로 연다
+  }
+  function handleDragLeave(e: DragEvent) {
+    if (disabled || !isFileDrag(e)) return
+    dragDepth = Math.max(0, dragDepth - 1)
+  }
+  function handleDrop(e: DragEvent) {
+    if (!isFileDrag(e)) return
+    e.preventDefault()
+    dragDepth = 0
+    if (disabled) return
+    void sendPickedFiles(Array.from(e.dataTransfer?.files ?? []))
   }
 
 </script>
@@ -595,13 +634,23 @@
     <input
       bind:this={fileInputEl}
       type="file"
+      multiple
       accept="image/png,image/jpeg,image/webp,image/heif,image/heic,application/pdf"
       style="display:none"
       onchange={handleFileChange}
     />
 
     <!-- pill 컨테이너 — Figma node 2497:8792 -->
-    <div class="input-pill" class:input-pill--admin={isAdmin}>
+    <div
+      class="input-pill"
+      class:input-pill--admin={isAdmin}
+      class:input-pill--drag={dragDepth > 0}
+      role="group"
+      ondragenter={handleDragEnter}
+      ondragover={handleDragOver}
+      ondragleave={handleDragLeave}
+      ondrop={handleDrop}
+    >
       <!-- 텍스트 입력 -->
       <textarea
         class="input-field"
@@ -861,6 +910,11 @@
   .input-pill--admin {
     background: var(--cs-white); /* 2026-10-20(Stephen 지시): 입력창은 흰색, 바깥 하단 작성 그룹이 옅은 퍼플(rgba(59,47,138,0.04)) 면을 가진다 */
     transition: background 0.15s;
+  }
+  /* 파일을 끌어 올렸을 때 — 면 색만 바꾼다(아웃라인·그림자 없음). 관리자 흰 면·포커스 면보다 우선 */
+  .input-pill.input-pill--drag,
+  .input-pill--admin.input-pill--drag:focus-within {
+    background: var(--cs-purple-op10);
   }
   .input-pill--admin:focus-within {
     background: var(--cs-white);
