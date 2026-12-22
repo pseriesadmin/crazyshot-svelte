@@ -92,7 +92,7 @@ files/        원본과 같은 경로로 복사되는 코드 (생성물 — 직�
 templates/    키트가 직접 가진 "호스트 중립" 연결 틀 (기본 설치)
   host          src/lib/server/guard/{instance,background,handle,integrations}.ts
   host-tests    src/__tests__/server/guard/hostWiring.test.ts
-sql/          001_security_guard.sql · 002_security_alert.sql · 003_rate_limit.sql · 004_console_queries.sql(대시보드용) · 005_learning.sql(함정 스위치·수집·학습) · 006_learned_response.sql(대응 단계·승인 함수) · 007_console_controls.sql(콘솔 조치)   (생성물, 이 순서로 적용)
+sql/          001_security_guard.sql · 002_security_alert.sql · 003_rate_limit.sql · 004_console_queries.sql(대시보드용) · 005_learning.sql(함정 스위치·수집·학습) · 006_learned_response.sql(대응 단계·승인 함수) · 007_console_controls.sql(콘솔 조치) · 008_visit_automated.sql(방문 요약의 자동 프로그램 표시)   (생성물, 이 순서로 적용)
 sql-tools/    verify.sql(권한·구조 점검) · smoke.sql(동작 시험, 끝에 ROLLBACK) · recipients.example.sql(경보 수신자) · rollback.sql
 docs/         TECHNICAL_REFERENCE · INTEGRATION_GUIDE · DB_CONTRACT · CRAZYSHOT_AS_BUILT
 install.mjs   설치기(--dry · --with-cms · --with-secrets · --adapter=origin · --without · --force · --uninstall)
@@ -140,6 +140,7 @@ DB 스키마 변경 여부를 각 행에 적습니다.
 | cms·sql | 대시보드 2개 파일·`securityIpProfile.ts`(신규, +시험)·`sql/004_console_queries.sql`(신규) | **1.3.0** 접속지 행위 기록·탐지 기록 상세 펼쳐 보기, 쪽 단위 목록·정렬, 차단 기간 변경(1시간·24시간·지속) | **DB 변경 있음**: 조회 함수 2(`cms_security_top_ips`·`cms_security_ip_profile`), 표·칸 변경 없음. 대시보드를 쓰면 코드보다 먼저 004 적용. 새 호스트 의존 3개(HOST_TODO §3) |
 | 생성기·도구 | `scripts/build-guard-kit.mjs`·`sql-tools/{verify,smoke,rollback}.sql` | **1.3.0** 자동 점검 보안봇 제외(잘라 내기 + 흔적이 남으면 빌드 중단), 004 생성, 점검 71 → 77개 항목 | — |
 | core·host·sql | `learner/{behavior,response}.ts`(신규, +시험 2)·`learner/{features,store,run,eventLearning}.ts`·`guard.ts`·`types.ts`·`index.ts`·`templates/…/{handle,instance}.ts`·`sql/006` | **1.5.0** 행동 판별 학습 + 단계별 대응(관찰만 → 속도 제한 → 승인 뒤 차단), 429 응답, `learnedExemptPrefixes`, 징후 학습을 접속지 수 기준으로 |
+| core·cms·sql | `learner/features.ts`(+시험)·대시보드 `+page.server.ts`·`+page.svelte`·`sql/008` | **1.7.0** 관제 화면 '전체 트래픽' 카드 + '자동 프로그램 제외'(검색 로봇·수집 프로그램·탐지 징후 묶음을 빼고 보기) |
 | core·cms·sql | `controls.ts`(신규, +시험 1)·`guard.ts`·`index.ts`·`learner/{store,run,response}.ts`·`SecurityConsole.svelte`·`securityConsole.ts`·대시보드 `+page.server.ts`·`sql/007` | **1.6.0** 콘솔 조치 — 접속지 속도만 제한·정상으로 표시(학습 반영)·비상 방어 30분·이전 학습으로 되돌리기 |
 | 코어 | `promptInjection.ts`(+시험) | (2026-12-14) 채팅 템플릿 제어 토큰 규칙의 대문자 표기 두 형태가 일치하지 않던 문제 수정 — 비교 전에 소문자로 바꾸므로 규칙도 소문자 기준으로. 닫는 형태도 포함 | DB 변경 없음. 재설치하면 손대지 않은 파일은 자동 업그레이드 |
 | core·host·api·sql | `decoy.ts`·`learner/*`(신규 5, +시험 4)·`guard.ts`(`observe`·`instantBlock`)·`types.ts`·`index.ts`·`security-learn` 크론(신규)·`templates/{instance,handle}.ts`·`sql/005_learning.sql`(신규) | **1.4.0** 함정 주소 즉시 차단 · 방문 요약 수집(숫자만) · 탐지 기록 매일 학습(참고 점수만, 차단에 안 씀) | **DB 변경 있음**: 신규 표 4(`security_learning_settings`·`security_visit_summaries`·`security_learn_daily`·`security_learn_models`)·함수 2(`security_visit_merge`·`security_learning_cleanup`). 005 없이 코드만 올려도 오류 없음(함정만 켜짐). **호스트 할 일**: robots.txt 에 함정 주소 3줄 · 학습 크론 등록 · (권장) `GUARD_HASH_KEY` · 연결 틀을 고쳐 쓴 호스트는 `handle.ts` 의 `guard.observe` 호출과 `instance.ts` 의 `visitHash`·`onVisitFlush` 를 손으로 합친다 |

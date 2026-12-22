@@ -22,16 +22,16 @@ vi.mock('$env/static/public', () => ({ PUBLIC_SUPABASE_URL: 'https://test.supaba
 
 const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = []
 let rpcRows: Record<string, unknown>[] = []
-vi.mock('$lib/services/supabase', () => ({
-  supabase: {
-    rpc: async (fn: string, args: Record<string, unknown>) => {
-      rpcCalls.push({ fn, args })
-      // 확장어로 재조회한 호출은 별도 행을 돌려줄 수 있게 query별 응답 지원
-      const byQuery = rpcByQuery[String(args.p_query)]
-      return { data: byQuery ?? rpcRows, error: null }
-    },
-  },
-}))
+// 검색 RPC 는 서버 연결(createClient)로 부른다(Migration #930) — 접속지 횟수 제한(security_rate_take)은 검색 호출 기록에 넣지 않는다
+let rateAllowed = true
+async function fakeRpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: null }> {
+  if (fn === 'security_rate_take') return { data: rateAllowed, error: null }
+  rpcCalls.push({ fn, args })
+  // 확장어로 재조회한 호출은 별도 행을 돌려줄 수 있게 query별 응답 지원
+  const byQuery = rpcByQuery[String(args.p_query)]
+  return { data: byQuery ?? rpcRows, error: null }
+}
+vi.mock('$lib/services/supabase', () => ({ supabase: { rpc: (fn: string, args: Record<string, unknown>) => fakeRpc(fn, args) } }))
 let rpcByQuery: Record<string, Record<string, unknown>[]> = {}
 
 // 로그 후속 조회(0건일 때)는 이 테스트의 관심사가 아님 — null 반환
@@ -51,7 +51,7 @@ function chainProxy(): unknown {
   return proxy
 }
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({ from: () => chainProxy() }),
+  createClient: () => ({ from: () => chainProxy(), rpc: (fn: string, args: Record<string, unknown>) => fakeRpc(fn, args) }),
 }))
 
 // 보조 조회(위시·가격·판매)는 빈 값
@@ -118,6 +118,16 @@ beforeEach(() => {
   miniByQuery = {}
   groups = []
   groupsShouldThrow = false
+  rateAllowed = true
+})
+
+describe('/api/search/products — 접속지 횟수 제한', () => {
+  it('한도를 넘으면 429 를 주고 검색 RPC 를 부르지 않는다', async () => {
+    rateAllowed = false
+    const res = (await GET({ url: new URL('http://localhost/api/search/products?q=소니'), locals: { safeGetSession: async () => ({ session: null }) } } as unknown as Parameters<typeof GET>[0])) as Response
+    expect(res.status).toBe(429)
+    expect(rpcCalls.length).toBe(0)
+  })
 })
 
 describe('/api/search/products — 동의어 단어 단위 치환', () => {

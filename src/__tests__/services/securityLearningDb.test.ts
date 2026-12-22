@@ -21,7 +21,7 @@ const TEST_DAY = '2026-11-30'
 const bucket = new Date(Math.floor(Date.now() / 300_000) * 300_000).toISOString()
 const visit = (o: Record<string, unknown>) => ({
   visitor: HASH, bucket, requests: 0, pages: 0, data_reqs: 0, api_reqs: 0, not_found: 0, errors: 0, searches: 0, search_variety: 0,
-  seq_hits: 0, ua_changes: 0, gap_count: 0, gap_sum_ms: 0, gap_sq_sum: 0, transitions: {}, flagged: false, ...o,
+  seq_hits: 0, ua_changes: 0, gap_count: 0, gap_sum_ms: 0, gap_sq_sum: 0, transitions: {}, flagged: false, automated: false, ...o,
 })
 
 afterAll(async () => {
@@ -39,9 +39,13 @@ describe('보안 학습 저장소 (#926)', () => {
 
   it('방문 요약은 같은 방문자·같은 묶음에 더해진다', async () => {
     expect(await mergeVisits(admin, [visit({ requests: 3, pages: 2, api_reqs: 1, gap_count: 2, gap_sum_ms: 3000, transitions: { 'page>api': 1 } })])).toBe(1)
-    expect(await mergeVisits(admin, [visit({ requests: 2, pages: 2, not_found: 1, transitions: { 'page>api': 2, 'page>page': 1 }, flagged: true })])).toBe(1)
+    expect(await mergeVisits(admin, [visit({ requests: 2, pages: 2, not_found: 1, transitions: { 'page>api': 2, 'page>page': 1 }, flagged: true, automated: true })])).toBe(1)
     const { data } = await admin.from('security_visit_summaries').select('requests,pages,api_reqs,not_found,gap_sum_ms,transitions,flagged').eq('visitor_hash', HASH)
     expect(data).toEqual([{ requests: 5, pages: 4, api_reqs: 1, not_found: 1, gap_sum_ms: 3000, transitions: { 'page>api': 3, 'page>page': 1 }, flagged: true }])
+    // 자동 프로그램 표시(#932) — 한 번이라도 참이면 참으로 남는다
+    expect(await mergeVisits(admin, [visit({ requests: 1 })])).toBe(1)
+    const { data: auto } = await admin.from('security_visit_summaries').select('requests,automated').eq('visitor_hash', HASH)
+    expect(auto).toEqual([{ requests: 6, automated: true }])
   })
 
   it('해시 모양이 아니거나 시각이 오래된 줄은 저장하지 않는다', async () => {

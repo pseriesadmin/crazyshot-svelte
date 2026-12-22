@@ -1,6 +1,6 @@
 // 검색 클릭 이벤트 기록 + 자동완성 유틸
 // AI 학습 피드백 루프: 클릭 → product_search_stats CTR 갱신 → 다음 검색 랭킹 반영
-// 클라이언트 컴포넌트에서 import 가능 (anon 클라이언트 사용)
+// 클라이언트 컴포넌트에서 import 가능 — 클릭 기록은 서버 주소(POST /api/search/click)로 보낸다(Migration #929·#930)
 
 import { supabase } from '$lib/services/supabase'
 
@@ -24,12 +24,17 @@ export interface TopSearchTerm {
 
 // 상품 클릭 이벤트 기록 (AI 학습 피드백 루프)
 export async function recordSearchClick(searchLogId: string, productId: string): Promise<void> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (supabase.rpc as any)('record_search_click', {
-    p_search_log_id: searchLogId,
-    p_product_id:    productId,
-  })
-  // 실패 무시 — 검색 UX에 영향 없음
+  try {
+    await fetch('/api/search/click', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      keepalive: true, // 상품 화면으로 넘어가는 순간에도 전송이 끊기지 않게
+      body: JSON.stringify({ search_log_id: searchLogId, product_id: productId }),
+    })
+  } catch (e) {
+    // 실패해도 검색 화면 동작에는 영향이 없다 — 알아챌 수 있게 경고만 남긴다
+    console.warn('[searchService] 검색 클릭 기록 실패:', e instanceof Error ? e.message : e)
+  }
 }
 
 // 인기 검색어 Top N (자동완성용 — Materialized View 조회)

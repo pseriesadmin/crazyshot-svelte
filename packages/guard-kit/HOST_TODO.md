@@ -1,4 +1,4 @@
-# 호스트 접점 목록 — 받는 쪽이 고칠 곳 (guard-kit 1.6.0)
+# 호스트 접점 목록 — 받는 쪽이 고칠 곳 (guard-kit 1.7.0)
 
 `node doctor.mjs <호스트 루트>` 가 아래 대부분을 자동으로 찾아 준다. 절차는 `docs/INTEGRATION_GUIDE.md`.
 

@@ -136,25 +136,30 @@ describe('G-3: recordSearchClick 함수 계약', () => {
     vi.clearAllMocks()
   })
 
-  it('올바른 파라미터로 record_search_click RPC를 호출', async () => {
+  // 2026-12-22(Migration #929·#930): 클릭 기록은 브라우저가 DB 기능을 직접 부르지 않고 서버 주소로 보낸다
+  it('올바른 값으로 서버 주소(/api/search/click)에 보낸다 — DB 기능을 직접 부르지 않는다', async () => {
     const { supabase } = await import('$lib/services/supabase')
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
     await recordSearchClick('log-uuid-123', 'product-uuid-456')
 
-    expect(supabase.rpc).toHaveBeenCalledWith('record_search_click', {
-      p_search_log_id: 'log-uuid-123',
-      p_product_id: 'product-uuid-456',
-    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/search/click')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(String(init.body))).toEqual({ search_log_id: 'log-uuid-123', product_id: 'product-uuid-456' })
+    expect(supabase.rpc).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 
-  it('RPC 실패해도 에러를 throw하지 않음 (fire-and-forget)', async () => {
-    const { supabase } = await import('$lib/services/supabase')
-    ;(supabase.rpc as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: null,
-      error: { message: 'RPC 오류' },
-    })
+  it('전송이 실패해도 에러를 throw하지 않음 (fire-and-forget)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('네트워크 오류')))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     // recordSearchClick은 실패해도 예외를 던지지 않음
     await expect(recordSearchClick('log-uuid-123', 'product-uuid-456')).resolves.toBeUndefined()
+    warn.mockRestore()
+    vi.unstubAllGlobals()
   })
 
   it('searchLogId가 없으면 (null) 클릭 핸들러가 RPC를 호출하지 않아야 함', () => {
@@ -177,9 +182,10 @@ describe('G-3: recordSearchClick 함수 계약', () => {
 // ── CTR 파이프라인 전체 흐름 검증 ────────────────────────────────────────────
 
 describe('CTR 파이프라인 전체 흐름 (E2E 시뮬레이션)', () => {
-  it('검색 → search_log_id 캡처 → 클릭 → RPC 호출 전체 흐름', async () => {
-    const { supabase } = await import('$lib/services/supabase')
+  it('검색 → search_log_id 캡처 → 클릭 → 서버 주소 전송 전체 흐름', async () => {
     vi.clearAllMocks()
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
 
     // 1단계: 검색 → API가 search_log_id 반환 (migration 203 이후)
     const mockApiResponse = {
@@ -191,11 +197,12 @@ describe('CTR 파이프라인 전체 흐름 (E2E 시뮬레이션)', () => {
     // 2단계: 사용자가 '소니 카메라' 클릭 → recordSearchClick 호출
     await recordSearchClick(capturedLogId, 'prod-123')
 
-    // 3단계: record_search_click RPC가 호출됐어야 함
-    expect(supabase.rpc).toHaveBeenCalledWith('record_search_click', {
-      p_search_log_id: 'log-abc',
-      p_product_id: 'prod-123',
-    })
+    // 3단계: 서버 주소로 클릭 기록이 전송됐어야 함(서버가 record_search_click 을 부른다)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/search/click')
+    expect(JSON.parse(String(init.body))).toEqual({ search_log_id: 'log-abc', product_id: 'prod-123' })
+    vi.unstubAllGlobals()
     // → DB: product_search_stats.click_count += 1 (stage에서 실제 확인)
   })
 })

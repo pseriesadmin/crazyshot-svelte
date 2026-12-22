@@ -14,11 +14,14 @@ import { ROLE_LEVEL, getRoleLevel, hasSettingsAccess } from '$lib/utils/cmsPermi
 import type { DetectionRow, IpProfile } from '$lib/utils/securityIpProfile'
 import { learningStatus, type LearnModelRow, type LearningStatus } from '$lib/utils/securityConsole'
 import type { Actions, PageServerLoad } from './$types'
+import { sumVisitTraffic, type TrafficTotals } from '$lib/server/guard/learner/features'
 
 export interface TopIpRow { ip: string; events: number; score: number; last_at: string; categories: string[]; blocked: boolean }
 
 /** 쪽 단위 목록 — 누적되는 자료를 잘라 버리지 않고 이어 본다 */
 export interface PagedRows<T> { rows: T[]; total: number; page: number; totalPages: number }
+
+export type { TrafficPart, TrafficTotals } from '$lib/server/guard/learner/features'
 
 export interface SecuritySummary {
   total: number
@@ -35,6 +38,8 @@ export interface SecuritySummary {
   top_signatures: Array<{ signature: string; category: string; events: number }>
   top_ips: TopIpRow[]
   timeline: Array<{ bucket: string; events: number; high: number }>
+  /** 조회 기간의 전체 트래픽(방문 요약 합계) — 탐지와 무관한 정상 방문 포함. 못 읽으면 null */
+  traffic: TrafficTotals | null
 }
 
 export interface RecentEvent extends DetectionRow { ip_address: string }
@@ -268,7 +273,7 @@ const TEST_ALERT_ERROR: Record<string, string> = {
   no_admin: '서버 설정 오류입니다.',
 }
 
-const EMPTY_SUMMARY: SecuritySummary = { total: 0, unique_ips: 0, high_severity: 0, warn_severity: 0, blocked_warn: 0, blocked_high: 0, active_blocks: 0, auto_blocks: 0, by_category: [], top_signatures: [], top_ips: [], timeline: [] }
+const EMPTY_SUMMARY: SecuritySummary = { total: 0, unique_ips: 0, high_severity: 0, warn_severity: 0, blocked_warn: 0, blocked_high: 0, active_blocks: 0, auto_blocks: 0, by_category: [], top_signatures: [], top_ips: [], timeline: [], traffic: null }
 /** 집계 기간(시간) — 최대는 탐지 기록 보관 기간(14일)과 같다 */
 const PERIODS: Record<string, number> = { '24': 24, '168': 168, '336': 336 }
 /** 수동 차단 기간(분) — 0 = 해제할 때까지 */
@@ -363,9 +368,28 @@ async function countBlockedEventsSince(admin: GuardAdmin, hours: number): Promis
   return { warn: w.count ?? 0, high: h.count ?? 0 }
 }
 
-/** DB 요약에 앱이 따로 센 값(전체 차단 수·주의 탐지 수·차단 접속지의 탐지 수)을 얹는다. 모두 읽기 전용이고, 못 읽으면 요약 값을 그대로 둔다 */
+const TRAFFIC_PAGE = 1000
+const TRAFFIC_MAX_PAGES = 10
+
+/** 조회 기간의 전체 트래픽 — 방문 요약(security_visit_summaries, 14일 보관)의 요청 수 합계와 서로 다른 방문자 수. 읽기 전용, 못 읽으면 null. 합산 규칙은 sumVisitTraffic */
+async function sumTrafficSince(admin: GuardAdmin, hours: number): Promise<TrafficTotals | null> {
+  const since = new Date(Date.now() - hours * 3600_000).toISOString()
+  return sumVisitTraffic(async (withAutomated, page) => {
+    const { data, error } = await admin
+      .from('security_visit_summaries')
+      .select(withAutomated ? 'visitor_hash,requests,pages,data_reqs,api_reqs,flagged,automated' : 'visitor_hash,requests,pages,data_reqs,api_reqs,flagged')
+      .gte('bucket_start', since)
+      .order('bucket_start', { ascending: false })
+      .order('visitor_hash', { ascending: true })
+      .range(page * TRAFFIC_PAGE, (page + 1) * TRAFFIC_PAGE - 1)
+    return error ? null : ((data ?? []) as unknown[])
+  }, { pageSize: TRAFFIC_PAGE, maxPages: TRAFFIC_MAX_PAGES })
+}
+
+/** DB 요약에 앱이 따로 센 값(전체 차단 수·주의 탐지 수·차단 접속지의 탐지 수·전체 트래픽)을 얹는다. 모두 읽기 전용이고, 못 읽으면 요약 값을 그대로 둔다 */
 async function applyAppCounts(admin: GuardAdmin, summary: SecuritySummary, hours: number): Promise<void> {
-  const [blocks, warn, blocked] = await Promise.all([countBlocksSince(admin, hours), countWarnSince(admin, hours), countBlockedEventsSince(admin, hours)])
+  const [blocks, warn, blocked, traffic] = await Promise.all([countBlocksSince(admin, hours), countWarnSince(admin, hours), countBlockedEventsSince(admin, hours), sumTrafficSince(admin, hours)])
+  summary.traffic = traffic
   if (blocks !== null) summary.auto_blocks = blocks
   if (warn !== null) summary.warn_severity = warn
   if (blocked !== null) { summary.blocked_warn = blocked.warn; summary.blocked_high = blocked.high }

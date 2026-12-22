@@ -27,7 +27,13 @@ function chainProxy(): unknown {
   const proxy: unknown = new Proxy({}, handler)
   return proxy
 }
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: () => chainProxy() }) }))
+// 검색 RPC 는 서버 연결(createClient)로 부른다(Migration #930). 접속지 횟수 제한은 항상 허용
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: () => ({
+    from: () => chainProxy(),
+    rpc: async (fn: string) => (fn === 'security_rate_take' ? { data: true, error: null } : { data: rpcRows, error: null }),
+  }),
+}))
 
 vi.mock('$lib/server/getWishedProductIds', () => ({ getWishedProductIds: async () => [] }))
 vi.mock('$lib/server/getPriceMinForProducts', () => ({ getPriceMinForProducts: async () => ({}) }))

@@ -14,6 +14,17 @@ export function classifyRoute(path: string): RouteKind {
   return 'page'
 }
 
+/**
+ * 자동 프로그램(검색 로봇·미리보기 수집·AI 수집·자동화 도구·스크립트)의 기기 정보인가 — 관제 화면에서 "손님 방문"과 가려 보는 데만 쓴다.
+ * 차단·점수에는 쓰지 않는다. 기기 정보는 스스로 적어 보내는 값이라, 사람인 척하는 프로그램은 여기서 걸러지지 않는다.
+ */
+const AUTOMATED_UA =
+  /(?<!cu)bot\b|(?<!cu)bot[/;_-]|crawl|spider|slurp|yeti\/|daumoa|daum\/|kakaotalk-scrap|facebookexternalhit|meta-external|whatsapp\/|embedly|bingpreview|google-inspectiontool|googleother|google-extended|mediapartners|feedfetcher|lighthouse|pagespeed|gtmetrix|pingdom|uptime|statuscake|zgrab|masscan|\bnmap\b|sqlmap|nuclei|censys|httrack|guzzle|java-http-client|ia_archiver|google-read-aloud|apis-google|google favicon|iframely|headlesschrome|phantomjs|playwright|puppeteer|selenium|webdriver|scrapy|python-|aiohttp|httpx|curl\/|wget\/|go-http-client|okhttp|java\/|apache-httpclient|node-fetch|axios\/|undici|libwww|postmanruntime|insomnia|chatgpt-user|claude-user|claude-web|anthropic-ai|perplexity|diffbot|cohere-ai|gemini-deep-research/i
+export function isAutomatedUa(userAgent: string): boolean {
+  const ua = (userAgent ?? '').slice(0, 400).trim()
+  return ua === '' || AUTOMATED_UA.test(ua)
+}
+
 export interface VisitNote {
   path: string
   search: string
@@ -44,6 +55,8 @@ export interface VisitRow {
   /** 화면 종류 이동 횟수 — 'page>api' 같은 열쇠 */
   transitions: Record<string, number>
   flagged: boolean
+  /** 이 묶음에 자동 프로그램의 요청이 섞였는가 — 관제 화면의 '자동 프로그램 제외' 집계용(학습·차단에는 쓰지 않는다) */
+  automated: boolean
 }
 
 type Counters = Omit<VisitRow, 'visitor' | 'bucket'>
@@ -81,7 +94,7 @@ export interface VisitCollectorOptions {
 
 const emptyCounters = (): Counters => ({
   requests: 0, pages: 0, data_reqs: 0, api_reqs: 0, not_found: 0, errors: 0, searches: 0, search_variety: 0,
-  seq_hits: 0, ua_changes: 0, gap_count: 0, gap_sum_ms: 0, gap_sq_sum: 0, transitions: {}, flagged: false,
+  seq_hits: 0, ua_changes: 0, gap_count: 0, gap_sum_ms: 0, gap_sq_sum: 0, transitions: {}, flagged: false, automated: false,
 })
 
 /** 원문을 남기지 않고 "같은 값인지"만 가리는 짧은 지문 */
@@ -108,7 +121,7 @@ function mergeCounters(a: Counters, b: Counters): Counters {
     requests: a.requests + b.requests, pages: a.pages + b.pages, data_reqs: a.data_reqs + b.data_reqs, api_reqs: a.api_reqs + b.api_reqs,
     not_found: a.not_found + b.not_found, errors: a.errors + b.errors, searches: a.searches + b.searches, search_variety: a.search_variety + b.search_variety,
     seq_hits: a.seq_hits + b.seq_hits, ua_changes: a.ua_changes + b.ua_changes, gap_count: a.gap_count + b.gap_count,
-    gap_sum_ms: a.gap_sum_ms + b.gap_sum_ms, gap_sq_sum: a.gap_sq_sum + b.gap_sq_sum, transitions, flagged: a.flagged || b.flagged,
+    gap_sum_ms: a.gap_sum_ms + b.gap_sum_ms, gap_sq_sum: a.gap_sq_sum + b.gap_sq_sum, transitions, flagged: a.flagged || b.flagged, automated: a.automated || b.automated,
   }
 }
 
@@ -157,6 +170,7 @@ export function createVisitCollector(opts: VisitCollectorOptions) {
         if (n.status === 404) c.not_found++
         else if (n.status >= 400) c.errors++
         if (n.flagged) c.flagged = true
+        if (isAutomatedUa(n.userAgent)) c.automated = true
 
         if (s.lastAt > 0) {
           const gap = Math.min(Math.max(0, t - s.lastAt), bucketMs)
@@ -251,3 +265,61 @@ export function createVisitCollector(opts: VisitCollectorOptions) {
 }
 
 export type VisitCollector = ReturnType<typeof createVisitCollector>
+
+export interface TrafficPart { requests: number; pages: number; data: number; api: number; visitors: number }
+export interface TrafficTotals extends TrafficPart {
+  /** 읽는 줄 수 상한에 닿아 최근 기록 일부만 더했는가 */
+  capped: boolean
+  /** 자동 프로그램 표시(automated) 또는 탐지 징후(flagged)가 있는 묶음을 뺀 값 — 표시 칸을 못 읽으면 null */
+  human: TrafficPart | null
+}
+/** 방문 요약 한 쪽을 읽는다 — withAutomated 가 거짓이면 automated 칸 없이 읽는다. 못 읽으면 null */
+export type TrafficPageReader = (withAutomated: boolean, page: number) => Promise<unknown[] | null>
+
+/**
+ * 관제 화면 '전체 트래픽' 합계 — 방문 요약 줄을 쪽 단위로 읽어 더한다(호스트 의존 없음, 읽기 전용).
+ *  · 첫 쪽을 automated 칸과 함께 못 읽으면 그 칸 없이 한 번만 다시 읽고 human 은 null 로 둔다(칸이 아직 없는 DB).
+ *  · 요청 수는 묶음 단위로, 방문자 수는 접속지 단위로 뺀다 — 한 번이라도 자동 프로그램·징후로 잡힌 접속지는 방문자에서 뺀다.
+ */
+export async function sumVisitTraffic(read: TrafficPageReader, opts: { pageSize: number; maxPages: number }): Promise<TrafficTotals | null> {
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  const all: TrafficPart = { requests: 0, pages: 0, data: 0, api: 0, visitors: 0 }
+  const human: TrafficPart = { requests: 0, pages: 0, data: 0, api: 0, visitors: 0 }
+  const visitors = new Set<string>()
+  const humanVisitors = new Set<string>()
+  const autoVisitors = new Set<string>()
+  let withAutomated = true
+  let capped = false
+  try {
+    for (let page = 0; page < opts.maxPages; page += 1) {
+      let rows = await read(withAutomated, page)
+      if (rows === null && page === 0 && withAutomated) {
+        withAutomated = false
+        rows = await read(false, 0)
+      }
+      if (rows === null) return null
+      for (const raw of rows) {
+        if (typeof raw !== 'object' || raw === null) continue
+        const r = raw as Record<string, unknown>
+        const part = { requests: num(r.requests), pages: num(r.pages), data: num(r.data_reqs), api: num(r.api_reqs) }
+        const visitor = typeof r.visitor_hash === 'string' ? r.visitor_hash : null
+        all.requests += part.requests; all.pages += part.pages; all.data += part.data; all.api += part.api
+        if (visitor) visitors.add(visitor)
+        if (r.automated === true || r.flagged === true) {
+          if (visitor) autoVisitors.add(visitor)
+          continue
+        }
+        human.requests += part.requests; human.pages += part.pages; human.data += part.data; human.api += part.api
+        if (visitor) humanVisitors.add(visitor)
+      }
+      if (rows.length < opts.pageSize) break
+      if (page === opts.maxPages - 1) capped = true
+    }
+  } catch {
+    return null
+  }
+  all.visitors = visitors.size
+  human.visitors = [...humanVisitors].filter((v) => !autoVisitors.has(v)).length
+  return { ...all, capped, human: withAutomated ? human : null }
+}
+

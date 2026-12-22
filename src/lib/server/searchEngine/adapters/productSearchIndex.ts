@@ -5,7 +5,7 @@
  * 변환하고 MiniSearch 인덱스를 생성한다.
  *
  * 특징:
- * - 부모 상품만 대상 (parent_product_id IS NULL, is_active=true, deleted_at IS NULL)
+ * - 부모 상품만 대상 (parent_product_id IS NULL, is_active=true, deleted_at IS NULL) — 1,000줄씩 끝까지 읽는다(상한 5만 개)
  * - 모듈 스코프 캐시 (TTL 60초) — Vercel Serverless 콜드스타트 시 즉시 재구축
  * - keywords(TEXT[]), product_caption, content_blocks(JSONB → 텍스트 추출) 포함
  * - H-1(2026-08-07): components·specifications(JSONB key-value) 색인 추가 — boost 3(keywords_text 동급)
@@ -232,22 +232,47 @@ export async function getProductSearchIndexForCms(): Promise<ProductSearchProvid
   return buildProductSearchIndex(true)
 }
 
+// 색인에 담을 상품을 끝까지 읽는다(2026-12-23) — 한 번에 읽히는 양(1,000줄)을 넘는 상품이 색인에서 조용히 빠지던 문제.
+// 쪽 사이에서 상품이 빠지거나 겹치지 않게 id 순으로 고정한다. 읽다가 실패하면 일부만 담지 않고 실패로 돌려준다(빈 색인 폴백).
+const PRODUCT_PAGE = 1000
+const PRODUCT_MAX_PAGES = 50
+
+async function loadAllIndexProducts(
+  includeOptionOnly: boolean,
+): Promise<{ data: Record<string, unknown>[] | null; error: { message: string } | null }> {
+  const rows: Record<string, unknown>[] = []
+  // 읽는 도중 상품이 새로 노출되면 다음 쪽 첫 줄에 같은 상품이 한 번 더 올 수 있다 — 같은 id 는 한 번만 담는다(색인은 중복 id 를 받지 않는다)
+  const seen = new Set<string>()
+  for (let page = 0; page < PRODUCT_MAX_PAGES; page += 1) {
+    let query = supabase
+      .from('products')
+      .select(
+        'id, name, brand, category, slug, product_caption, keywords, content_blocks, components, specifications',
+      )
+      .is('parent_product_id', null)
+      .eq('is_active', true)
+      .is('deleted_at', null)
+    if (!includeOptionOnly) query = query.eq('option_only', false)
+    const { data, error } = await query.order('id').range(page * PRODUCT_PAGE, (page + 1) * PRODUCT_PAGE - 1)
+    if (error || !data) return { data: null, error: error ?? { message: 'no data' } }
+    for (const row of data as Record<string, unknown>[]) {
+      const id = String(row['id'])
+      if (seen.has(id)) continue
+      seen.add(id)
+      rows.push(row)
+    }
+    if (data.length < PRODUCT_PAGE) return { data: rows, error: null }
+  }
+  console.error(`[productSearchIndex] 상품이 색인 상한(${PRODUCT_PAGE * PRODUCT_MAX_PAGES}개)을 넘어 일부만 담았습니다`)
+  return { data: rows, error: null }
+}
+
 async function buildProductSearchIndex(includeOptionOnly: boolean): Promise<ProductSearchProvider> {
   const buildStartedAt = Date.now()
 
-  let productQuery = supabase
-    .from('products')
-    .select(
-      'id, name, brand, category, slug, product_caption, keywords, content_blocks, components, specifications',
-    )
-    .is('parent_product_id', null)
-    .eq('is_active', true)
-    .is('deleted_at', null)
-  if (!includeOptionOnly) productQuery = productQuery.eq('option_only', false)
-
   // J-2 + I-4 + L-1 + L-2: 상품 조회 · 관리자 확인 신호 · 공개 후기 · 분류 이름을 병렬 실행
   const [productResult, adminConfirmedTerms, reviewTexts, categoryLabels, nlParams] = await Promise.all([
-    productQuery,
+    loadAllIndexProducts(includeOptionOnly),
     loadAdminConfirmedSearchTerms(),   // I-4: 관리자 확인 신호 (fail-safe: 실패 시 빈 맵)
     loadReviewSearchTerms(),           // L-1: 공개 후기 텍스트 (fail-safe: 실패 시 빈 맵)
     loadCategoryLabels(),              // L-2: 한글 분류 이름 (fail-safe: 실패 시 빈 맵)
