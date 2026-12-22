@@ -118,6 +118,24 @@ else {
   else warn(`${CRON_PATH} 가 vercel.json(또는 vercel.ts)에 없습니다.`, 'crons 에 { "path": "/api/cron/security-cleanup", "schedule": "40 2 * * *" } 추가(UTC 기준 — 한국 시각 11:40)')
 }
 
+{
+  const LEARN_PATH = '/api/cron/security-learn'
+  if (!has('src/routes/api/cron/security-learn/+server.ts')) warn('학습 크론 라우트가 없습니다(api 그룹 제외 설치).', '방문 요약·학습 요약이 보관 기간 뒤에도 남고 탐지 기록 학습이 돌지 않습니다 — 쓰지 않으려면 security_learning_settings 의 수집·학습 스위치를 끄세요')
+  else if (['vercel.json', 'vercel.ts'].map(text).join('\n').includes(LEARN_PATH)) ok(`${LEARN_PATH} 가 배포 설정에 등록돼 있습니다`)
+  else warn(`${LEARN_PATH} 가 vercel.json(또는 vercel.ts)에 없습니다.`, 'crons 에 { "path": "/api/cron/security-learn", "schedule": "20 18 * * *" } 추가(UTC 기준 — 한국 시각 03:20)')
+  // 함정 주소 — 정상 방문자·규칙을 지키는 검색 로봇이 걸리지 않게 robots.txt 에 접근 금지로 적는다
+  const robots = text('static/robots.txt')
+  // 끝에 '/' 없이 적은 줄만 인정한다 — '/' 를 붙이면 주소 자체는 금지되지 않는다
+  const robotsHas = (p) => robots.split(/\r?\n/).some((l) => l.trim() === `Disallow: ${p}`)
+  const decoySrc = text('src/lib/server/guard/decoy.ts')
+  const decoys = [...(decoySrc.match(/DEFAULT_DECOY_PATHS[^\n]*=\s*\[([^\]]*)\]/)?.[1] ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1])
+  for (const p of decoys) {
+    if (has(`src/routes${p}`) || has(`static${p}`)) fail(`함정 주소 ${p} 로 실제 화면·파일이 있습니다 — 그 주소에 온 방문자가 즉시 차단됩니다.`, 'instance.ts 의 createGuard 에 decoyPaths 로 다른 주소를 주거나 화면 주소를 바꾸세요(HOST_TODO §6)')
+    else if (!robotsHas(p)) warn(`static/robots.txt 에 "Disallow: ${p}" 가 없습니다.`, '규칙을 지키는 검색 로봇이 함정에 걸리지 않게 User-agent: * 묶음에 추가(HOST_TODO §6)')
+  }
+  if (decoys.length > 0 && decoys.every((p) => !has(`src/routes${p}`) && robotsHas(p))) ok(`함정 주소 ${decoys.length}개가 실제 화면과 겹치지 않고 robots.txt 에 적혀 있습니다`)
+}
+
 // 6. 환경변수 이름 ---------------------------------------------------------------------------------------------------
 head('6. 환경변수(이름만 확인)')
 const envFiles = ['.env', '.env.local', '.env.example', '.env.development', '.env.production'].filter(has)

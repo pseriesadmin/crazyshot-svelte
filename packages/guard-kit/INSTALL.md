@@ -1,4 +1,4 @@
-# 설치 절차 요약 (guard-kit 1.2.0)
+# 설치 절차 요약 (guard-kit 1.5.0)
 
 이 문서는 한 장짜리 요약이다. 단계별 완료 기준·멈출 조건·문제 해결은 [`docs/INTEGRATION_GUIDE.md`](docs/INTEGRATION_GUIDE.md).
 전제: SvelteKit 2 + Svelte 5 + TypeScript, `@supabase/supabase-js` 2, Supabase(Postgres), `$lib` = `src/lib`, Vercel(크론·응답 뒤 실행).
@@ -13,14 +13,14 @@ node packages/guard-kit/install.mjs <호스트 루트> --dry
 node packages/guard-kit/install.mjs <호스트 루트>
 ```
 
-기본 20개(코어 10 · 연결 틀 4 · 크론 1 · 시험 5). 옵션: `--with-secrets`(+1) · `--with-cms`(+5, 호스트 의존) · `--adapter=origin` · `--without=tests,host-tests,api` · `--force` · `--uninstall`.
+기본 20개(코어 10 · 연결 틀 4 · 크론 1 · 시험 5). 옵션: `--with-secrets`(+1) · `--with-cms`(+7, 호스트 의존) · `--adapter=origin` · `--without=tests,host-tests,api` · `--force` · `--uninstall`.
 기존 파일은 덮어쓰지 않는다. 설치 내역은 `<호스트>/.guard-kit.json`.
 
 ## 2. DB (스테이징 먼저 → 운영)
 
-1. `sql/001_security_guard.sql` → `sql/002_security_alert.sql` → `sql/003_rate_limit.sql`
+1. `sql/001_security_guard.sql` → `sql/002_security_alert.sql` → `sql/003_rate_limit.sql` → `sql/004_console_queries.sql`(대시보드용 — 쓰지 않으면 생략 가능) → `sql/005_learning.sql`(함정 스위치·방문 요약 수집·탐지 기록 학습 — 생략하면 함정만 켜진 채로 돈다)
 2. `sql-tools/recipients.example.sql` 을 호스트 관리자 표에 맞게 고쳐 적용(안 하면 경보 수신자 0명)
-3. `sql-tools/verify.sql` — 모든 행 `ok = true`
+3. `sql-tools/verify.sql` — 모든 행 `ok = true`(004 를 생략했으면 그 함수 2개의 6행만, 005 를 생략했으면 그 표 4·함수 2·시퀀스 1·스위치 행만 false)
 4. (스테이징만) `sql-tools/smoke.sql`
 
 ## 3. hooks — `src/hooks.server.ts`
@@ -49,16 +49,29 @@ if (!(await allowRequest([{ bucket: 'otp_send_ip_hour', key: ipRateKey(clientIp(
 
 ## 6. 환경변수 (이름)
 
-필수 `PUBLIC_SUPABASE_URL`(또는 `SUPABASE_URL`) · `SUPABASE_SERVICE_ROLE_KEY` / 크론 `CRON_SECRET` / 선택 `GUARD_ALLOW_IPS` · `GUARD_EMERGENCY_PHONE`.
+필수 `PUBLIC_SUPABASE_URL`(또는 `SUPABASE_URL`) · `SUPABASE_SERVICE_ROLE_KEY` / 크론 `CRON_SECRET` / 선택 `GUARD_ALLOW_IPS` · `GUARD_EMERGENCY_PHONE` · `GUARD_HASH_KEY`(방문자 해시 열쇠, 32자 이상 임의 값 권장 — 없으면 `CRON_SECRET` 에서 파생, 둘 다 없으면 수집·학습을 하지 않는다).
 service_role 키가 없으면 관제는 조용히 꺼진다(요청은 모두 통과).
 
 ## 7. 크론 — `vercel.json`
 
 ```json
-{ "crons": [ { "path": "/api/cron/security-cleanup", "schedule": "40 2 * * *" } ] }
+{ "crons": [
+  { "path": "/api/cron/security-cleanup", "schedule": "40 2 * * *" },
+  { "path": "/api/cron/security-learn", "schedule": "20 18 * * *" }
+] }
 ```
 
-UTC 기준(한국 시각 매일 11:40). 탐지 기록 14일·경보 이력 180일·횟수 제한 행 2일 보관.
+UTC 기준(한국 시각 매일 11:40 / 03:20). 탐지 기록 14일·경보 이력 180일·횟수 제한 행 2일 보관. 학습 크론은 방문 요약 14일·탐지 기록 요약 90일·학습 결과 180일을 넘긴 줄을 지우고, 학습 스위치가 켜져 있으면 그날 요약·학습을 한다.
+
+### 7-2. 함정 주소 — `static/robots.txt`
+
+`User-agent: *` 묶음에 아래 3줄을 넣는다(규칙을 지키는 검색 로봇이 함정에 걸리지 않게). 같은 주소의 실제 화면이 있으면 HOST_TODO §6.
+
+```
+Disallow: /backup-admin
+Disallow: /admin-export
+Disallow: /internal-api
+```
 
 ## 8. 점검
 
@@ -74,5 +87,17 @@ npx vitest run src/__tests__/server/guard
 
 ## 9. 배포 순서
 
-**운영 DB 먼저 → 코드 배포.** 배포 직후 `security_events` 의 접속지가 여러 값으로 찍히는지 확인한다(모두 같은 값이면 프록시 주소가 찍히는 것 — `auto_block` 을 끄고 INTEGRATION_GUIDE §7-7).
+**운영 DB 먼저 → 코드 배포.** (005 는 코드보다 늦게 적용해도 오류는 없다 — 그동안 수집·학습만 꺼져 있다.) 배포 직후 `security_events` 의 접속지가 여러 값으로 찍히는지 확인한다(모두 같은 값이면 프록시 주소가 찍히는 것 — `auto_block` 을 끄고 INTEGRATION_GUIDE §7-7).
 끄기: `UPDATE public.security_guard_settings SET enabled = false WHERE id = 1;`(최대 30초 뒤 반영). 제거: INTEGRATION_GUIDE §15.
+
+## 1.6.0 에서 더할 일 (1.5.0 에서 올리는 경우)
+
+1. `sql/007_console_controls.sql`(스테이징 먼저, 006 뒤) → `sql-tools/verify.sql` 의 모든 행이 true.
+2. 코드가 007 보다 먼저 나가도 된다 — 조치 표·비상 방어 칸을 못 읽으면 조치 없음·비상 방어 꺼짐으로 돌고, 콘솔의 새 버튼(1시간 제한·정상으로 표시·비상 방어·이전 학습으로 되돌리기)은 숨는다.
+3. 연결 틀을 고쳐 쓰고 있으면 `templates/src/lib/server/guard/handle.ts` 의 `origin: readOrigin(...)` 한 줄(과 import)을 옮긴다 — 접속지 출처(나라·도시·통신망 번호)를 탐지 기록에 참고용으로 남기고, 관제 화면 행위 기록 맨 위에 '출처·우회로'로 보여 준다. 옮기지 않아도 동작에는 영향이 없다('수집된 출처 정보가 없습니다'로 표시). Vercel 이 아닌 환경(로컬 포함, `VERCEL=1` 없음)에서는 방문자가 값을 꾸며 보낼 수 있어 출처를 읽지 않는다 — 다른 호스팅이면 `origin.ts` 의 머리말 이름과 호스팅 환경 확인(`onHost`)을 그 호스팅사 것으로 바꾼다. 출처는 추정값으로만 표시하며 판단 근거로 쓰지 않는다. DB 변경 없음. 속도 제한 응답은 1.5.0 의 429 분기를 그대로 쓴다.
+
+## 1.5.0 에서 더할 일 (1.4.0 에서 올리는 경우)
+
+1. `sql/006_learned_response.sql`(스테이징 먼저, 005 뒤) → `sql-tools/verify.sql` 의 모든 행이 true.
+2. 연결 틀을 고쳐 쓰고 있으면 `templates/src/lib/server/guard/handle.ts` 의 429 분기(`verdict.throttled`)와 `instance.ts` 의 `learnedExemptPrefixes` 를 옮긴다 — `HOST_TODO.md` 7절.
+3. 코드가 006 보다 먼저 나가도 된다(대응 단계 칸을 못 읽으면 관찰만으로 돈다). 006 을 적용하면 기준이 찼을 때 속도 제한까지 스스로 켜진다 — 원치 않으면 적용 직후 `respond_enabled = false`.

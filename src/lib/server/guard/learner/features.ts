@@ -1,0 +1,253 @@
+// guard/learner/features.ts — 학습 재료 수집: 방문자별 5분 묶음을 "숫자 요약"으로만 모은다 (호스트 의존 없음, 모듈 키트 코어)
+//  · 주소·검색어·기기 정보 원문은 남기지 않는다. 접속지는 내보낼 때 키가 있는 해시로 바꾼다(되돌릴 수 없음).
+//  · 요청마다 지나는 길이라 기다림 없이 메모리에만 더하고, 일정 간격으로 "늘어난 만큼"만 내보낸다(여러 서버의 값은 DB 가 더한다).
+//  · 서버가 내려가면 아직 내보내지 않은 몇 분치는 사라진다 — 학습용 통계라 감수한다.
+import { SUSPECT_SCORE, behaviorScore, type BehaviorModel, type BehaviorVerdict } from './behavior'
+
+export type RouteKind = 'page' | 'data' | 'api'
+
+/** 화면(page) · 화면 이동 때 데이터만 받는 요청(data) · 기능 호출(api) */
+export function classifyRoute(path: string): RouteKind {
+  const p = path.toLowerCase()
+  if (p.endsWith('/__data.json')) return 'data'
+  if (p.startsWith('/api/')) return 'api'
+  return 'page'
+}
+
+export interface VisitNote {
+  path: string
+  search: string
+  userAgent: string
+  status: number
+  /** 이 요청에서 공격·자동화 징후가 잡혔는가 — 잡힌 묶음은 "정상 행동" 학습에서 뺀다 */
+  flagged: boolean
+}
+
+export interface VisitRow {
+  /** 접속지 해시(32자) */
+  visitor: string
+  /** 묶음 시작 시각(ISO) */
+  bucket: string
+  requests: number
+  pages: number
+  data_reqs: number
+  api_reqs: number
+  not_found: number
+  errors: number
+  searches: number
+  search_variety: number
+  seq_hits: number
+  ua_changes: number
+  gap_count: number
+  gap_sum_ms: number
+  gap_sq_sum: number
+  /** 화면 종류 이동 횟수 — 'page>api' 같은 열쇠 */
+  transitions: Record<string, number>
+  flagged: boolean
+}
+
+type Counters = Omit<VisitRow, 'visitor' | 'bucket'>
+
+interface VisitorState {
+  bucketAt: number
+  c: Counters
+  /** 이 묶음에서 이미 내보낸 숫자 — 내보낸 뒤에도 묶음 전체를 채점할 수 있게 따로 둔다 */
+  sent: Counters | null
+  /** 행동 판별이 '의심'으로 본 결과와 그 유효 시각 */
+  verdict: BehaviorVerdict | null
+  suspectUntil: number
+  lastAt: number
+  lastKind: RouteKind | null
+  lastUa: number
+  lastNum: number | null
+  searchSeen: Set<number>
+}
+
+export interface VisitCollectorOptions {
+  /** 접속지 → 해시(키가 있는 단방향) */
+  hash: (ip: string) => string
+  now?: () => number
+  /** 묶음 길이(기본 5분) */
+  bucketMs?: number
+  /** 내보내는 간격(기본 60초) */
+  flushMs?: number
+  /** 한 서버가 동시에 기억하는 방문자 수 상한(기본 5000) — 넘으면 새 방문자는 세지 않는다 */
+  maxVisitors?: number
+  /** 한 번에 내보내는 줄 수 상한(기본 500) */
+  maxRowsPerFlush?: number
+  /** 의심 판정을 유지하는 시간(기본 5분) */
+  suspectMs?: number
+}
+
+const emptyCounters = (): Counters => ({
+  requests: 0, pages: 0, data_reqs: 0, api_reqs: 0, not_found: 0, errors: 0, searches: 0, search_variety: 0,
+  seq_hits: 0, ua_changes: 0, gap_count: 0, gap_sum_ms: 0, gap_sq_sum: 0, transitions: {}, flagged: false,
+})
+
+/** 원문을 남기지 않고 "같은 값인지"만 가리는 짧은 지문 */
+function fingerprint(v: string): number {
+  let h = 5381
+  for (let i = 0; i < v.length && i < 300; i++) h = ((h << 5) + h + v.charCodeAt(i)) | 0
+  return h
+}
+
+const SEARCH_PARAM = /[?&](?:q|query|keyword|search|term)=([^&]{1,200})/i
+const NUM_PARAM = /[?&](?:id|no|page|seq|idx)=(\d{1,12})(?:&|$)/i
+const NUM_SEGMENT = /\/(\d{1,12})(?:\/|$)/
+
+/** 주소에 실린 번호 하나(경로의 숫자 구간 또는 id·page 같은 값) — 번호를 차례로 훑는지 보는 데만 쓴다 */
+function numberIn(path: string, search: string): number | null {
+  const m = NUM_SEGMENT.exec(path) ?? NUM_PARAM.exec(search)
+  return m ? Number(m[1]) : null
+}
+
+function mergeCounters(a: Counters, b: Counters): Counters {
+  const transitions = { ...a.transitions }
+  for (const [k, v] of Object.entries(b.transitions)) transitions[k] = (transitions[k] ?? 0) + v
+  return {
+    requests: a.requests + b.requests, pages: a.pages + b.pages, data_reqs: a.data_reqs + b.data_reqs, api_reqs: a.api_reqs + b.api_reqs,
+    not_found: a.not_found + b.not_found, errors: a.errors + b.errors, searches: a.searches + b.searches, search_variety: a.search_variety + b.search_variety,
+    seq_hits: a.seq_hits + b.seq_hits, ua_changes: a.ua_changes + b.ua_changes, gap_count: a.gap_count + b.gap_count,
+    gap_sum_ms: a.gap_sum_ms + b.gap_sum_ms, gap_sq_sum: a.gap_sq_sum + b.gap_sq_sum, transitions, flagged: a.flagged || b.flagged,
+  }
+}
+
+export function createVisitCollector(opts: VisitCollectorOptions) {
+  const now = opts.now ?? Date.now
+  const bucketMs = opts.bucketMs ?? 5 * 60_000
+  const flushMs = opts.flushMs ?? 60_000
+  const maxVisitors = opts.maxVisitors ?? 5000
+  const maxRows = opts.maxRowsPerFlush ?? 500
+  const visitors = new Map<string, VisitorState>()
+  /** 묶음이 넘어가 닫힌 줄(아직 내보내지 않음) — [접속지, 묶음 시작, 숫자] */
+  let closed: Array<[string, number, Counters]> = []
+  let lastFlush = now()
+  const suspectMs = opts.suspectMs ?? 5 * 60_000
+  let model: BehaviorModel | null = null
+  /** 자리가 없어 세지 못한 새 방문자·버린 묶음 수(읽어 가면 0으로 돌린다) */
+  let dropped = 0
+
+  return {
+    /** 요청 한 건을 더한다 — 기다림 없음, 실패해도 던지지 않는다 */
+    note(ip: string, n: VisitNote): void {
+      try {
+        const t = now()
+        const bucketAt = Math.floor(t / bucketMs) * bucketMs
+        let s = visitors.get(ip)
+        if (!s) {
+          if (visitors.size >= maxVisitors) { dropped++; return }
+          s = { bucketAt, c: emptyCounters(), sent: null, verdict: null, suspectUntil: 0, lastAt: 0, lastKind: null, lastUa: 0, lastNum: null, searchSeen: new Set() }
+          visitors.set(ip, s)
+        } else if (s.bucketAt !== bucketAt) {
+          if (s.c.requests > 0) {
+            if (closed.length < maxVisitors) closed.push([ip, s.bucketAt, s.c])
+            else dropped++
+          }
+          s.bucketAt = bucketAt
+          s.c = emptyCounters()
+          s.sent = null
+          s.searchSeen = new Set()
+        }
+        const c = s.c
+        const kind = classifyRoute(n.path)
+        c.requests++
+        if (kind === 'page') c.pages++
+        else if (kind === 'data') c.data_reqs++
+        else c.api_reqs++
+        if (n.status === 404) c.not_found++
+        else if (n.status >= 400) c.errors++
+        if (n.flagged) c.flagged = true
+
+        if (s.lastAt > 0) {
+          const gap = Math.min(Math.max(0, t - s.lastAt), bucketMs)
+          c.gap_count++
+          c.gap_sum_ms += gap
+          c.gap_sq_sum += gap * gap
+        }
+        if (s.lastKind) {
+          const key = `${s.lastKind}>${kind}`
+          c.transitions[key] = (c.transitions[key] ?? 0) + 1
+        }
+        const ua = fingerprint(n.userAgent)
+        if (s.lastAt > 0 && ua !== s.lastUa) c.ua_changes++
+
+        const q = SEARCH_PARAM.exec(n.search)
+        if (q || /\/search(?:\/|$)/i.test(n.path)) {
+          c.searches++
+          const f = fingerprint(q ? q[1].toLowerCase() : '')
+          if (!s.searchSeen.has(f) && s.searchSeen.size < 50) {
+            s.searchSeen.add(f)
+            c.search_variety++
+          }
+        }
+        const num = numberIn(n.path, n.search)
+        if (num !== null && s.lastNum !== null && num === s.lastNum + 1) c.seq_hits++
+        if (num !== null) s.lastNum = num
+
+        s.lastAt = t
+        s.lastKind = kind
+        s.lastUa = ua
+        // 행동 판별 — 배운 범위가 있을 때만, 요청 5건마다 이 묶음 전체를 채점한다(매 요청 계산을 피한다)
+        if (model && c.requests % 5 === 0) {
+          const v = behaviorScore(model, s.sent ? mergeCounters(s.sent, c) : c)
+          if (v.score >= SUSPECT_SCORE) {
+            s.verdict = v
+            s.suspectUntil = t + suspectMs
+          }
+        }
+      } catch {
+        /* 수집은 서비스에 영향을 주지 않는다 */
+      }
+    },
+
+    /** 내보낼 때가 됐으면 "지난번 이후 늘어난 만큼"을 돌려준다(아니면 null). 같은 (방문자, 묶음)은 한 줄로 합친다 */
+    takeDue(): VisitRow[] | null {
+      const t = now()
+      if (t - lastFlush < flushMs) return null
+      lastFlush = t
+      const merged = new Map<string, { ip: string; bucketAt: number; c: Counters }>()
+      const add = (ip: string, bucketAt: number, c: Counters): void => {
+        const key = `${ip}|${bucketAt}`
+        const prev = merged.get(key)
+        merged.set(key, { ip, bucketAt, c: prev ? mergeCounters(prev.c, c) : c })
+      }
+      const keep: typeof closed = []
+      for (const row of closed) {
+        if (merged.size < maxRows) add(...row)
+        else keep.push(row)
+      }
+      closed = keep
+      for (const [ip, s] of visitors) {
+        if (s.c.requests > 0 && (merged.size < maxRows || merged.has(`${ip}|${s.bucketAt}`))) {
+          add(ip, s.bucketAt, s.c)
+          s.sent = s.sent ? mergeCounters(s.sent, s.c) : s.c
+          s.c = emptyCounters()
+        }
+        // 두 묶음 넘게 조용한 방문자는 잊는다(아직 못 내보낸 숫자가 있으면 다음 차례까지 둔다)
+        if (s.c.requests === 0 && t - s.lastAt > bucketMs * 2 && t >= s.suspectUntil) visitors.delete(ip)
+      }
+      if (merged.size === 0) return null
+      return [...merged.values()].map(({ ip, bucketAt, c }) => ({ visitor: opts.hash(ip), bucket: new Date(bucketAt).toISOString(), ...c }))
+    },
+
+    /** 배운 평소 범위를 바꾼다(null = 채점하지 않음) */
+    setModel(m: BehaviorModel | null): void {
+      model = m
+    },
+    /** 지금 '의심' 상태인 방문자면 그 판정, 아니면 null */
+    suspect(ip: string): BehaviorVerdict | null {
+      const s = visitors.get(ip)
+      return s && s.verdict && now() < s.suspectUntil ? s.verdict : null
+    },
+    /** 자리가 없어 세지 못한 새 방문자 수를 돌려주고 0으로 돌린다 */
+    takeDropped(): number {
+      const n = dropped
+      dropped = 0
+      return n
+    },
+    /** 테스트·진단용 */
+    _size: (): number => visitors.size,
+  }
+}
+
+export type VisitCollector = ReturnType<typeof createVisitCollector>

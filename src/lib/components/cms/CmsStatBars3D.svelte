@@ -15,9 +15,11 @@
     note?: string
     /** true 면 붉은 빛·바닥 파동(위험 신호) */
     alert?: boolean
+    /** true 면 작은 형태 — 큰 숫자·아래 제목 줄·바닥 그림자·카드 배경 없이 막대(값·이름 포함)만 낮은 높이로 그린다 */
+    compact?: boolean
   }
 
-  let { segments, max = 0, centerValue, unit = '', label, sub = '', note = '', alert = false }: Props = $props()
+  let { segments, max = 0, centerValue, unit = '', label, sub = '', note = '', alert = false, compact = false }: Props = $props()
 
   let ready = $state(false)
   let reduce = $state(false)
@@ -36,7 +38,7 @@
     bump = { ...untrack(() => bump), [i]: on }
   }
 
-  const multi = $derived(segments.length > 1)
+  const multi = $derived(compact || segments.length > 1)
   const positive = $derived(segments.filter((s) => s.value > 0))
   const bars = $derived(multi ? positive : segments)
   const sum = $derived(positive.reduce((a, s) => a + s.value, 0))
@@ -149,7 +151,7 @@
   })
 </script>
 
-<div class="b3d" class:raised={over} class:idle class:intro bind:this={card} role="img" aria-label="{label} {centerValue.toLocaleString('ko-KR')}{unit}{sub ? `, ${sub}` : ''}{note ? `, ${note}` : ''}">
+<div class="b3d" class:compact class:raised={over} class:idle class:intro bind:this={card} role="img" aria-label="{label} {centerValue.toLocaleString('ko-KR')}{unit}{sub ? `, ${sub}` : ''}{note ? `, ${note}` : ''}">
   <div class="stage" style:--rx="{rx}deg" style:--ry="{ry}deg">
     <div class="panel" class:over class:single={!multi} style:--ox={sideX} style:--oy={sideY}>
       {#if alert}<div class="glow" aria-hidden="true"></div>{/if}
@@ -198,6 +200,11 @@
     transition: transform 0.3s ease, opacity 0.3s ease;
   }
   .b3d.raised { z-index: 5; }
+  /* 작은 형태 — 막대만 남긴다(막대의 면·광택·모션 값은 그대로) */
+  .b3d.compact { padding: 0; gap: 0; background: transparent; }
+  .b3d.compact .head, .b3d.compact .meta, .b3d.compact .floor-zone { display: none; }
+  .b3d.compact .panel { padding: 30px 4px 0; }
+  .b3d.compact .row { --th: 96px; }
   .stage {
     width: 100%;
     display: flex;

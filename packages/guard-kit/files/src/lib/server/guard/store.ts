@@ -1,5 +1,6 @@
 // guard/store.ts — 보안 관제 DB 접근(서버 전용 service_role 클라이언트를 주입받는다). 모든 조회·기록은 실패해도 요청을 막지 않는다(fail-open).
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { pathForRecord, storableText } from './signatures'
 import { DEFAULT_GUARD_SETTINGS, type GuardEvent, type GuardSettings } from './types'
 
 export interface BlockedEntry {
@@ -58,7 +59,10 @@ export async function fetchActiveBlocks(admin: SupabaseClient): Promise<BlockedE
     .map((r) => ({ ip: r.ip_address, reason: r.reason, source: r.source, score: r.score, blockedAt: r.blocked_at, expiresAt: r.expires_at }))
 }
 
-const clip = (v: string | undefined, n: number): string | null => (v ? v.slice(0, n) : null)
+const clip = (v: string | undefined, n: number): string | null => (v ? storableText(v.slice(0, n)) : null)
+/** 기록할 부가 정보 — 안에 든 글자까지 저장 가능한 것만 남긴다 */
+const cleanDetail = (v: Record<string, unknown> | undefined): Record<string, unknown> =>
+  v ? (JSON.parse(JSON.stringify(v, (_, x: unknown) => (typeof x === 'string' ? storableText(x) : x))) as Record<string, unknown>) : {}
 
 export async function insertEvents(admin: SupabaseClient, events: GuardEvent[]): Promise<void> {
   if (events.length === 0) return
@@ -69,10 +73,10 @@ export async function insertEvents(admin: SupabaseClient, events: GuardEvent[]):
     severity: e.severity,
     score: Math.max(0, Math.min(1000, Math.round(e.score))),
     method: clip(e.method, 10),
-    path: clip(e.path, 500),
+    path: clip(e.path && pathForRecord(e.path), 500),
     user_agent: clip(e.userAgent, 300),
     user_id: e.userId ?? null,
-    detail: e.detail ?? {},
+    detail: cleanDetail(e.detail),
     action: e.action ?? 'observed',
   }))
   const { error } = await admin.from('security_events').insert(rows)

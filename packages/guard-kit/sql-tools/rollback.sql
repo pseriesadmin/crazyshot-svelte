@@ -3,9 +3,30 @@
 -- ⚠ 순서를 지킨다: ① 앱에서 키트 코드를 먼저 내린다(hooks 의 guardHandle 제거 → 배포, 또는 설치기 --uninstall → 배포)
 --                 ② 정리 크론(/api/cron/security-cleanup) 등록을 지운다  ③ 그 다음 이 파일을 실행한다.
 --    코드가 살아 있는 채로 표를 먼저 지우면: 요청은 통과하지만(fail-open) 3분 뒤 '관제 작동 이상' 알림이 나가고 정리 크론이 매일 오류를 낸다.
--- 일부만 되돌리려면 해당 블록만 실행한다(아래에서 위로: 003 → 002 → 001).
+-- 일부만 되돌리려면 해당 블록만 실행한다(아래에서 위로: 007 → 006 → 005 → 004 → 003 → 002 → 001).
+--    ②에는 학습 크론(/api/cron/security-learn)도 포함된다. 005 만 지우면 관제는 그대로 돌고 방문 요약 수집·학습만 멈춘다(함정 주소는 코드 기본값으로 계속 켜짐).
 
 BEGIN;
+
+-- 007 (콘솔 조치 — 접속지 조치·비상 방어·이전 학습으로 되돌리기. 표를 지우면 007 이 더한 칸도 함께 사라진다) ---------------
+DROP FUNCTION IF EXISTS public.security_learning_rollback(uuid);
+DROP FUNCTION IF EXISTS public.security_emergency_set(integer, uuid);
+DROP FUNCTION IF EXISTS public.security_ip_control_release(text, uuid);
+DROP FUNCTION IF EXISTS public.security_ip_control_set(text, text, integer, text, uuid);
+DROP TABLE IF EXISTS public.security_ip_controls;
+
+-- 005 (함정 스위치·방문 요약·탐지 기록 학습) -------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS public.security_learning_set_mode(text, text, uuid, boolean); -- 006 (표를 지우면 006 이 더한 칸도 함께 사라진다)
+DROP FUNCTION IF EXISTS public.security_learning_cleanup(int, int, int);
+DROP FUNCTION IF EXISTS public.security_visit_merge(jsonb);
+DROP TABLE IF EXISTS public.security_learn_models;
+DROP TABLE IF EXISTS public.security_learn_daily;
+DROP TABLE IF EXISTS public.security_visit_summaries;
+DROP TABLE IF EXISTS public.security_learning_settings;
+
+-- 004 (대시보드 조회) ---------------------------------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS public.cms_security_ip_profile(text);
+DROP FUNCTION IF EXISTS public.cms_security_top_ips(int, int, int, text, boolean);
 
 -- 003 (요청 횟수 제한) -------------------------------------------------------------------------------------------------
 DROP FUNCTION IF EXISTS public.security_rate_take(text, text, int, int);

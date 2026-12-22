@@ -1,4 +1,4 @@
-# 보안 관제 키트 — 정밀 기술 문서 (guard-kit 1.2.0)
+# 보안 관제 키트 — 정밀 기술 문서 (guard-kit 1.5.0)
 
 작성 2026-12-13(KST) · 기준 커밋 `96596a92` · 대상 스택: SvelteKit 2 + Svelte 5 + TypeScript + Supabase(Postgres) + Vercel
 이 문서는 "무엇이 어떻게 동작하는가"의 정본이다. 옮겨 심는 절차는 `INTEGRATION_GUIDE.md`, DB 는 `DB_CONTRACT.md`, 원본(크레이지샷) 구축 이력은 `CRAZYSHOT_AS_BUILT.md`.
@@ -64,12 +64,14 @@ integrations.ts  reportLoginFailure · inspectChatMessage · allowRequest   ← 
 | host (templates) | `handle.ts` | hooks 용 `guardHandle`·`clientIp`·`GUARD_BLOCK_MESSAGE` | `@sveltejs/kit` 타입, `instance` |
 | host (templates) | `integrations.ts` | 라우트 연결 헬퍼 3종 | `instance`·`promptInjection`·`rateLimit` |
 | host-tests (templates) | `src/__tests__/server/guard/hostWiring.test.ts` | 위 연결 2파일 시험(10건) | vitest |
+| core | `src/lib/server/guard/decoy.ts` · `learner/{features,eventLearning,store,run}.ts` | (1.4.0) 함정 주소 판정 · 방문 요약 수집기 · 탐지 기록 요약·징후별 비중 학습 · 그 저장소 · 매일 실행 — §18 | `@supabase/supabase-js`(타입) |
+| api | `src/routes/api/cron/security-learn/+server.ts` | (1.4.0) 매일 1회 보관 기간 정리 + 요약·학습(`CRON_SECRET`) | `$env/dynamic/private`, `instance` |
 | api | `src/routes/api/cron/security-cleanup/+server.ts` | 매일 1회 기록 정리(`CRON_SECRET`) | `$env/dynamic/private`, `instance` |
 | tests | `src/__tests__/server/guard/{guard,alert,signatures,rateLimit}.test.ts` | 코어 시험 | vitest |
 | secrets (선택) | `src/lib/server/secretHash.ts` | 인증번호·일회용 링크 해시 보조 | `node:crypto` |
-| cms (선택) | `src/routes/cms/set/security/{+page.server.ts,+page.svelte}`, `src/lib/utils/guardOffWarnings.ts`(+시험 2개) | 관제 대시보드 | **호스트 의존 있음**(HOST_TODO §3) |
+| cms (선택) | `src/routes/cms/set/security/{+page.server.ts,+page.svelte}`, `src/lib/utils/{guardOffWarnings,securityIpProfile}.ts`(+시험 3개) | 관제 대시보드 | **호스트 의존 있음**(HOST_TODO §3) |
 | origin-adapter (선택) | `files/src/lib/server/guard/instance.ts` | 원본(크레이지샷)의 실제 어댑터 — 연결 예시 | 크레이지샷 전용 모듈 4개 |
-| sql | `sql/001·002·003` | DB 스키마(생성물) | — |
+| sql | `sql/001·002·003·004` | DB 스키마(생성물) | — |
 | (도구) | `install.mjs`·`doctor.mjs`·`sql-tools/*` | 설치·점검·DB 확인/되돌리기 | Node 내장 |
 
 키트 폴더의 `files/`·`sql/`·`manifest.json` 은 `scripts/build-guard-kit.mjs` 가 원본에서 만든 **생성물**이다(직접 고치지 않는다). `templates/`·`sql-tools/`·`install.mjs`·`doctor.mjs`·문서는 키트가 직접 가진 파일이다.
@@ -86,7 +88,7 @@ integrations.ts  reportLoginFailure · inspectChatMessage · allowRequest   ← 
 | 2 | 경로가 `/api/webhooks` 또는 `/api/cron/` 로 시작(소문자 비교) | 통과 — 차단·탐지 모두 건너뜀(결제사 재시도·정산 누락 방지) | `lowerPath.startsWith(...)` |
 | 3 | 상태 캐시가 30초 지났으면 설정·차단 목록 재조회. **최대 1.5초**만 기다리고 늦으면 마지막 캐시(없으면 기본값)로 계속 | — | `ensureState`·`stateTtlMs`·`stateWaitMs` |
 | 4 | 설정 `enabled=false` 또는 예외 접속지(사설·루프백 / 환경변수 예외 IP / 설정 예외 IP) | 통과 | `isAllowed` |
-| 5 | 차단 목록에 있고 만료 전 | `blocked_ip_retry` 이벤트(등급 0·점수 0·action `blocked`) 기록 후 **차단** | `isCurrentlyBlocked` |
+| 5 | 차단 목록에 있고 만료 전 | `blocked_ip_retry` 이벤트(등급 0·점수 0·action `blocked`) 기록 후 **차단**. 그 요청에 공격 징후가 있을 때만 쿼리도 남긴다 | `isCurrentlyBlocked` |
 | 6 | 징후 탐지: `detectRequest`(§4-1~4-3) + 정적 자원이 아니면 `burst.check`(§4-4) | 징후 0건이면 통과 | — |
 | 7 | 같은 (접속지, 시그니처)는 인스턴스에서 **60초에 1회**만 기록 | 남은 이벤트가 없으면 통과 | `dedupeEvents`·`DEDUPE_MS` |
 | 8 | 분당 기록 예산 확인(등급 1 이하 / 등급 2 이상 **각각 120건**) | 초과면 이번 묶음은 기록 생략 | `takeBudget`·`maxPersistPerMin` |
@@ -106,9 +108,9 @@ integrations.ts  reportLoginFailure · inspectChatMessage · allowRequest   ← 
 
 ### 4-0. 탐지 제외(`isExemptPath`)
 
-경로가 `/_app/`·`/favicon`·`/robots.txt`·`/sitemap`·`/api/webhooks`·`/api/cron/` 로 시작하거나, 확장자가 `png jpg jpeg gif webp svg ico css js map woff woff2 ttf mp4 webm` 이면 징후 탐지·폭주 집계를 하지 않는다. 단, **차단된 접속지는 정적 자원 요청도 403** 이다(차단 판정은 5단계, 제외 판정은 6단계).
+경로가 `/_app/`·`/favicon`·`/robots.txt`·`/sitemap`·`/api/webhooks`·`/api/cron/` 로 시작하거나, 확장자가 `png jpg jpeg gif webp svg ico css js map woff woff2 ttf mp4 webm` 이면 징후 탐지·폭주 집계를 하지 않는다. 확장자로 제외된 주소에 쿼리가 붙어 있으면 공격 문자열(§4-2)만 검사한다(파일 이름으로 꾸민 요청). 단, **차단된 접속지는 정적 자원 요청도 403** 이다(차단 판정은 5단계, 제외 판정은 6단계).
 
-비교용 경로는 `normalizePathForMatch`: URL 디코딩 최대 3회(이중 인코딩 대응) → `\` 를 `/` 로 → 연속 `/` 하나로 → 소문자. 쿼리는 디코딩 후 앞 2,000자만 본다.
+비교용 경로는 `normalizePathForMatch`: URL 디코딩 최대 3회(이중 인코딩 대응, 잘못된 `%` 가 섞여도 풀 수 있는 부분은 푼다) → `\` 를 `/` 로 → 연속 `/` 하나로 → 소문자. 쿼리는 `+` 를 빈칸으로 바꿔 디코딩한다. 경로·쿼리는 각각 앞 16,000자, User-Agent 는 1,000자까지 본다.
 
 ### 4-1. 숨은 경로 탐색 — category `probe`, 등급 2, 점수 30 (요청당 먼저 맞은 1개)
 
@@ -134,16 +136,16 @@ integrations.ts  reportLoginFailure · inspectChatMessage · allowRequest   ← 
 | `inj_sql_union` | `union … select` |
 | `inj_sql_schema` | `information_schema`·`pg_catalog`·`sqlite_master` |
 | `inj_sql_tautology` | `' or 1=1` 류 |
-| `inj_sql_stacked` | `; drop`·`; truncate`·`; delete from`·`; insert into`·`; update … set` |
-| `inj_sql_time` | `pg_sleep(`·`sleep(`·`benchmark(`·`waitfor delay` |
-| `inj_xss_script` | `<script`·`<img … onerror`·`<svg … onload`·`javascript:` |
+| `inj_sql_stacked` | `; drop table` 류·`; truncate table` 류·`; delete from`·`; insert into`·`; update … set` |
+| `inj_sql_time` | `pg_sleep(5)`·`sleep(5)`·`benchmark(1000,` 처럼 숫자 인자가 있는 호출·`waitfor delay` |
+| `inj_xss_script` | `<script`·`<img … onerror`·`<svg … onload`·`javascript:` 뒤에 실행 모양(`(`·`=`·백틱) |
 | `inj_path_traversal` | `../`·`..\`·`/etc/passwd`·`/proc/self`·`c:/windows/system32` + 원본의 `%2e%2e%2f` 류 |
 | `inj_ssrf_internal` | `169.254.169.254`·`metadata.google.internal`·`file://`·`gopher://`·`dict://`·`ldap://`·`jar://` |
-| `inj_cmd_exec` | `; cat x`·`\| curl x`·`$(whoami` 류 |
+| `inj_cmd_exec` | `; cat /etc/…`·`\| curl https://…` 처럼 명령 뒤에 경로·옵션·주소·`$(whoami` 류 |
 | `inj_log4shell` | `${jndi:` |
 | `inj_template` | `{{constructor`·`{{__proto__`·`${7*7`·`${process.` |
 
-패턴은 여러 토큰의 구조를 요구한다 — 검색어의 작은따옴표·백틱 하나로는 걸리지 않는다. 요청 **본문은 보지 않는다**(경로·쿼리·UA 만).
+패턴은 여러 토큰의 구조를 요구한다 — 검색어의 작은따옴표·백틱 하나나, 상품명에 나오는 낱말(drop·sleep·cat·javascript)만으로는 걸리지 않는다. 요청 **본문은 보지 않는다**(경로·쿼리·UA 만).
 
 ### 4-3. 접속 도구(User-Agent)
 
@@ -215,7 +217,7 @@ AI 크롤러는 **막지 않는다** — 점수 3 이라 그것만으로는 차�
 
 1. 설정 `autoBlock=false`, 이미 차단 중, 예외 접속지면 하지 않는다.
 2. `getProtectedIps`(최근 로그인한 관리자 접속지, 5분 캐시)에 있으면 하지 않는다.
-3. 같은 접속지의 점수 합 조회는 **10초에 1회**.
+3. 점수 합은 **기록할 때마다** 조회한다(몇 초 만에 끝나는 공격을 놓치지 않게). 조회 수는 기록 제한(같은 징후 60초 1회·분당 예산)이 함께 막는다. 동시에 온 요청이 먼저 차단했으면 다시 차단하지 않는다.
 4. `security_recent_score(ip, windowMinutes)` ≥ `blockThreshold` 이면 `security_block_ip(ip, '자동 차단 — 최근 N분 위험 점수 M', 'auto', M, blockMinutes)`.
 5. 그 인스턴스는 즉시, 다른 인스턴스는 상태 캐시가 갱신될 때(최대 30초 뒤)부터 차단한다.
 
@@ -245,7 +247,8 @@ AI 크롤러는 **막지 않는다** — 점수 3 이라 그것만으로는 차�
 | 경보 처리 대기 상한 | 2초 | `alertWaitMs` |
 | 같은 (접속지, 시그니처) 기록 간격 | 60초 | 코드 상수 `DEDUPE_MS` |
 | 분당 기록 예산(등급군별) | 120건 | `maxPersistPerMin` |
-| 접속지별 점수 합 조회 간격 | 10초 | 코드 상수 |
+| 검사 길이(경로·쿼리 각각 / User-Agent) | 16,000자 / 1,000자 | 코드 상수 `MAX_SCAN`·`MAX_UA` |
+| 기록하는 쿼리 길이 | 500자 | `queryForRecord` |
 | 보호 접속지 캐시 | 5분 | 코드 상수 |
 | 같은 접속지 경보(인스턴스) | 60초 | 코드 상수 `ALERT_LOCAL_MS` |
 | 인스턴스 메모리 맵 상한 | 5,000키(넘으면 비움) | 코드 상수 `MAP_CAP` |
@@ -299,7 +302,7 @@ AI 크롤러는 **막지 않는다** — 점수 3 이라 그것만으로는 차�
 
 | 메서드 | 동작 |
 |---|---|
-| `notice(n: AlertNotice)` | 공격 탐지 외의 보안 알림(호스트가 문구 지정). 중복 키 `<reason 앞 20자>:sha256(subject) 앞 32자`. 수신자·채널·상한·기록은 `handle` 과 같다 |
+| `notice(n: AlertNotice)` | 공격 탐지 외의 보안 알림(호스트가 문구 지정). 중복 키 `<reason 앞 20자>:sha256(subject) 앞 32자`. 수신자·채널·상한·기록은 `handle` 과 같다. 결과의 `delivered` = 실제 도착 건수(`sent` 는 발송 시도라 0일 수 있다), `summary` = 시간당 상한을 넘어 공용 요약 문구가 나갔는가 |
 | `guardDown(fallbackPhone)` | §8 |
 | `sendTest(userId)` | 요청한 관리자 **본인에게만**(수신 대상이어야 함, 아니면 `'not_recipient'`). 채널 스위치와 무관하게 두 채널 모두, 중복 억제·상한과 무관, 이력 `kind='test'` |
 | `getStatus()` | `{ recipients, withPhone, smsConfigured, smsCapExceeded }` — 대시보드 경고용. 실패 시 null |
@@ -384,7 +387,7 @@ DB 에 인증번호·일회용 링크 값을 원문으로 두지 않기 위한 �
 타입: `GuardCategory`·`GuardSeverity`·`RequestInfo`·`Detection`·`GuardEvent`·`GuardAlert`·`GuardSettings`·`Guard`·`GuardDeps`·`GuardHealthInfo`·`GuardVerdict`·`Alerter`·`AlerterDeps`·`AlertNotice`·`AlertOutcome`·`AlertPushPayload`·`AlertSettings`·`AlertStatus`·`BurstRule`·`BlockedEntry`·`PromptInjectionResult`
 값: `GUARD_CATEGORIES`·`DEFAULT_GUARD_SETTINGS`·`normalizeIp`·`isPrivateIp`·`parseIpList`·`maskIp`·`detectRequest`·`isExemptPath`·`normalizePathForMatch`·`scorePromptInjection`·`normalizeForInjectionScan`·`PROMPT_INJECTION_RECORD_SCORE`·`PROMPT_INJECTION_BLOCK_AI_SCORE`·`createBurstDetector`·`DEFAULT_BURST_RULES`·`createGuard`·`createAlerter`·`ALERT_SMS_TEXT`·`blockIp`·`unblockIp`·`fetchActiveBlocks`·`fetchSettings`·`insertEvents`·`recentScore`·`rowToSettings`
 
-`Guard` 메서드: `check(info)` · `report(event)` · `markBlocked(ip, expiresAtMs|null)` · `markUnblocked(ip)` · `invalidateState()` · `getSettingsSnapshot()` · `_isBlocked(ip)`(시험용).
+`Guard` 메서드: `check(info)` · `observe(info, status, flagged)`(1.4.0 — 응답 뒤 방문 요약에 1건, 동기·예외 없음) · `getLearningSnapshot()` · `report(event)` · `markBlocked(ip, expiresAtMs|null)` · `markUnblocked(ip)` · `invalidateState()` · `getSettingsSnapshot()` · `_isBlocked(ip)`(시험용).
 대시보드가 차단·해제·설정 저장을 한 직후 `markBlocked`/`markUnblocked`/`invalidateState` 를 불러 **그 인스턴스의** 캐시를 맞춘다(다른 인스턴스는 최대 30초 뒤).
 
 ---
@@ -393,10 +396,12 @@ DB 에 인증번호·일회용 링크 값을 원문으로 두지 않기 위한 �
 
 | 저장하는 것 | 저장하지 않는 것 |
 |---|---|
-| 접속지(IPv6 는 /64 묶음), 메서드, 경로(쿼리 제외, 500자), User-Agent(300자), 분류·시그니처·등급·점수, (보고 시) 사용자 id | 요청 본문, 쿼리 문자열, 쿠키·헤더, 비밀번호, 이메일 |
+| 접속지(IPv6 는 /64 묶음), 메서드, 경로(쿼리 제외, 500자), User-Agent(300자), 분류·시그니처·등급·점수, (보고 시) 사용자 id | 요청 본문, 공격 징후가 없는 요청의 쿼리 문자열, 쿠키·헤더, 비밀번호, 이메일 |
+| 공격 징후(경로 탐색·공격 문자열·공격 도구)가 있는 요청의 쿼리 500자 — `queryForRecord` 가 인증값·이름·주소로 보이는 항목과 이메일·전화번호·토큰 모양을 `***` 로 바꾼다 | 가리기 전 원문. 가리기는 모양을 보고 하므로 모든 개인정보를 잡는다고 보장하지 않는다 |
 | 채팅 조작: 일치한 규칙 **이름**과 점수 | 채팅 메시지 원문 |
 | 경보 이력: 마스킹된 접속지, 접속지 해시(중복 판정), 수신자 수, 수신자 user_id×채널 결과 | 전체 접속지, 전화번호, 문자 본문의 고객정보 |
 | 횟수 제한: bucket, 키의 해시(40자), 구간, 횟수 | 접속지·전화·이메일·계정 원문 |
+| 방문 요약·탐지 기록 요약(1.4.0): 방문자 해시(HMAC-SHA256 앞 32자), 5분/하루 단위 **횟수·간격 합계**, 징후·분류 이름별 횟수 | 접속지, 경로·쿼리·검색어 원문, User-Agent 원문(바뀐 횟수만 센다), 사용자 id |
 
 오류 로그는 메시지 요약만 남기고, 전달 결과의 오류 요약은 긴 숫자·영숫자를 가린다. 탐지 기록에는 접속지와 브라우저 정보가 들어 있으므로 **짧게 보관**한다(원본 14일). 호스트의 개인정보 처리방침에 "보안 목적의 접속 기록 수집·보관 기간"을 맞춰 적는다.
 
@@ -410,7 +415,7 @@ DB 에 인증번호·일회용 링크 값을 원문으로 두지 않기 위한 �
 | DB 표·함수 없음(코드가 DB 보다 먼저 배포) | 상태 조회 실패 → 통과. 3분 뒤 관제 작동 이상 알림. 횟수 제한은 허용 + 로그 |
 | 상태 조회가 1.5초보다 느림 | 마지막 캐시로 진행, 조회는 뒤에서 마무리 |
 | 이벤트 기록 실패 | 로그 `[guard] 이벤트 기록 실패(무시)`, 요청은 그대로 |
-| 점수 조회·차단 실패 | 로그 `[guard] 자동 차단 판단 실패(무시)`, 다음 징후 때 다시 시도(10초 간격) |
+| 점수 조회·차단 실패 | 로그 `[guard] 자동 차단 판단 실패(무시)`, 다음 징후가 기록될 때 다시 시도 |
 | 경보 발송이 2초보다 느림 | 요청은 응답. 발송은 `runInBackground` 가 맡은 경우 끝까지 실행 |
 | 푸시 실패 | 문자는 그대로 발송(채널 독립), 결과에 `failed` |
 | 문자 미설정 | `skipped / no_config` 로 기록 |
@@ -423,7 +428,7 @@ DB 에 인증번호·일회용 링크 값을 원문으로 두지 않기 위한 �
 
 ## 15. 운영
 
-- **대시보드**(cms 그룹, 선택): 기간별 집계(`cms_security_summary`)·상위 접속지·시간대 추이·차단 목록(수동 차단/해제)·방어 설정·경보 설정/이력/시험 발송·꺼진 방어 항목 안내(`guardOffWarnings`). 대시보드가 없어도 모든 조작은 SQL 로 할 수 있다(`DB_CONTRACT.md §6`).
+- **대시보드**(cms 그룹, 선택): 기간별 집계(`cms_security_summary`)·위험 접속지(쪽 단위·정렬, `cms_security_top_ips`)·시간대 추이·차단 목록(수동 차단/해제/기간 변경)·접속지 행위 기록과 탐지 상세 펼쳐 보기(`cms_security_ip_profile`, 열람 매니저 이상)·방어 설정·경보 설정/이력/시험 발송·꺼진 방어 항목 안내(`guardOffWarnings`). 대시보드가 없어도 모든 조작은 SQL 로 할 수 있다(`DB_CONTRACT.md §6`).
 - **정리 크론**: `GET /api/cron/security-cleanup`, `Authorization: Bearer <CRON_SECRET>`(시간 일정 비교). `security_events_cleanup(14)` 호출. 권장 일정 `40 2 * * *`(UTC, 한국 시각 11:40).
 - **스위치 4개**(`security_guard_settings`): `enabled`(관제 전체) · `auto_block`(자동 차단) · `rate_limit_enabled`(횟수 제한) · `alert_enabled`+`alert_push`/`alert_sms`(긴급 경보). 사고 대응 시 오탐이 의심되면 `auto_block` 부터 끈다(탐지·기록은 유지된다).
 - **오차단 해제**: 대시보드 해제 또는 `SELECT public.security_unblock_ip('<접속지>', NULL);` → 최대 30초 뒤 모든 인스턴스에 반영. 반복되면 예외 IP 에 추가.
@@ -446,7 +451,101 @@ DB 에 인증번호·일회용 링크 값을 원문으로 두지 않기 위한 �
 - 요청 **본문**은 검사하지 않는다(경로·쿼리·User-Agent 와 라우트가 보고한 이벤트만).
 - 폭주 감지(§4-4)는 인스턴스 메모리라 전역 수치가 아니다. 전역 제한은 §9 를 건 라우트에만 적용된다.
 - 접속지(IP) 기준이다 — 회사·학교·통신사 공유 주소는 함께 차단될 수 있다(예외 IP·해제로 대응).
-- 새 공격 유형을 스스로 배우지 않는다(규칙은 코드로 갱신).
+- 새 공격 유형을 스스로 배워 차단하지 않는다(규칙은 코드로 갱신). §18 의 학습은 참고 점수만 만든다.
+- 정기 자동 점검(원본의 보안봇)은 들어 있지 않다 — 1.3.0 에서 의도적으로 제외했다.
 - AI 채팅 조작은 **탐지 + AI 호출 건너뛰기 권고**까지다. 모델의 출력·도구 호출 권한 통제는 호스트의 몫이다.
 - 경보는 "보냈다"까지 기록한다 — 수신자가 실제로 읽었는지는 알지 못한다.
 - 관제 작동 이상 알림은 인스턴스마다 따로 센다(DB 전체 장애 때 여러 통이 갈 수 있다).
+
+---
+
+## 18. 함정 주소·방문 요약 수집·탐지 기록 학습 (1.4.0)
+
+### 18-1. 함정 주소 — `decoy.ts`
+
+| 항목 | 값 |
+|---|---|
+| 기본 목록 `DEFAULT_DECOY_PATHS` | `/backup-admin` · `/admin-export` · `/internal-api` (`GuardDeps.decoyPaths` 로 교체, `[]` 이면 끔) |
+| 목록 정리 `cleanDecoyPaths` | 소문자화·끝 `/` 제거, `^/[a-z0-9][a-z0-9._/-]{2,80}$` 만 통과(홈 `/`·너무 짧은 주소는 함정이 되지 않는다), 중복 제거 |
+| 판정 `detectDecoy(path, list)` | 코어의 주소 정리(`normalizePathForMatch` — 인코딩·겹친 `/`·대소문자)를 거친 뒤 **정확히 같거나 그 아래(`주소/…`)** 일 때만 |
+| 탐지 | category `probe` · signature `decoy_trap_path` · 등급 3 · 점수 100 · `instantBlock: true` |
+| 스위치 | `security_learning_settings.decoy_enabled`(표가 없으면 켜짐) |
+
+즉시 차단(`instantBlock`)은 점수 합계를 조회하지 않고 `settings.blockMinutes`(기본 60분) 차단을 건다. **존중하는 것**: 관제 꺼짐 · 자동 차단 꺼짐 · 예외 IP(기록도 안 함) · 사설 주소 · 보호할 관리자 접속지(기록만). 차단되면 `onAlert('auto_block')` 경보가 나간다. 기록 실패·DB 오류는 통과다.
+
+**끌려온 접촉은 막지 않는다(1.4.0 검수 반영).** 다른 사이트·메신저에 함정 주소가 든 그림·링크를 심어 그것을 본 손님을 막히게 하는 악용을 막기 위해, 다음 요청은 징후 `decoy_trap_referred`(0점·등급 1)로 **기록만** 한다: 브라우저가 붙이는 `Sec-Fetch-Site` 가 있는 요청, `Referer` 가 있는 요청, 알려진 검색·링크 미리보기 로봇. 알려진 AI 수집기(`AI_AGENT_UA`)도 같다. 표식은 없지만 기기 정보가 브라우저 모양(`Mozilla/5.0 (`)이면 `decoy_trap_path` 30점(등급 2)만 주고, 즉시 차단은 표식도 없고 기기 정보도 브라우저 모양이 아닌 요청(자동 도구)에만 건다. 방문 요약의 '징후 있음' 표식은 0점 기록을 세지 않는다. 그래서 `hooks` 연결부가 `secFetchSite`·`hasReferer` 를 `RequestInfo` 로 넘겨야 한다(`templates/handle.ts` 참고 — 넘기지 않으면 브라우저 요청도 즉시 차단 대상이 된다). 한계: 표식이나 기기 정보를 꾸며 보내는 도구는 즉시 차단을 피한다(기록·점수는 남는다).
+
+### 18-2. 방문 요약 수집 — `learner/features.ts` + `guard.observe`
+
+`observe(info, status, flagged)` 는 hooks 가 **응답을 만든 뒤** 부른다. 하는 일은 메모리의 숫자에 더하기뿐이고(측정: 1건당 0.5ms 미만 — 시험이 상한을 지킨다), 1분에 한 번 늘어난 만큼을 `onVisitFlush(rows)` 로 넘긴다. 호스트 어댑터가 그것을 응답 뒤 실행(`runInBackground`)으로 `security_visit_merge` 에 보낸다.
+
+| 세지 않는 요청 | 이유 |
+|---|---|
+| 수집 스위치 꺼짐 · 관제 꺼짐 · `visitHash`/`onVisitFlush` 미주입 · 해시가 빈 값 | 꺼진 상태 |
+| 빈 접속지·사설 주소·예외 IP·보호할 관리자 접속지 | 직원·내부 요청이 "정상 손님" 재료에 섞이지 않게 |
+| 탐지 제외 경로(`isExemptPath` — 정적 파일·웹훅·크론)와 `/cms` | 손님 행동이 아니다 |
+| 차단된 요청·검사가 실패한 요청·내부 호출 | hooks 가 넘기지 않는다 |
+
+| 상수 | 값 |
+|---|---|
+| 묶음 | 5분 |
+| 내보내기 간격 | 60초(요청이 들어올 때 확인 — 타이머 없음) |
+| 인스턴스당 방문자 상한 | 5,000(넘으면 새 방문자는 세지 않음) · 10분 조용하면 잊음 |
+| 한 번에 내보내는 줄 | 500(남은 몫은 다음 차례) |
+| 방문자당 검색어 구분용 기억 | 최대 50개의 짧은 지문(원문 아님), 묶음이 바뀌면 비움 |
+
+`VisitRow` 칸의 뜻: `pages`/`data_reqs`/`api_reqs`(화면 종류 — `/api/` 는 api, `/__data.json` 은 data, 그 밖은 page) · `not_found`(404) · `errors`(5xx) · `searches`·`search_variety`(검색 파라미터가 있는 요청 수 / 서로 다른 검색어 수) · `seq_hits`(주소 끝 번호나 `id`·`page` 값이 직전 요청보다 정확히 1 큰 횟수 — 번호를 차례로 훑는 징후) · `ua_changes`(기기 정보가 바뀐 횟수) · `gap_count`·`gap_sum_ms`·`gap_sq_sum`(요청 간격의 개수·합·제곱합 → 평균과 흩어짐을 나중에 계산) · `transitions`(화면 종류 사이 이동 횟수) · `flagged`.
+
+### 18-3. 탐지 기록 학습 — `learner/eventLearning.ts` + `learner/run.ts`
+
+`runDailyLearning(admin, { hash })` 순서: ① 보관 기간 정리(스위치와 무관하게 항상) → ② 스위치·해시 확인(꺼짐 `off` / 열쇠 없음 `no_hash_key` 면 여기서 끝) → ③ 최근 14일 탐지 기록(최대 20,000건)·30일 차단 이력 읽기 → ④ 방문자·날짜별 요약 + 정답 + 참고 점수 → 저장(같은 방문자·날짜는 덮어씀) → ⑤ 최근 90일 요약으로 징후별 비중 학습 → 하루 1줄 저장.
+
+| 규칙 | 값 |
+|---|---|
+| 정답 | 그 접속지의 **가장 최근 차단**이 관리자 손으로 풀렸으면 `benign`(정상 후보), 풀리지 않았거나 만료·자동 해제면 `attack`, 차단된 적 없으면 `unknown`(학습에 안 씀) |
+| 징후 비중 | `w = (공격 방문자·날 수 + 1) / (공격 + 정상 + 2)` — 그 징후가 한 번이라도 나온 방문자·날 수로 센다 |
+| 최소 재료 | 공격 정답 5건 미만이면 `skipped / too_few_attacks`(이전 값 유지) |
+| 하루 변화 폭 | 징후마다 ±0.2 까지(넘으면 잘라 내고 `stats.clamped` 에 건수) |
+| 급변 멈춤 | 이전에도 있던 징후가 4개 이상이고 그 절반 넘게 한도에 걸리면 `skipped / drift`(이전 값 유지) |
+| 참고 점수 `shadowScore` | 그날 나온 징후마다 `w × min(1, 근거 수/5)` 를 구해 `1 − ∏(1 − 값)` 으로 합친 뒤 0~100. 배운 징후가 하나도 없으면 NULL |
+| 이름 검증 | 징후·분류 이름은 `^[a-z][a-z0-9_]{0,79}$` 만 센다 |
+
+참고 점수는 `security_learn_daily.shadow_score` 에만 저장된다. **`guard.check` 는 이 값을 읽지 않는다.**
+
+### 18-4. 실패하면
+
+| 상황 | 결과 |
+|---|---|
+| `security_learning_settings` 없음·읽기 실패 | 함정 켜짐·수집 꺼짐·학습 꺼짐으로 계속(기존 설정·차단 목록 읽기와 따로 실패한다) |
+| `observe` 안에서 예외 | 삼킨다 — 응답 그대로 |
+| `security_visit_merge` 실패·응답 뒤 실행 불가 | 그 1분 몫을 버린다(재시도 없음) |
+| 학습 크론 실패 | 500 + 로그 `[cron/security-learn]`. 다음 날 다시 돈다(요약은 14일 창을 다시 읽으므로 하루 빠져도 메워진다) |
+| 해시 열쇠 교체 | 이전 요약과 이어지지 않는다(지워지지는 않고 보관 기간 뒤 정리) |
+
+## 19. 행동 판별·단계별 대응 (1.5.0)
+
+| 파일 | 하는 일 |
+|---|---|
+| `learner/behavior.ts` | 특징 7개(`requests`·`no_page_ratio`·`not_found_ratio`·`seq_ratio`·`search_variety`·`ua_changes`·`steadiness`) 계산, 가운데(p50)·꼭대기(p99) 학습, 0~100 채점 + 이유 문장, 다시 채점(`evaluateBehavior` — 방문자 수 기준) |
+| `learner/response.ts` | `decideResponse` — 올림·내림·승인 요청 판단(순수 함수). `block` 을 돌려주는 경우는 현재가 `block` 일 때뿐 |
+| `learner/features.ts` | 수집기에 `setModel`·`suspect(ip)`·`takeDropped()` — 요청 5건마다 현재 묶음(이미 내보낸 몫 포함)을 채점, 70점 이상이면 5분간 의심 |
+| `learner/store.ts` | `fetchLatestBehavior`·`fetchVisitRows`(요청 3건 이상, 최신 순, 최대 4만 줄)·`saveBehavior`·`setResponseMode`·`fetchLatestReadiness` |
+| `learner/run.ts` | 징후 학습 뒤 행동 학습 → 다시 채점 → 판단 → 저장 → 단계 조정(절대 `block` 으로 올리지 않는다). 실패하면 `behavior: 'not_ready'` |
+| `guard.ts` | `learnedResponse` — 단계별 대응, 안전 차단기(`noteActed`), 10분마다 배운 범위 다시 읽기(4일 넘으면 버림) |
+
+**학습 보호.** 징후가 잡힌 묶음·직전 범위로 이미 의심인 묶음은 배우지 않는다. 방문자 1곳 몫은 min(50, max(3, 전체의 0.2%)) 묶음. 꼭대기는 하루 ±25% 안에서만 움직인다(직전 꼭대기가 0이면 제한 없음). 자료가 묶음 2000·방문자 200·7일에 못 미치면 건너뛴다.
+
+**채점.** 특징별로 꼭대기를 넘은 정도를 0~1 로 바꿔 비중을 곱하고 겹쳐 더한다. 양만 보는 특징(`requests`·`ua_changes`·`search_variety`)으로 얻는 점수는 60점이 상한이고(`VOLUME_ONLY_CAP`), 행동 계열 특징이 함께 걸리면 그 특징들만의 점수의 절반만큼만 상한이 올라간다(최종 = min(전체 점수, 60 + 행동 점수 ÷ 2)) — 약한 행동 징후 하나로 양 점수가 통째로 풀리지 않는다.
+
+**대응에서 빠지는 요청(`learnedSkips`).** `secFetchSite === 'cross-site'` · 정적 파일류(`isExemptPath`) · `learnedExemptPrefixes`. 수집(`observe`)과 대응(`check`)이 같은 판정을 쓴다. 직원·예외·사설 접속지는 그 앞에서 빠진다.
+
+**차단 근거(`block` 단계).** 의심 + 같은 요청의 징후가 `showsAttack`(탐색·공격 문자열·공격 도구, 주의 이상)이고 점수가 있음 + 브라우저가 스스로 보낸 요청(`same-origin`·`none`, 또는 표식도 Referer 도 없는 도구 요청) + `auto_block` 켜짐. 근거가 있는 차단은 안전 차단기에 세지 않는다.
+
+**기록.** `learned_suspect`·`learned_throttle`(등급 1, 점수 0) · `learned_block`(등급 3, 점수 100) · `learned_breaker`(등급 3, 점수 0). 학습 대응 기록의 주소는 첫 구간만 남긴다(`/contract/*`). detail 에는 점수와 고정 문구 이유만 들어간다.
+
+| 실패 | 동작 |
+|---|---|
+| 대응 단계 칸을 못 읽음(006 미적용) | `observe`·대응 꺼짐으로 돈다 |
+| 배운 범위 조회 실패 | 직전 값을 쓰되 4일 넘으면 버린다(대응 중지) |
+| `security_learning_set_mode` 실패(차단기) | 그 인스턴스만 1시간 관찰만, 로그 `[guard] breaker` |
+| 행동 학습 단계 예외 | 징후 학습 결과는 그대로 저장, `behavior: 'not_ready'` |

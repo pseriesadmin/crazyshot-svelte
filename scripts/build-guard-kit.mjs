@@ -2,17 +2,23 @@
 /**
  * build-guard-kit.mjs — 보안 관제 키트(packages/guard-kit) 생성기
  *
- * 원칙: 원본 소스(src/…, supabase/migrations/…807·808·809·901)가 단일 정본(SSOT)이다. 키트의 files/·sql/ 은 이 스크립트가 만든 산출물이며 손으로 고치지 않는다.
+ * 원칙: 원본 소스(src/…, supabase/migrations/…807·808·809·901·906·913·926·927)가 단일 정본(SSOT)이다. 키트의 files/·sql/ 은 이 스크립트가 만든 산출물이며 손으로 고치지 않는다.
  *   node scripts/build-guard-kit.mjs           키트 재생성
  *   node scripts/build-guard-kit.mjs --check   원본과 키트가 어긋났는지 점검(어긋나면 종료 코드 1)
  *
- * 키트에서 원본과 달라지는 곳은 sql/ 뿐이다(아래 ①~③). 원본의 앵커가 바뀌면 빌드가 실패한다(조용히 낡은 키트를 만들지 않기 위한 장치).
+ * 키트에서 원본과 달라지는 곳은 sql/(아래 ①~③·⑤·⑦)과 cms 그룹 3개 파일(아래 ⑥)뿐이다. 원본의 앵커가 바뀌면 빌드가 실패한다(조용히 낡은 키트를 만들지 않기 위한 장치).
  *   ① 001: 마지막 블록(크레이지샷 전용 cms_admin_audit_log CHECK 확장)을 잘라 낸다.
  *   ② 002: security_alert_recipients() 본문을 "수신자 0명"을 돌려주는 중립 기본값으로 바꾼다(원본은 크레이지샷의 user_profiles·auth.users 를 읽어
  *          그 표가 없는 호스트에서는 파일 적용 자체가 실패한다). 호스트는 sql-tools/recipients.example.sql 을 고쳐 덮어쓴다.
  *   ③ 003: #809 에서 속도 제한 표·시퀀스 권한 회수·정리 함수(크레이지샷 전용 열람 집계 줄 제외)만, #901 에서 본문 전체(끄기 스위치)를 모아 한 파일로 만든다.
  *   ④ templates/(호스트 중립 어댑터·hooks 핸들·연결 헬퍼)·sql-tools/·doctor.mjs·install.mjs·문서는 키트에서 직접 관리하는 파일이다(생성물 아님).
  *      templates/ 는 manifest 에 해시를 싣고 --check 가 함께 본다.
+ *   ⑤ 004: #906(위험 접속지 쪽 단위 조회) 본문 그대로 + #913(접속지 행위 기록)에서 크레이지샷 관리자 표(user_profiles·cms_login_logs·cms_login_failures)를
+ *          읽는 줄만 빈 값으로 바꾼다.
+ *   ⑥ 자동 점검 보안봇은 키트에 넣지 않는다(2026-12-16 Stephen 지시) — 대시보드 2개 파일과 그 시험에서 보안봇 블록을 잘라 내고, 흔적이 남으면 빌드를 멈춘다.
+ *   ⑧ 006: #927(행동 판별 결과·대응 단계·차단 단계 승인) 본문 그대로(1.5.0).
+ *   ⑨ 007: #928(콘솔 조치 — 접속지 조치·비상 방어·이전 학습으로 되돌리기) 본문 그대로(1.6.0).
+ *   ⑦ 005: #926(함정 주소·방문 요약 수집·탐지 기록 학습) 본문 그대로 — 크레이지샷 전용 표를 읽지 않아 바꾸는 곳이 없다(1.4.0).
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -22,7 +28,7 @@ import { execSync } from 'node:child_process'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KIT = path.join(ROOT, 'packages', 'guard-kit')
-const KIT_VERSION = '1.2.0'
+const KIT_VERSION = '1.6.0'
 const CHECK = process.argv.includes('--check')
 const SQL_SRC = 'supabase/migrations/20261110160000_807_security_guard.sql'
 const SQL_CUT_ANCHOR = '-- 감사로그 이벤트에 보안 관제 조작'
@@ -30,26 +36,105 @@ const SQL_ALERT_SRC = 'supabase/migrations/20261110170000_808_security_alert.sql
 const SQL_LIMITS_SRC = 'supabase/migrations/20261110180000_809_security_privacy_limits.sql'
 const SQL_SWITCH_SRC = 'supabase/migrations/20261208110000_901_security_rate_limit_switch.sql'
 
+const SQL_TOP_IPS_SRC = 'supabase/migrations/20261215100000_906_security_top_ips_page.sql'
+const SQL_PROFILE_SRC = 'supabase/migrations/20261216100000_913_security_ip_profile.sql'
+const SQL_LEARNING_SRC = 'supabase/migrations/20261221130000_926_security_learning.sql'
+const SQL_RESPONSE_SRC = 'supabase/migrations/20261221160000_927_security_learned_response.sql'
+const SQL_CONTROLS_SRC = 'supabase/migrations/20261222100000_928_security_console_controls.sql'
+
 /**
  * [원본 경로, 그룹] — 그룹:
  *   core(필수) · origin-adapter(원본 어댑터 — 참고용, 기본 설치에서는 templates 의 중립 어댑터가 대신 들어간다) · api(크론)
  *   cms(대시보드, 선택) · secrets(인증번호·일회용 링크 해시 보조, 선택) · tests
  */
 const FILE_LIST = [
-  ...['types', 'ip', 'signatures', 'promptInjection', 'burst', 'store', 'guard', 'alert', 'rateLimit', 'index'].map((n) => [`src/lib/server/guard/${n}.ts`, 'core']),
+  ...['types', 'ip', 'signatures', 'promptInjection', 'burst', 'store', 'guard', 'alert', 'rateLimit', 'index', 'decoy', 'controls', 'origin'].map((n) => [`src/lib/server/guard/${n}.ts`, 'core']),
+  ...['features', 'eventLearning', 'behavior', 'response', 'store', 'run'].map((n) => [`src/lib/server/guard/learner/${n}.ts`, 'core']), // 방문 요약 수집·탐지 기록 학습·행동 판별·대응 단계 판단
   ['src/lib/server/guard/instance.ts', 'origin-adapter'],
   ['src/routes/api/cron/security-cleanup/+server.ts', 'api'],
+  ['src/routes/api/cron/security-learn/+server.ts', 'api'], // 매일 1회 — 탐지 기록 요약·학습·보관 기간 정리
   ['src/routes/cms/set/security/+page.server.ts', 'cms'],
   ['src/routes/cms/set/security/+page.svelte', 'cms'],
+  ['src/routes/cms/set/security/live/+server.ts', 'cms'], // 화면의 블록별 자동 갱신(읽기 전용)
   ['src/lib/utils/guardOffWarnings.ts', 'cms'], // 화면 상단 '꺼진 방어 항목' 안내 판정
+  ['src/lib/utils/securityIpProfile.ts', 'cms'], // 접속지 행위 기록·탐지 상세를 쉬운 말로 푸는 순수 함수
+  ['src/lib/utils/securityConsole.ts', 'cms'], // 콘솔 — 사건 묶기·상황 판정·평소와 비교·학습 현황(순수 함수)
+  ['src/lib/components/cms/SecurityConsole.svelte', 'cms'], // 콘솔 구역(사건 카드·평소와 비교·학습 현황)
   ['src/lib/server/secretHash.ts', 'secrets'],
   ['src/__tests__/server/guard/signatures.test.ts', 'tests'],
   ['src/__tests__/server/guard/guard.test.ts', 'tests'],
   ['src/__tests__/server/guard/alert.test.ts', 'tests'],
   ['src/__tests__/server/guard/rateLimit.test.ts', 'tests'],
+  ['src/__tests__/server/guard/origin.test.ts', 'tests'], // 접속지 출처 읽기
+  ['src/__tests__/server/guard/controls.test.ts', 'tests'], // 콘솔 조치 — 속도만 제한·정상으로 표시·비상 방어
+  ['src/__tests__/server/guard/decoy.test.ts', 'tests'], // 함정 주소가 실제 화면·robots.txt 와 어긋나지 않는지도 본다
+  ...['features', 'eventLearning', 'behavior', 'response', 'run'].map((n) => [`src/__tests__/server/guard/learner/${n}.test.ts`, 'tests']),
   ['src/__tests__/server/guard/securityPageActions.test.ts', 'cms'], // 대시보드 권한 시험 — cms 그룹과 함께 설치
   ['src/__tests__/utils/guardOffWarnings.test.ts', 'cms'],
+  ['src/__tests__/utils/securityIpProfile.test.ts', 'cms'],
+  ['src/__tests__/utils/securityConsole.test.ts', 'cms'],
 ]
+
+/** 보안봇 제외 — [시작(포함), 끝(제외), 대신 넣을 글]. 끝이 null 이면 시작 글만 바꾼다. 시작은 파일에 정확히 1곳이어야 한다 */
+const BOT_CUTS = {
+  'src/routes/cms/set/security/+page.server.ts': [
+    ["import { approveFinding, dismissFinding }", "import { ROLE_LEVEL", ''],
+    ['export interface BotFindingRow {', '/** 한 쪽에 보여줄 줄 수', ''],
+    [', bot: null as BotPanel | null', null, ''],
+    ['    const botPromise = loadBotPanel(admin)\n', null, ''],
+    ['      bot: await botPromise,\n', null, ''],
+    [", 'bot', 'alert'] as const", null, ", 'alert'] as const"],
+    ["  | { block: 'bot'; bot: BotPanel }\n", null, ''],
+    ["      case 'bot': {", "      case 'alert': {", ''],
+    ['function parseFindingId(', 'export const actions: Actions', ''],
+    ['  /** 보안봇 지금 점검', '  /** 수동 차단 — 사설 주소', ''],
+  ],
+  'src/routes/cms/set/security/+page.svelte': [
+    ['import type { BotFindingRow, EventSortKey', null, 'import type { EventSortKey'],
+    ['보안봇·경보 기록은 120초마다', null, '경보 기록은 120초마다'],
+    ['(보안봇·경보 설정)', null, '(경보 설정)'],
+    ["    bot?: LivePayload & { block: 'bot' }\n", null, ''],
+    [' bot: 120_000,', null, ''],
+    ['    bot: data.bot && live.bot ?', '    alert: data.alert && live.alert', ''],
+    [' bot: Date.now(),', null, ''],
+    ['  let botDirty = $state(false)\n', null, ''],
+    ['  const botKey = $derived(', '  const alertKey', ''],
+    ['  const BOT_AREA_LABEL', '  const submit: SubmitFunction', ''],
+    ['  /** 지금 점검 — 끝날 때까지', "  let blockIpInput = $state('')", ''],
+    ['    {#if view.bot}\n', '    {/if}\n\n', '', '    {/if}\n\n'],
+    ['  .bot-row {', '  .alert-head, .list-head', ''],
+  ],
+  'src/__tests__/server/guard/alert.test.ts': [["reason: 'security_bot'", null, "reason: 'host_notice'"]],
+  'src/__tests__/server/guard/securityPageActions.test.ts': [
+    ['  botCalls: [] as string[],\n', null, ''],
+    ["vi.mock('$lib/server/securityBot/run'", '\ntype ActionResult', ''],
+    [" | 'botRun' | 'botApprove' | 'botDismiss' | 'saveBotSettings'", null, ''],
+    [' state.botCalls = [];', null, ''],
+    ["  it('보안봇 점검·승인·무시·설정도", "  it('차단 기간 변경", ''],
+    ["  it('매니저도 보안봇 결과 전부를", null, '', '\n  })\n'],
+  ],
+}
+/** 보안봇 흔적 — 탐지 대상인 AI 로봇 이름(GPTBot 등)·CSS bottom 은 아니다 */
+const BOT_TRACE = /보안봇|[sS]ecurity_?[bB]ot|\b(?:bot|Bot|BOT)(?:[A-Z_-]|\b)|[a-z]Bot(?:[A-Z]|\b)/
+
+function cutBot(rel, text) {
+  let out = text
+  for (const [start, end, put, inclusiveEnd] of BOT_CUTS[rel]) {
+    const i = out.indexOf(start)
+    if (i < 0 || out.indexOf(start, i + 1) >= 0) throw new Error(`보안봇 제외 앵커를 1곳에서 찾지 못했습니다(${rel}): ${start.slice(0, 60)} — 원본이 바뀌었습니다.`)
+    const stop = inclusiveEnd ?? end
+    let j = i + start.length
+    if (stop !== null) {
+      j = out.indexOf(stop, j)
+      if (j < 0) throw new Error(`보안봇 제외 끝 앵커를 찾지 못했습니다(${rel}): ${stop.slice(0, 60)} — 원본이 바뀌었습니다.`)
+      if (inclusiveEnd) j += inclusiveEnd.length
+    }
+    out = out.slice(0, i) + put + out.slice(j)
+  }
+  const left = out.split('\n').findIndex((l) => BOT_TRACE.test(l))
+  if (left >= 0) throw new Error(`보안봇 흔적이 남았습니다(${rel}:${left + 1}): ${out.split('\n')[left].trim().slice(0, 120)}`)
+  return out
+}
 
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex')
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf-8')
@@ -66,7 +151,7 @@ function slice(text, start, end, label) {
 
 /** @type {Map<string, {group:string, content:Buffer, source:string, target:'files'|'sql'|'templates', rel?:string}>} */
 const out = new Map()
-for (const [rel, group] of FILE_LIST) out.set(rel, { group, content: fs.readFileSync(path.join(ROOT, rel)), source: rel, target: 'files' })
+for (const [rel, group] of FILE_LIST) out.set(rel, { group, content: rel in BOT_CUTS ? Buffer.from(cutBot(rel, read(rel)), 'utf-8') : fs.readFileSync(path.join(ROOT, rel)), source: rel, target: 'files' })
 
 // ① 001 — 감사로그 블록 제외
 {
@@ -141,6 +226,121 @@ for (const [rel, group] of FILE_LIST) out.set(rel, { group, content: fs.readFile
     '',
   ].join('\n')
   out.set('003_rate_limit.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: `${SQL_LIMITS_SRC} + ${SQL_SWITCH_SRC}`, target: 'sql' })
+}
+
+// ⑤ 004 — 대시보드 조회(#906 본문 + #913 본문의 크레이지샷 표 조회를 빈 값으로)
+{
+  const top = slice(read(SQL_TOP_IPS_SRC), 'CREATE OR REPLACE FUNCTION public.cms_security_top_ips', null, '906 본문').trimEnd()
+  let profile = slice(read(SQL_PROFILE_SRC), 'CREATE OR REPLACE FUNCTION public.cms_security_ip_profile', null, '913 본문').trimEnd()
+  const swap = (re, put, label) => {
+    if ((profile.match(new RegExp(re, 'g')) ?? []).length !== 1) throw new Error(`913 본문에서 ${label} 조회를 1곳에서 찾지 못했습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+    profile = profile.replace(re, put)
+  }
+  for (const by of ['blocked_by', 'released_by']) swap(new RegExp(`'${by}', \\(SELECT u\\.full_name FROM public\\.user_profiles u WHERE u\\.user_id = b\\.${by} LIMIT 1\\)`), `'${by}', NULL::text /* [호스트] 관리자 이름 */`, by)
+  for (const [key, table, empty] of [['staff_logins', 'cms_login_logs l', '0'], ['staff_login_last', 'cms_login_logs l', 'NULL::timestamptz'], ['staff_failures', 'cms_login_failures f', '0']]) {
+    swap(new RegExp(`'${key}', \\(SELECT [^\\n]*FROM public\\.${table} WHERE [^\\n]*\\),\\n`), `'${key}', ${empty}, -- [호스트] 관리자 로그인 기록\n`, key)
+  }
+  if (/user_profiles|cms_login/.test(profile)) throw new Error('913 본문에 크레이지샷 표 조회가 남았습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 004: 관제 대시보드 조회 2종 — 키트 생성기가 원본 #906·#913 에서 모은 파일. 새 표·새 컬럼 없음, 읽기 전용 함수만.',
+    '--',
+    '--   1) cms_security_top_ips     — 위험 접속지를 쪽 단위로(정렬 기준 선택). 없으면 대시보드는 집계 함수의 상위 15곳만 보여준다.',
+    '--   2) cms_security_ip_profile  — 접속지 하나의 행위 기록(최근 200건, 누적 점수 포함)·차단 이력·로그인 흔적(건수만).',
+    '--        회원 로그인 흔적은 Supabase 표준 표(auth.sessions·auth.users)에서 세므로 그대로 동작한다.',
+    "--        [호스트] 표시 5곳(관리자 이름 2·관리자 로그인 기록 3)은 빈 값이다 — 원본은 크레이지샷 관리자 표를 읽는다.",
+    "--        채우지 않으면 관리자가 쓰는 접속지도 화면에 '정상 사용자가 섞여 있을 수 있음' 으로 표시되지 않는다(HOST_TODO §3).",
+    '--   서버(service_role) 전용.',
+    '--',
+    '-- 적용 순서: 001 → 002 → 003 → 004 (스테이징 먼저). 대시보드(cms 그룹)를 쓰지 않으면 생략해도 된다.',
+    '-- 롤백: sql-tools/rollback.sql',
+    '',
+    '-- 1) 위험 접속지 쪽 단위 조회 -----------------------------------------------------------------------------------------',
+    top,
+    '',
+    '-- 2) 접속지 행위 기록 -------------------------------------------------------------------------------------------------',
+    profile,
+    '',
+  ].join('\n')
+  out.set('004_console_queries.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: `${SQL_TOP_IPS_SRC} + ${SQL_PROFILE_SRC}`, target: 'sql' })
+}
+
+// ⑦ 005 — 함정 주소·방문 요약 수집·탐지 기록 학습(#926 본문 그대로)
+{
+  const learning = slice(read(SQL_LEARNING_SRC), 'CREATE TABLE IF NOT EXISTS public.security_learning_settings', null, '926 본문').trimEnd()
+  for (const must of ['security_visit_summaries', 'security_learn_daily', 'security_learn_models', 'FUNCTION public.security_visit_merge', 'FUNCTION public.security_learning_cleanup', 'GRANT EXECUTE ON FUNCTION public.security_visit_merge']) {
+    if (!learning.includes(must)) throw new Error(`926 본문에 ${must} 가 없습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+  }
+  if (/user_profiles|cms_/.test(learning)) throw new Error('926 본문에 크레이지샷 표 조회가 있습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 005: 함정 주소 스위치 + 방문 요약 수집 + 탐지 기록 학습 — 키트 생성기가 원본 #926 에서 옮긴 파일(본문 그대로).',
+    '--',
+    '--   1) security_learning_settings — 스위치 3개(함정 주소 / 방문 요약 수집 / 탐지 기록 학습). 이 파일을 적용하면 셋 다 켜진다.',
+    '--        이 표가 없어도 관제는 그대로 돈다(코드 기본값: 함정 켜짐 · 수집 꺼짐 · 학습 꺼짐).',
+    '--   2) security_visit_summaries   — 방문자(접속지의 키 있는 해시)·5분 묶음별 숫자 요약. 주소·검색어·기기 정보 원문은 없다. 14일 보관.',
+    '--   3) security_learn_daily       — 탐지 기록을 방문자·날짜별로 줄인 요약 + 정답(차단 유지=공격 / 관리자가 푼 차단=정상 후보 / 그 밖=미확정). 90일 보관.',
+    '--   4) security_learn_models      — 매일 배운 징후별 비중(하루 1줄). 차단 판단에는 쓰지 않는 참고 점수용. 180일 보관.',
+    '--   5) security_visit_merge       — 서버 여러 대가 보낸 증가분을 같은 (방문자, 묶음)에 더한다.',
+    '--   6) security_learning_cleanup  — 보관 기간이 지난 줄을 지운다(매일 정기 작업이 부른다).',
+    '--   서버(service_role) 전용 — RLS 켜고 정책 0건, anon·authenticated·PUBLIC 권한 없음.',
+    '--',
+    '-- 적용 순서: 001 → 002 → 003 → (004) → 005 (스테이징 먼저). 005 없이 코드만 올려도 오류는 나지 않는다(수집·학습이 꺼진 채로 돈다).',
+    '-- 롤백: sql-tools/rollback.sql',
+    '',
+    learning,
+    '',
+  ].join('\n')
+  out.set('005_learning.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_LEARNING_SRC, target: 'sql' })
+}
+
+// ⑧ 006 — 행동 판별 결과·대응 단계·차단 단계 승인(#927 본문 그대로)
+{
+  const response = slice(read(SQL_RESPONSE_SRC), 'ALTER TABLE public.security_learning_settings\n  ADD COLUMN IF NOT EXISTS respond_enabled', null, '927 본문').trimEnd()
+  for (const must of ['response_mode', 'block_approved_check', 'FUNCTION public.security_learning_set_mode', 'APPROVAL_REQUIRED', 'GRANT EXECUTE ON FUNCTION public.security_learning_set_mode', 'FUNCTION public.security_visit_merge']) {
+    if (!response.includes(must)) throw new Error(`927 본문에 ${must} 가 없습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+  }
+  if (/user_profiles|cms_/.test(response)) throw new Error('927 본문에 크레이지샷 표 조회가 있습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 006: 행동 판별 결과 + 대응 단계(관찰만 → 속도 제한 → 자동 차단) + 차단 단계 승인 — 키트 생성기가 원본 #927 에서 옮긴 파일(본문 그대로).',
+    '--',
+    '--   1) security_learning_settings 에 대응 단계 칸 추가 — respond_enabled(자동 조정 스위치) · response_mode(observe 기본 / soft / block) · 승인 요청·승인 기록.',
+    '--   2) security_learn_models 에 행동 판별 결과 칸 추가 — behavior · behavior_status · readiness.',
+    '--   3) security_learning_set_mode — 대응 단계 변경의 유일한 길. 승인자 없이는 observe ↔ soft 와 승인 요청 표시만 된다.',
+    '--        block 은 승인자(p_by) + 승인 요청 표시가 있을 때만. 승인 기록 없는 block 은 표 제약이 막는다.',
+    '--   4) security_visit_merge 보정 — 처음 저장하는 줄에도 숫자 상한, 이동 횟수 칸 정리.',
+    '--   서버(service_role) 전용.',
+    '--',
+    '-- 적용 순서: 005 다음(스테이징 먼저). 006 없이 코드만 올려도 오류는 나지 않는다(대응 단계는 관찰만으로 돈다).',
+    '-- 롤백: sql-tools/rollback.sql',
+    '',
+    response,
+    '',
+  ].join('\n')
+  out.set('006_learned_response.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_RESPONSE_SRC, target: 'sql' })
+}
+
+// ⑨ 007 — 콘솔 조치: 접속지 조치(속도만 제한·정상으로 표시)·비상 방어·이전 학습으로 되돌리기(#928 본문 그대로)
+{
+  const controls = slice(read(SQL_CONTROLS_SRC), 'CREATE TABLE IF NOT EXISTS public.security_ip_controls', null, '928 본문').trimEnd()
+  for (const must of ['security_ip_controls_active_idx', 'emergency_until', 'retired_at', 'FUNCTION public.security_ip_control_set', 'FUNCTION public.security_ip_control_release', 'FUNCTION public.security_emergency_set', 'FUNCTION public.security_learning_rollback', 'GRANT EXECUTE ON FUNCTION public.security_learning_rollback']) {
+    if (!controls.includes(must)) throw new Error(`928 본문에 ${must} 가 없습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+  }
+  if (/user_profiles|cms_/.test(controls)) throw new Error('928 본문에 크레이지샷 표 조회가 있습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 007: 콘솔 조치 — 키트 생성기가 원본 #928 에서 옮긴 파일(본문 그대로).',
+    '--',
+    '--   1) security_ip_controls — 접속지 조치(throttle: 속도만 제한 / normal: 정상으로 표시). 접속지당 유효 1건, 기간이 지나면 저절로 끝난다.',
+    '--   2) security_learning_settings.emergency_until — 비상 방어가 꺼지는 시각(최대 120분).',
+    '--   3) security_learn_models.retired_at — 되돌린(내려놓은) 학습 결과 표시.',
+    '--   4) 함수 4개 — security_ip_control_set · security_ip_control_release · security_emergency_set · security_learning_rollback.',
+    '--   서버(service_role) 전용.',
+    '--',
+    '-- 적용 순서: 006 다음(스테이징 먼저). 007 없이 코드만 올려도 오류는 나지 않는다(조치 없음·비상 방어 꺼짐으로 돌고, 콘솔의 새 버튼은 숨는다).',
+    '-- 롤백: sql-tools/rollback.sql',
+    '',
+    controls,
+    '',
+  ].join('\n')
+  out.set('007_console_controls.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_CONTROLS_SRC, target: 'sql' })
 }
 
 // ④ templates/ — 키트에서 직접 관리(생성하지 않고 해시만 싣는다)

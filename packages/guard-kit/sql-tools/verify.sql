@@ -1,14 +1,17 @@
 -- verify.sql — 보안 관제 키트 DB 점검(읽기 전용 · 아무것도 바꾸지 않는다)
 --
--- sql/001 → 002 → 003 을 적용한 뒤 스테이징·운영에서 각각 실행한다. 모든 행의 ok 가 true 여야 한다.
+-- sql/001 → 002 → 003 → 004 → 005 → 006 → 007 을 적용한 뒤 스테이징·운영에서 각각 실행한다. 모든 행의 ok 가 true 여야 한다.
 -- false 인 행이 있으면 detail 을 보고 고친 뒤 다시 실행한다(해결 방법: docs/INTEGRATION_GUIDE.md §4-3).
--- 점검하는 것: ① 표 6개 존재·RLS 켜짐·정책 0건 ② 브라우저 역할(anon·authenticated)에 표·함수·시퀀스 권한 없음
---             ③ 서버 역할(service_role)에 권한 있음 ④ 함수 8개 존재·SECURITY DEFINER·search_path 고정 ⑤ 설정 행·컬럼 ⑥ 수신자 함수 교체 여부
+-- 점검하는 것: ① 표 11개 존재·RLS 켜짐·정책 0건 ② 브라우저 역할(anon·authenticated)에 표·함수·시퀀스 권한 없음
+--             ③ 서버 역할(service_role)에 권한 있음 ④ 함수 16개 존재·SECURITY DEFINER·search_path 고정 ⑤ 설정 행·컬럼 ⑥ 수신자 함수 교체 여부
 
 WITH
 t(name) AS (VALUES
   ('security_events'), ('security_blocked_ips'), ('security_guard_settings'),
-  ('security_alert_logs'), ('security_alert_deliveries'), ('security_rate_limits')),
+  ('security_alert_logs'), ('security_alert_deliveries'), ('security_rate_limits'),
+  ('security_learning_settings'), ('security_visit_summaries'), ('security_learn_daily'), ('security_learn_models'), -- 005
+  ('security_ip_controls')), -- 007 (생략했으면 이 표·아래 함수 4개·시퀀스 1개 행은 false 가 정상)
+  -- 005 (생략했으면 이 4개 표·아래 함수 2개·시퀀스 1개 행은 false 가 정상)
 f(sig) AS (VALUES
   ('public.security_block_ip(text,text,text,integer,integer,uuid)'),
   ('public.security_unblock_ip(text,uuid)'),
@@ -17,9 +20,18 @@ f(sig) AS (VALUES
   ('public.security_events_cleanup(integer)'),
   ('public.security_alert_claim(text,text,text,text,text,integer,integer)'),
   ('public.security_alert_recipients()'),
-  ('public.security_rate_take(text,text,integer,integer)')),
+  ('public.security_rate_take(text,text,integer,integer)'),
+  ('public.cms_security_top_ips(integer,integer,integer,text,boolean)'), -- 004 (대시보드를 쓰지 않아 004 를 생략했으면 이 두 함수의 6행은 false 가 정상)
+  ('public.cms_security_ip_profile(text)'),
+  ('public.security_visit_merge(jsonb)'), -- 005
+  ('public.security_learning_cleanup(integer,integer,integer)'),
+  ('public.security_learning_set_mode(text,text,uuid,boolean)'), -- 006 (생략했으면 이 함수의 3행은 false 가 정상)
+  ('public.security_ip_control_set(text,text,integer,text,uuid)'), -- 007
+  ('public.security_ip_control_release(text,uuid)'),
+  ('public.security_emergency_set(integer,uuid)'),
+  ('public.security_learning_rollback(uuid)')),
 s(name) AS (VALUES
-  ('security_events_id_seq'), ('security_blocked_ips_id_seq'), ('security_alert_logs_id_seq'), ('security_alert_deliveries_id_seq')),
+  ('security_events_id_seq'), ('security_blocked_ips_id_seq'), ('security_alert_logs_id_seq'), ('security_alert_deliveries_id_seq'), ('security_learn_models_id_seq'), ('security_ip_controls_id_seq')),
 c(name) AS (VALUES
   ('enabled'), ('auto_block'), ('block_threshold'), ('window_minutes'), ('block_minutes'), ('allow_ips'),
   ('alert_enabled'), ('alert_push'), ('alert_sms'), ('alert_cooldown_minutes'), ('rate_limit_enabled')),
@@ -64,6 +76,11 @@ checks AS (
   SELECT 51, '설정 행(id=1) 1개',
          to_regclass('public.security_guard_settings') IS NOT NULL
          AND (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.security_guard_settings WHERE id = 1', false, true, '')))[1]::text = '1', NULL
+  UNION ALL
+  SELECT 52, '학습 스위치 행(id=1) 1개 (005)',
+         to_regclass('public.security_learning_settings') IS NOT NULL
+         AND (xpath('/row/n/text()', query_to_xml('SELECT count(*) AS n FROM public.security_learning_settings WHERE id = 1', false, true, '')))[1]::text = '1',
+         '005 를 생략했으면 false 가 정상'
   -- ⑥ 수신자 함수
   UNION ALL
   SELECT 60, '경보 수신자 함수를 호스트 관리자 표에 맞게 교체함',

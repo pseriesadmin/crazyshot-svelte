@@ -109,10 +109,11 @@ const relKit = path.relative(process.cwd(), KIT_DIR) || '.'
 const doctorPath = path.join(relKit.startsWith('..' + path.sep + '..' + path.sep + '..') ? KIT_DIR : relKit, 'doctor.mjs')
 log(`
 다음 순서 (자세한 절차: docs/INTEGRATION_GUIDE.md)
-  ① DB: sql/001 → 002 → 003 을 스테이징에 먼저 적용 → sql-tools/verify.sql 로 권한 확인 → 운영
+  ① DB: sql/001 → 002 → 003 → 004 → 005 → 006 을 스테이징에 먼저 적용 → sql-tools/verify.sql 로 권한 확인 → 운영
   ② 수신자: sql-tools/recipients.example.sql 을 호스트 관리자 표에 맞게 고쳐 적용(안 하면 경보 수신자 0명)
   ③ 어댑터: ${ADAPTER_PATH} 의 GUARD_KIT_TODO 4곳
   ④ hooks: src/hooks.server.ts 에 guardHandle 을 맨 앞에 연결(sequence)
   ⑤ 라우트: 로그인 실패·AI 채팅·인증번호 발송에 integrations.ts 헬퍼 연결
-  ⑥ 크론: vercel.json 에 /api/cron/security-cleanup 등록 + CRON_SECRET
+  ⑥ 크론: vercel.json 에 /api/cron/security-cleanup · /api/cron/security-learn 등록 + CRON_SECRET
+  ⑥-2 함정 주소: static/robots.txt 에 함정 주소 3개를 Disallow 로 추가(HOST_TODO §5)
   ⑦ 점검: node ${doctorPath} ${path.relative(process.cwd(), root) || '.'}`)

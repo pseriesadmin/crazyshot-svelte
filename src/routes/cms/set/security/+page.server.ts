@@ -3,7 +3,7 @@
 // 데이터는 서버 전용 표·함수(service_role)로만 읽고 쓴다(브라우저 직접 조회 없음).
 import { fail, redirect } from '@sveltejs/kit'
 import { getGuardAdmin, guard, guardAlerter } from '$lib/server/guard/instance'
-import { blockIp, fetchActiveBlocks, fetchSettings, isPrivateIp, normalizeIp, parseIpList, unblockIp, type AlertSettings, type AlertStatus, type BlockedEntry, type GuardSettings } from '$lib/server/guard'
+import { blockIp, fetchActiveBlocks, fetchActiveControls, fetchEmergencyUntil, fetchSettings, isPrivateIp, normalizeIp, parseIpList, releaseIpControl, rollbackLearning, setEmergency, setIpControl, unblockIp, type AlertSettings, type AlertStatus, type BlockedEntry, type GuardSettings, type IpControl } from '$lib/server/guard'
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { requireTrueSuperadmin } from '$lib/server/requireTrueSuperadmin'
@@ -12,6 +12,7 @@ import { parseAction, type BotAction, type BotArea } from '$lib/server/securityB
 import { fetchBotSettings, runSecurityBot } from '$lib/server/securityBot/run'
 import { ROLE_LEVEL, getRoleLevel, hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import type { DetectionRow, IpProfile } from '$lib/utils/securityIpProfile'
+import { learningStatus, type LearnModelRow, type LearningStatus } from '$lib/utils/securityConsole'
 import type { Actions, PageServerLoad } from './$types'
 
 export interface TopIpRow { ip: string; events: number; score: number; last_at: string; categories: string[]; blocked: boolean }
@@ -151,6 +152,46 @@ async function loadBotPanel(admin: NonNullable<ReturnType<typeof getGuardAdmin>>
 const PAGE_SIZE = 10
 type GuardAdmin = NonNullable<ReturnType<typeof getGuardAdmin>>
 
+/** 콘솔 구역(평소와 비교·학습 현황) 자료 — 읽기 전용. 학습 표가 아직 없는 환경이면 learning 만 null */
+export interface ConsolePanel {
+  /** 최근 14일의 시간 단위 탐지 건수 */
+  timeline: Array<{ bucket: string; events: number }>
+  learning: LearningStatus | null
+  /** 지금 유효한 접속지 조치 — 조치 기능을 쓸 수 없는 DB(#928 전)면 null */
+  controls: IpControl[] | null
+  /** 비상 방어가 꺼지는 시각 — 꺼져 있으면 null */
+  emergencyUntil: string | null
+}
+
+const CONTROL_THROTTLE_MINUTES = 60
+const CONTROL_NORMAL_MINUTES = 30 * 24 * 60
+const EMERGENCY_MINUTES = 30
+/** 핵심 조회와 분리 — 실패하면 null → 콘솔의 그래프·학습 현황만 숨고 나머지 화면은 그대로 */
+async function loadConsolePanel(admin: NonNullable<ReturnType<typeof getGuardAdmin>>): Promise<ConsolePanel | null> {
+  try {
+    const models = (cols: string) => admin.from('security_learn_models').select(cols).order('day', { ascending: false }).limit(14)
+    const [summaryRes, settingsRes, modelsFull, controls, emergency] = await Promise.all([
+      admin.rpc('cms_security_summary', { p_hours: 336 }),
+      admin.from('security_learning_settings').select('respond_enabled,response_mode').eq('id', 1).maybeSingle(),
+      models('day,status,behavior_status,behavior,readiness,retired_at'),
+      // 조치 표·비상 방어 칸이 아직 없는 DB(#928 전)에서는 null — 화면의 새 버튼이 숨는다
+      (async () => fetchActiveControls(admin))().catch(() => null),
+      (async () => fetchEmergencyUntil(admin))().catch(() => null),
+    ])
+    const modelsRes = modelsFull.error ? await models('day,status,behavior_status,behavior,readiness') : modelsFull
+    if (summaryRes.error) return null
+    const raw = (summaryRes.data as { timeline?: unknown } | null)?.timeline
+    const timeline = Array.isArray(raw) ? raw.map((t: { bucket?: unknown; events?: unknown }) => ({ bucket: String(t?.bucket ?? ''), events: Number(t?.events ?? 0) })) : []
+    const learning = settingsRes.error || modelsRes.error
+      ? null
+      : learningStatus(settingsRes.data as { respond_enabled?: unknown; response_mode?: unknown } | null, (modelsRes.data ?? []) as unknown[] as LearnModelRow[], Date.now())
+    const ready = controls !== null && emergency !== null && !modelsFull.error
+    return { timeline, learning, controls: ready ? controls : null, emergencyUntil: ready && emergency ? new Date(emergency).toISOString() : null }
+  } catch {
+    return null
+  }
+}
+
 const IP_SORT_KEYS = ['score', 'events', 'last_at', 'ip'] as const
 const EVENT_SORT_KEYS = ['created_at', 'ip_address', 'category', 'signature', 'severity', 'path'] as const
 export type IpSortKey = (typeof IP_SORT_KEYS)[number]
@@ -242,14 +283,15 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const canManage = getRoleLevel(cmsRole) === ROLE_LEVEL.superadmin
   const ipSort = parseSort(url.searchParams.get('ipSort'), IP_SORT_KEYS)
   const evSort = parseSort(url.searchParams.get('evSort'), EVENT_SORT_KEYS)
-  const empty = { hours, canManage, ipSort, evSort, summary: EMPTY_SUMMARY, blocks: [] as BlockRow[], topIps: toPaged<TopIpRow>([], 0, 1), events: toPaged<RecentEvent>([], 0, 1), settings: null as GuardSettings | null, rateLimitEnabled: true, alert: null as AlertPanel | null, bot: null as BotPanel | null, loadError: null as string | null }
+  const empty = { hours, canManage, ipSort, evSort, summary: EMPTY_SUMMARY, blocks: [] as BlockRow[], topIps: toPaged<TopIpRow>([], 0, 1), events: toPaged<RecentEvent>([], 0, 1), settings: null as GuardSettings | null, rateLimitEnabled: true, respondEnabled: null as boolean | null, alert: null as AlertPanel | null, console: null as ConsolePanel | null, bot: null as BotPanel | null, loadError: null as string | null }
 
   const admin = getGuardAdmin()
   if (!admin) return { ...empty, loadError: '서버 설정 오류입니다.' }
   try {
     const alertPromise = loadAlertPanel(admin)
     const botPromise = loadBotPanel(admin)
-    const [summaryRes, blocks, settings, events, rateRes, topIps] = await Promise.all([
+    const consolePromise = loadConsolePanel(admin)
+    const [summaryRes, blocks, settings, events, rateRes, topIps, respondRes] = await Promise.all([
       admin.rpc('cms_security_summary', { p_hours: hours }),
       loadBlocks(admin),
       fetchSettings(admin),
@@ -257,7 +299,10 @@ export const load: PageServerLoad = async ({ parent, url }) => {
       // 횟수 제한 스위치(Migration #901) — 관제 코어(이식 키트)의 설정 조회와 분리해 읽는다. 못 읽으면 켜진 것으로 표시한다.
       admin.from('security_guard_settings').select('rate_limit_enabled').eq('id', 1).maybeSingle(),
       loadTopIps(admin, hours, parsePage(url.searchParams.get('ipPage')), ipSort),
+      // 학습 자동 대응 스위치(Migration #927) — 칸이 없거나 못 읽으면 null → 화면에서 그 칸만 숨는다
+      admin.from('security_learning_settings').select('respond_enabled').eq('id', 1).maybeSingle(),
     ])
+    const respondRaw = respondRes.error ? null : (respondRes.data as { respond_enabled?: unknown } | null)?.respond_enabled
     if (summaryRes.error) throw new Error(summaryRes.error.message)
     const summary: SecuritySummary = { ...EMPTY_SUMMARY, ...(summaryRes.data as Partial<SecuritySummary>) }
     await applyAppCounts(admin, summary, hours)
@@ -268,9 +313,11 @@ export const load: PageServerLoad = async ({ parent, url }) => {
       blocks,
       settings,
       rateLimitEnabled: (rateRes.data as { rate_limit_enabled: boolean } | null)?.rate_limit_enabled ?? true,
+      respondEnabled: typeof respondRaw === 'boolean' ? respondRaw : null,
       events,
       alert: await alertPromise,
       bot: await botPromise,
+      console: await consolePromise,
     }
   } catch (err) {
     console.error('[cms/set/security] 조회 실패:', err instanceof Error ? err.message : 'unknown')
@@ -513,6 +560,86 @@ export const actions: Actions = {
     return { ok: true, message: `${ip} 차단 기간을 바꿨습니다.` }
   },
 
+  /** 접속지 조치(#928) — throttle: 1시간 동안 속도만 제한 · normal: 30일 동안 정상으로 표시(학습 대응에서 빼고 매일 학습에 반영) */
+  ipControl: async ({ request, locals, getClientAddress }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const form = await request.formData()
+    const ip = normalizeIp(String(form.get('ip') ?? ''))
+    const kind = String(form.get('kind') ?? '')
+    if (!ip) return fail(400, { error: 'IP 주소 형식이 올바르지 않습니다.' })
+    if (kind !== 'throttle' && kind !== 'normal') return fail(400, { error: '조치 종류가 올바르지 않습니다.' })
+    if (isPrivateIp(ip)) return fail(400, { error: '내부·로컬 주소에는 조치를 걸 수 없습니다.' })
+    if (kind === 'throttle') {
+      let myIp = ''
+      try { myIp = normalizeIp(getClientAddress()) } catch { /* dev */ }
+      if (ip === myIp) return fail(400, { error: '지금 접속 중인 내 IP에는 속도 제한을 걸 수 없습니다.' })
+    }
+    const minutes = kind === 'throttle' ? CONTROL_THROTTLE_MINUTES : CONTROL_NORMAL_MINUTES
+    let until: number
+    try {
+      until = await setIpControl(g.admin, { ip, kind, minutes, reason: kind === 'throttle' ? '사건 카드에서 속도 제한' : '사건 카드에서 정상으로 표시', by: g.actorId })
+    } catch (err) {
+      console.error('[cms/set/security] 접속지 조치 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: '처리하지 못했습니다.' })
+    }
+    guard.markControl(ip, kind, until)
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'ip_control', ip, kind, minutes } })
+    return { ok: true, message: kind === 'throttle' ? `${ip} 접속지의 속도를 1시간 동안 제한합니다.` : `${ip} 접속지를 정상으로 표시했습니다.` }
+  },
+
+  ipControlRelease: async ({ request, locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const form = await request.formData()
+    const ip = normalizeIp(String(form.get('ip') ?? ''))
+    if (!ip) return fail(400, { error: 'IP 주소 형식이 올바르지 않습니다.' })
+    try {
+      await releaseIpControl(g.admin, ip, g.actorId)
+    } catch (err) {
+      console.error('[cms/set/security] 접속지 조치 해제 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: '되돌리지 못했습니다.' })
+    }
+    guard.markControl(ip, null)
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'ip_control_release', ip } })
+    return { ok: true, message: `${ip} 접속지의 조치를 되돌렸습니다.` }
+  },
+
+  /** 비상 방어(#928) — 30분 동안 자동 차단 기준을 절반으로 낮추고 징후가 잡힌 접속지의 속도를 제한한다. 시간이 지나면 저절로 꺼진다 */
+  emergency: async ({ request, locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const on = String((await request.formData()).get('on') ?? '') === '1'
+    let until: number
+    try {
+      until = await setEmergency(g.admin, on ? EMERGENCY_MINUTES : 0, g.actorId)
+    } catch (err) {
+      console.error('[cms/set/security] 비상 방어 전환 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: on ? '비상 방어를 켜지 못했습니다.' : '비상 방어를 끄지 못했습니다.' })
+    }
+    guard.setEmergencyUntil(until)
+    guard.invalidateState()
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'emergency', on, minutes: on ? EMERGENCY_MINUTES : 0 } })
+    return { ok: true, message: on ? `비상 방어를 ${EMERGENCY_MINUTES}분 동안 켰습니다.` : '비상 방어를 껐습니다.' }
+  },
+
+  /** 이전 학습으로 되돌리기(#928) — 가장 최근 학습 결과를 내려놓고 대응 단계를 '관찰만'으로 내린다 */
+  learnRollback: async ({ locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    let result: Awaited<ReturnType<typeof rollbackLearning>>
+    try {
+      result = await rollbackLearning(g.admin, g.actorId)
+    } catch (err) {
+      console.error('[cms/set/security] 학습 되돌리기 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: '되돌리지 못했습니다.' })
+    }
+    if ('error' in result) return fail(409, { error: '되돌릴 이전 학습 결과가 없습니다.' })
+    guard.invalidateState()
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'learn_rollback', day: result.day } })
+    return { ok: true, message: '이전 학습 결과로 되돌렸습니다. 대응 단계는 관찰만으로 내려갑니다.' }
+  },
+
   unblock: async ({ request, locals }) => {
     const g = await gate(locals)
     if ('error' in g) return fail(403, { error: g.error })
@@ -556,14 +683,31 @@ export const actions: Actions = {
       updated_at: new Date().toISOString(),
       updated_by: g.actorId,
     }
-    const before = await fetchSettings(g.admin).catch(() => null)
+    // 학습 자동 대응 스위치 — 끄면 저장된 단계와 무관하게 '관찰만'(속도 제한·승인된 차단 모두 멈춘다). 단계 자체는 매일 학습이 내린다
+    const respond = form.has('respond_field') ? { respond_enabled: form.get('respond_enabled') === 'on' } : null
+    const [before, respondBefore] = await Promise.all([
+      fetchSettings(g.admin).catch(() => null),
+      respond ? g.admin.from('security_learning_settings').select('respond_enabled').eq('id', 1).maybeSingle() : null,
+    ])
+    const respondWas = respondBefore && !respondBefore.error ? (respondBefore.data as { respond_enabled?: unknown } | null)?.respond_enabled : undefined
     const { error } = await g.admin.from('security_guard_settings').update(row).eq('id', 1)
     if (error) {
       console.error('[cms/set/security] 설정 저장 실패:', error.message)
       return fail(500, { error: '설정을 저장하지 못했습니다.' })
     }
+    const respondRes = respond ? await g.admin.from('security_learning_settings').update({ ...respond, updated_at: row.updated_at, updated_by: g.actorId }).eq('id', 1) : null
+    const respondFailed = Boolean(respondRes?.error)
     guard.invalidateState()
-    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, beforeValue: before as unknown as Record<string, unknown> | null, afterValue: { action: 'settings', ...row } })
+    // 방어 설정은 이미 바뀌었으므로 스위치 저장이 실패해도 변경 기록은 남긴다
+    await insertCmsAdminAuditLog(g.admin, {
+      actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null,
+      beforeValue: before ? { ...before, ...(typeof respondWas === 'boolean' ? { respond_enabled: respondWas } : {}) } : null,
+      afterValue: { action: 'settings', ...row, ...(respond ? (respondFailed ? { respond_saved: false } : respond) : {}) },
+    })
+    if (respondFailed) {
+      console.error('[cms/set/security] 학습 자동 대응 스위치 저장 실패:', respondRes?.error?.message)
+      return fail(500, { error: '학습 자동 대응 설정을 저장하지 못했습니다. 다른 설정은 저장됐습니다.' })
+    }
     return { ok: true, message: '보안 설정을 저장했습니다. 최대 30초 안에 반영됩니다.' }
   },
 

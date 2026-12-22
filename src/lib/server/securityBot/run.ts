@@ -3,6 +3,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { normalizeIp } from '$lib/server/guard/ip'
 import { fetchSettings } from '$lib/server/guard/store'
+import { fetchLatestReadiness, fetchLearningSettings } from '$lib/server/guard/learner/store'
 import type { AlertNotice, AlertOutcome } from '$lib/server/guard/alert'
 import { BOT_AREAS, evaluate, type BotArea, type BotBaseline, type BotHistoryEntry, type BotSnapshots } from './checks'
 
@@ -19,6 +20,12 @@ export async function fetchStaffIps(admin: SupabaseClient): Promise<string[]> {
   const { data, error } = await admin.from('cms_login_logs').select('ip_address').gte('logged_in_at', since).order('logged_in_at', { ascending: false }).limit(1000)
   if (error) throw new Error(error.message)
   return [...new Set(((data ?? []) as Array<{ ip_address: string | null }>).map((r) => normalizeIp(r.ip_address)).filter(Boolean))]
+}
+
+/** 차단 단계 승인 조건이 지금도 맞는가 — 가장 최근 매일 판단(2일 이내)이 승인 요청을 유지하고 있을 때만 true */
+export async function learnedBlockReady(admin: SupabaseClient, now = Date.now()): Promise<boolean> {
+  const r = await fetchLatestReadiness(admin)
+  return r !== null && r.requestBlock && now - Date.parse(`${r.day}T00:00:00.000Z`) <= 3 * 86_400_000
 }
 
 export async function fetchBotSettings(admin: SupabaseClient): Promise<BotSettings> {
@@ -71,12 +78,14 @@ export async function runSecurityBot(
   try {
     const now = Date.now()
     const snapshots: BotSnapshots = { db: null, traffic: null, service: null, guard: null }
-    const [results, customer, history, staffIps, guardSettings] = await Promise.all([
+    const [results, customer, history, staffIps, guardSettings, learning] = await Promise.all([
       Promise.all(BOT_AREAS.map((area) => admin.rpc('security_bot_snapshot', { p_area: area }))),
       admin.rpc('security_bot_customer_guard'),
       fetchHistory(admin),
       fetchStaffIps(admin),
       fetchSettings(admin),
+      // 학습 대응 단계 — 읽지 못해도 점검은 계속한다
+      Promise.all([fetchLearningSettings(admin), learnedBlockReady(admin)]).then(([s, ready]) => ({ mode: s.mode, blockRequestedAt: s.blockRequestedAt, ready })).catch(() => null),
     ])
     const failed: BotArea[] = []
     BOT_AREAS.forEach((area, i) => {
@@ -90,7 +99,7 @@ export async function runSecurityBot(
       }
     })
 
-    const { findings, baseline } = evaluate(snapshots, { now, history, baseline: settings.baseline, allowIps: guardSettings.allowIps, staffIps })
+    const { findings, baseline } = evaluate(snapshots, { now, history, baseline: settings.baseline, allowIps: guardSettings.allowIps, staffIps, learning })
     const tables = Object.fromEntries(Object.entries(snapshots.traffic?.tables ?? {}).map(([k, t]) => [k, { r: t.r, w: t.w }]))
     // 이력에는 비교에 쓰는 숫자만 남긴다(직원 이름은 남기지 않는다)
     const service = Object.fromEntries(Object.entries(snapshots.service ?? {}).filter(([, v]) => typeof v === 'number'))

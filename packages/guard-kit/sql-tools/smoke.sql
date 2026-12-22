@@ -31,6 +31,15 @@ BEGIN
   v_json := public.cms_security_summary(1);
   IF (v_json ->> 'total')::int < 2 OR NOT (v_json ? 'top_ips') THEN RAISE EXCEPTION 'guard-kit smoke: 집계 결과가 예상과 다름'; END IF;
 
+  --    쪽 단위 접속지 목록 · 접속지 행위 기록(004)
+  v_json := public.cms_security_top_ips(1, 1, 100, 'last_at', true);
+  IF (v_json ->> 'total')::int < 1 OR jsonb_array_length(v_json -> 'rows') < 1 THEN RAISE EXCEPTION 'guard-kit smoke: 접속지 목록이 비어 있음'; END IF;
+  v_json := public.cms_security_ip_profile(v_ip);
+  IF (v_json ->> 'total')::int <> 2 OR (v_json ->> 'score_sum')::int <> 70 OR (v_json ->> 'attack_count')::int <> 2
+     OR jsonb_array_length(v_json -> 'events') <> 2 OR jsonb_array_length(v_json -> 'blocks') <> 1 THEN
+    RAISE EXCEPTION 'guard-kit smoke: 접속지 행위 기록이 예상과 다름';
+  END IF;
+
   -- 4) 경보 선점 — 같은 키는 재경보 간격 안에 1회
   v_json := public.security_alert_claim('ip:smoke', '203.0.113.*', 'severe_event', 'injection', 'smoke_inj', 60, 1000);
   IF v_json IS NULL OR v_json ->> 'mode' NOT IN ('alert', 'summary') THEN RAISE EXCEPTION 'guard-kit smoke: 첫 경보 선점 실패'; END IF;

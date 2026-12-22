@@ -71,6 +71,10 @@
     {
       "path": "/api/cron/security-bot",
       "schedule": "5 * * * *"
+    },
+    {
+      "path": "/api/cron/security-learn",
+      "schedule": "20 18 * * *"
     }
   ]
 }

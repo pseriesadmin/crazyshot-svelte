@@ -1,7 +1,7 @@
 {
   "kit": "guard-kit",
-  "version": "1.2.0",
-  "baseCommit": "96596a92",
+  "version": "1.6.0",
+  "baseCommit": "54514f4a",
   "files": [
     {
       "path": "001_security_guard.sql",
@@ -25,18 +25,102 @@
       "sha256": "9a957aa5dfbe9128285a0d2537fdcfc1180c35c9274184bc102e24d0e70bfc33"
     },
     {
+      "path": "004_console_queries.sql",
+      "group": "sql",
+      "target": "sql",
+      "source": "supabase/migrations/20261215100000_906_security_top_ips_page.sql + supabase/migrations/20261216100000_913_security_ip_profile.sql",
+      "sha256": "0040b6fb9f43ba38b47a5b7c32974c81daacd03219f475115101d63b578c98b3"
+    },
+    {
+      "path": "005_learning.sql",
+      "group": "sql",
+      "target": "sql",
+      "source": "supabase/migrations/20261221130000_926_security_learning.sql",
+      "sha256": "c61a6983c39be5e69070efb214f3103d7f16c10d673dcc34a4ce30528c2aa1b4"
+    },
+    {
+      "path": "006_learned_response.sql",
+      "group": "sql",
+      "target": "sql",
+      "source": "supabase/migrations/20261221160000_927_security_learned_response.sql",
+      "sha256": "a4050c1b11d2cd2954408b80e07d168bcefd82ea7ab7deb67288cf884ad22165"
+    },
+    {
+      "path": "007_console_controls.sql",
+      "group": "sql",
+      "target": "sql",
+      "source": "supabase/migrations/20261222100000_928_security_console_controls.sql",
+      "sha256": "37aa24c2e0623194ee0b9c6d73d08da977efc64d611f8ffa5fdb7389b098c1f5"
+    },
+    {
       "path": "src/__tests__/server/guard/alert.test.ts",
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/alert.test.ts",
-      "sha256": "430b29075b87184448bce92a966502641cbb3610894d4500e04102015f99e82f"
+      "sha256": "aabdeb3cd6b7991e6fd2b72881cae95abb83a65594119355891bb026034b3d9a"
+    },
+    {
+      "path": "src/__tests__/server/guard/controls.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/controls.test.ts",
+      "sha256": "2d474cf621bdfaa3fe1cb8196ef6c2a25c97b88ec2fc1e4310fff2207b69c610"
+    },
+    {
+      "path": "src/__tests__/server/guard/decoy.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/decoy.test.ts",
+      "sha256": "47a132f83c3a45b49b79062eaae2ea54d32008145477fc9751d9bd5d14b41fd7"
     },
     {
       "path": "src/__tests__/server/guard/guard.test.ts",
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/guard.test.ts",
-      "sha256": "7dc46505214b2718136e6545fa25cc481a5432f1f572200c3092020c60735576"
+      "sha256": "b7e35ca6a42440a4b9f8a45afd2924180f5ada474cd1cffb73c24e96af93c142"
+    },
+    {
+      "path": "src/__tests__/server/guard/learner/behavior.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/learner/behavior.test.ts",
+      "sha256": "4cf2ed75f57f4c9125f109bd3381cf0d5e7f2d07102537eb871ec22dcda4ded2"
+    },
+    {
+      "path": "src/__tests__/server/guard/learner/eventLearning.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/learner/eventLearning.test.ts",
+      "sha256": "367809688fe2c50a712a8b94347b72eca6988438fd7c2f8255bbf97d1232eacc"
+    },
+    {
+      "path": "src/__tests__/server/guard/learner/features.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/learner/features.test.ts",
+      "sha256": "d93320d78beb04a187956a625d03c581455046d4f1484b11974ed5f6b0b67e71"
+    },
+    {
+      "path": "src/__tests__/server/guard/learner/response.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/learner/response.test.ts",
+      "sha256": "0a458a6050b5fb32ca3bac8db2cbfcee4d928ab862faaace0b516cac4aa42433"
+    },
+    {
+      "path": "src/__tests__/server/guard/learner/run.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/learner/run.test.ts",
+      "sha256": "b71c011e520026156bb8e7b1d6b16bd190a66340a302685b836beccc312ea027"
+    },
+    {
+      "path": "src/__tests__/server/guard/origin.test.ts",
+      "group": "tests",
+      "target": "files",
+      "source": "src/__tests__/server/guard/origin.test.ts",
+      "sha256": "99eb09e0719ac653ab073b1ee38178e4aed9db7ec3a067d59858e2cb104c21df"
     },
     {
       "path": "src/__tests__/server/guard/rateLimit.test.ts",
@@ -50,14 +134,14 @@
       "group": "cms",
       "target": "files",
       "source": "src/__tests__/server/guard/securityPageActions.test.ts",
-      "sha256": "f37b0aa103753aaa893abf26e574f812d4dad151681e8a2b7f4babba40852b66"
+      "sha256": "629380151e6d9ce0453f62ff2ff3c741089b55268d8857659f175143e2c3075d"
     },
     {
       "path": "src/__tests__/server/guard/signatures.test.ts",
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/signatures.test.ts",
-      "sha256": "eec0c36674c7b552be296896fa0846993143e5a939ee46b8e49a04985d28e3b9"
+      "sha256": "d17fcc226daf00689399578607c1ca69fa5c5895be80b2bffc199fb3dd0790a3"
     },
     {
       "path": "src/__tests__/utils/guardOffWarnings.test.ts",
@@ -67,11 +151,32 @@
       "sha256": "57779ed39a69adccaee0e9b4a3289f9a76036e0bcfb68a7831dac2f330da818a"
     },
     {
+      "path": "src/__tests__/utils/securityConsole.test.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/__tests__/utils/securityConsole.test.ts",
+      "sha256": "96f6db9075cc46c11de63c01b9e72e6dc4ec6e175387aeb264cdb431dc83a511"
+    },
+    {
+      "path": "src/__tests__/utils/securityIpProfile.test.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/__tests__/utils/securityIpProfile.test.ts",
+      "sha256": "5d6f2e7647b712f474fd967a0e3bb8131d0c88d1925c2bf583c5813d7907f1bc"
+    },
+    {
+      "path": "src/lib/components/cms/SecurityConsole.svelte",
+      "group": "cms",
+      "target": "files",
+      "source": "src/lib/components/cms/SecurityConsole.svelte",
+      "sha256": "37c0041ced9b247f3e11282171b3af27036199250de30cced4b95616650ca1be"
+    },
+    {
       "path": "src/lib/server/guard/alert.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/alert.ts",
-      "sha256": "be589ca17da2a37489113689622176613032035dc6810d16d87cb0627cc0fd49"
+      "sha256": "9d1e76ce42915c85a6f5b462825c6c67c53af6d951ccd268ed992f5e5da48048"
     },
     {
       "path": "src/lib/server/guard/burst.ts",
@@ -81,25 +186,39 @@
       "sha256": "962431a1061bfdca7ee029070d1f8f651267e8029e713f6417ea750c508e5393"
     },
     {
+      "path": "src/lib/server/guard/controls.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/controls.ts",
+      "sha256": "e87c50dafd801883809a495a268e5f5189bd154b4a5bd7a02e376f8d46bd78ae"
+    },
+    {
+      "path": "src/lib/server/guard/decoy.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/decoy.ts",
+      "sha256": "193843700b0100bef222ebf90942b97f7f2925bf69e7d7c8d4e81078f5b71e71"
+    },
+    {
       "path": "src/lib/server/guard/guard.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/guard.ts",
-      "sha256": "8588cf48adb7c091f60f83e883ca22ecc4894232cc3b81fef2ffd2b9e6a7681b"
+      "sha256": "fa760280edff1ab7bf1285236d5bacaa2d6fd27d94d1aaf89fab23d1be1f307b"
     },
     {
       "path": "src/lib/server/guard/index.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/index.ts",
-      "sha256": "750a08163672dd56701fafca292f400c3c62a159d70aa096ffc97a23e41a21a7"
+      "sha256": "236a69c83b7be6fa5b2249cc4b365f92ce26a9b079d7be4c1d76472768df6d99"
     },
     {
       "path": "src/lib/server/guard/instance.ts",
       "group": "origin-adapter",
       "target": "files",
       "source": "src/lib/server/guard/instance.ts",
-      "sha256": "5ae8f441fc4fd641dfd3eba50f15295b7ab541b75f31bb38e8ab1c2566d9b596"
+      "sha256": "3d4213fc366940e45ef16c1ede0984be1959e898113ffc99b13ed2077c13a3f0"
     },
     {
       "path": "src/lib/server/guard/ip.ts",
@@ -107,6 +226,55 @@
       "target": "files",
       "source": "src/lib/server/guard/ip.ts",
       "sha256": "e12b0fa3f7a8164dc51c4a838e720b572c49004e5a5bf753640957edebc4e595"
+    },
+    {
+      "path": "src/lib/server/guard/learner/behavior.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/learner/behavior.ts",
+      "sha256": "adc58790f4784785c2ca1a07b48bf0afba8bbf7c6cda8cefcd88f9f07c907760"
+    },
+    {
+      "path": "src/lib/server/guard/learner/eventLearning.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/learner/eventLearning.ts",
+      "sha256": "7b83957bb05d9e8698761026e8d1185ada5d88e67ae664adf9ad91c2f7d39c77"
+    },
+    {
+      "path": "src/lib/server/guard/learner/features.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/learner/features.ts",
+      "sha256": "a377e927ff16887be9ed0e9bcaa1a9e2a65c0c8c23573b81e01b726b2ba7ccb1"
+    },
+    {
+      "path": "src/lib/server/guard/learner/response.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/learner/response.ts",
+      "sha256": "4d38796c06e0131a5da6e4378feca9027388012701cddef89bbbc3bdba4cd4c1"
+    },
+    {
+      "path": "src/lib/server/guard/learner/run.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/learner/run.ts",
+      "sha256": "d07b7db410befc8fb71dccbd0eb8b5f41331f433d557409404d5768f83ef1990"
+    },
+    {
+      "path": "src/lib/server/guard/learner/store.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/learner/store.ts",
+      "sha256": "90e4d78fcc46f8d7f00cf78d42ec5d35914e26cd842a74db8e4bce5d1bb08f80"
+    },
+    {
+      "path": "src/lib/server/guard/origin.ts",
+      "group": "core",
+      "target": "files",
+      "source": "src/lib/server/guard/origin.ts",
+      "sha256": "0e4aa95c9d9b68a8a6eca093ab04f119d876906b76096d76b7aa86570c2e7086"
     },
     {
       "path": "src/lib/server/guard/promptInjection.ts",
@@ -127,21 +295,21 @@
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/signatures.ts",
-      "sha256": "cd962978f4ca50b88f9715f4019514ea9f5640453102c0a48eb1f1e21867091b"
+      "sha256": "60dab97c15985e568965092781d092972b48e0a1c63ef2bd3fe141ece72e1488"
     },
     {
       "path": "src/lib/server/guard/store.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/store.ts",
-      "sha256": "fe9842a819fb83f3b54f43ffe964d90e601eb8df97d324b7dfaf16c10f4dc3ca"
+      "sha256": "991c77104ae3487695e5d5f523ab0752d7c0556bdb8e37b5dc7e9d14ca3272a1"
     },
     {
       "path": "src/lib/server/guard/types.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/types.ts",
-      "sha256": "404a1263cc21f1193d54d12e674968ac39e6191c8bb00a23a31166d2c56fe335"
+      "sha256": "51c4b7c4bb9d250a859e887b3a4a630061bcdce183b63ecd0cfb852c5ba8edcf"
     },
     {
       "path": "src/lib/server/secretHash.ts",
@@ -158,6 +326,20 @@
       "sha256": "dd48c69344aeb3a3878454791f5c7225beb328ea49dfd9259fe07efd793c20a8"
     },
     {
+      "path": "src/lib/utils/securityConsole.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/lib/utils/securityConsole.ts",
+      "sha256": "017c90261a97819b08f5f9653a422e7f53cbc061cf3faad2546331af9004c8fb"
+    },
+    {
+      "path": "src/lib/utils/securityIpProfile.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/lib/utils/securityIpProfile.ts",
+      "sha256": "745ca5eacbeb1ce9e5580f1b01bd882d05ff6fd97d934c25f7132cef27b45edc"
+    },
+    {
       "path": "src/routes/api/cron/security-cleanup/+server.ts",
       "group": "api",
       "target": "files",
@@ -165,25 +347,39 @@
       "sha256": "9b7eaf100bc031a7ff3b0039ce5273d2823b1f370dd96169f002731ebe89bab0"
     },
     {
+      "path": "src/routes/api/cron/security-learn/+server.ts",
+      "group": "api",
+      "target": "files",
+      "source": "src/routes/api/cron/security-learn/+server.ts",
+      "sha256": "402040bd47b5177a15f88177456f9f53f9f4cfdbe632f4b00131b637e5e128cb"
+    },
+    {
       "path": "src/routes/cms/set/security/+page.server.ts",
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.server.ts",
-      "sha256": "e81e2edaced34766629ff0554caaa30347de54c0829936e0f69a0c360ca6d752"
+      "sha256": "95e02e36ec819dffd5235f365a478e6a305381c71b40a607e5265ea7c98c124e"
     },
     {
       "path": "src/routes/cms/set/security/+page.svelte",
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.svelte",
-      "sha256": "bf2c5d040cd65a58e3ddf3c5b2bd848fcbbb8b5ca4e8780591d7a1ae1a21b457"
+      "sha256": "2584667656f0789388412b1dcdd465705f7b610d96b5604330dfb7a1d7dab7d7"
+    },
+    {
+      "path": "src/routes/cms/set/security/live/+server.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/routes/cms/set/security/live/+server.ts",
+      "sha256": "fde170a54bd98ab015968c54ad34214e48b89c9cfa24b5a6943b1fa8a4669fe2"
     },
     {
       "path": "src/__tests__/server/guard/hostWiring.test.ts",
       "group": "host-tests",
       "target": "templates",
       "source": "packages/guard-kit/templates/src/__tests__/server/guard/hostWiring.test.ts",
-      "sha256": "34debd3fc05019d3e1f261e5c204800a4691ae50b85d7b2c58c7c88c733b5192"
+      "sha256": "d125a69d203965f954de164c0392948bf3e54ed3c8f308ad2bd4b71839b8f43e"
     },
     {
       "path": "src/lib/server/guard/background.ts",
@@ -197,14 +393,14 @@
       "group": "host",
       "target": "templates",
       "source": "packages/guard-kit/templates/src/lib/server/guard/handle.ts",
-      "sha256": "8b948ce8cf746e9f195b2cdac4d04d1d4cb952db3bc2390d93b50a9c729f30aa"
+      "sha256": "43cfedfca13d32612d68552cabf6d43653df456a03d13788219a85f9df8e5b68"
     },
     {
       "path": "src/lib/server/guard/instance.ts",
       "group": "host",
       "target": "templates",
       "source": "packages/guard-kit/templates/src/lib/server/guard/instance.ts",
-      "sha256": "2b183c8a051af12663ea221dbc48499bd2fcc6fb54f7ee74e6da421eba3fdc42"
+      "sha256": "bb4959f7ac6a42079f5c945a273563523630dd841003a1105ed3a0d6b8c8c118"
     },
     {
       "path": "src/lib/server/guard/integrations.ts",

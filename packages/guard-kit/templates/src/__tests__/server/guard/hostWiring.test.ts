@@ -6,12 +6,13 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   check: vi.fn(),
+  observe: vi.fn(),
   report: vi.fn(),
   admin: null as null | { rpc: (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message: string } | null }> },
 }))
 
 vi.mock('$lib/server/guard/instance', () => ({
-  guard: { check: state.check, report: state.report },
+  guard: { check: state.check, observe: state.observe, report: state.report },
   getGuardAdmin: () => state.admin,
 }))
 
@@ -58,6 +59,7 @@ describe.skipIf(!installed)('guard-kit 호스트 연결', () => {
 
   beforeEach(() => {
     state.check.mockReset()
+    state.observe.mockReset()
     state.report.mockReset()
     state.admin = null
   })
@@ -89,6 +91,26 @@ describe.skipIf(!installed)('guard-kit 호스트 연결', () => {
       const res = await h.guardHandle(arg)
       expect(await res.text()).toBe('ok')
       expect(resolve).toHaveBeenCalledOnce()
+      err.mockRestore()
+    })
+
+    it('통과한 요청은 응답 뒤에 방문 요약으로 넘기고, 넘기다 실패해도 응답은 그대로 나간다', async () => {
+      state.check.mockResolvedValue({ blocked: false, detections: [{ category: 'probe', score: 30 }] })
+      const first = input()
+      await h.guardHandle(first.arg)
+      expect(state.observe).toHaveBeenCalledWith(expect.objectContaining({ ip: '203.0.113.9', path: '/products' }), 200, true)
+      state.observe.mockImplementation(() => { throw new Error('boom') })
+      const second = input()
+      expect(await (await h.guardHandle(second.arg)).text()).toBe('ok')
+    })
+
+    it('차단된 요청과 검사가 실패한 요청은 방문 요약에 넘기지 않는다', async () => {
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+      state.check.mockResolvedValue({ blocked: true, detections: [] })
+      await h.guardHandle(input().arg)
+      state.check.mockRejectedValue(new Error('db down'))
+      await h.guardHandle(input().arg)
+      expect(state.observe).not.toHaveBeenCalled()
       err.mockRestore()
     })
 

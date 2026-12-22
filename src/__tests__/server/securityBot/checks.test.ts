@@ -158,3 +158,21 @@ describe('보안봇 — 조치 허용 목록', () => {
     }
   })
 })
+
+describe('보안봇 — 행동 판별 차단 단계 승인 제안', () => {
+  it('속도 제한 단계에서 승인 요청이 서 있을 때만 제안한다', () => {
+    const find = (learning: BotContext['learning']) => evaluate(clean(), ctx({ learning })).findings.find((f) => f.fingerprint === 'guard:learned_block_ready')
+    expect(find({ mode: 'soft', blockRequestedAt: '2026-12-20T00:00:00Z', ready: true })).toMatchObject({ severity: 2, kind: 'state', action: { type: 'learned_block_on' } })
+    // 승인 요청이 서 있어도 가장 최근 매일 판단에서 조건이 깨졌으면 제안하지 않는다
+    expect(find({ mode: 'soft', blockRequestedAt: '2026-12-20T00:00:00Z', ready: false })).toBeUndefined()
+    expect(find({ mode: 'soft', blockRequestedAt: null, ready: true })).toBeUndefined()
+    expect(find({ mode: 'observe', blockRequestedAt: '2026-12-20T00:00:00Z', ready: true })).toBeUndefined()
+    expect(find({ mode: 'block', blockRequestedAt: null, ready: true })).toBeUndefined()
+    expect(find(null)).toBeUndefined()
+    expect(find(undefined)).toBeUndefined()
+  })
+  it('저장된 조치는 덧붙은 값을 버리고 형식만 남긴다', () => {
+    expect(parseAction({ type: 'learned_block_on', mode: 'block', by: 'x' })).toEqual({ type: 'learned_block_on' })
+  })
+})
+

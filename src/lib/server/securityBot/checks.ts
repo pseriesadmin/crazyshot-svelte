@@ -20,6 +20,8 @@ export type BotAction =
   | { type: 'block_threshold'; value: number }
   /** 확인한 항목을 정상 기준에 더한다(cron_jobs 는 없어진 작업을 기준에서 뺀다) */
   | { type: 'accept_baseline'; key: BaselineKey; values: string[] }
+  /** 행동 판별(학습) 대응을 '자동 차단' 단계로 올린다 — 유일하게 사람 승인이 필요한 단계 */
+  | { type: 'learned_block_on' }
 
 export interface BotFinding {
   /** state = 사라지면 자동 해결 · event = 지나가도 사람이 확인할 때까지 남는다 */
@@ -54,7 +56,11 @@ export interface BotSnapshots {
 
 /** 앞 정기 점검이 남긴 숫자 — 최근 것부터('지금 점검'은 간격이 들쭉날쭉해 넣지 않는다) */
 export interface BotHistoryEntry { at: number; service: Record<string, number>; tables: Record<string, { r: number; w: number }> }
-export interface BotContext { now: number; history: BotHistoryEntry[]; baseline: BotBaseline; allowIps: string[]; staffIps: string[] }
+export interface BotContext {
+  now: number; history: BotHistoryEntry[]; baseline: BotBaseline; allowIps: string[]; staffIps: string[]
+  /** 학습 대응 단계 — 읽지 못했으면 생략(판정하지 않는다) */
+  learning?: { mode: 'observe' | 'soft' | 'block'; blockRequestedAt: string | null; ready: boolean } | null
+}
 export interface BotEvaluation { findings: BotFinding[]; baseline: BotBaseline | null }
 
 /** 개인정보·계약서가 든 저장소 — 공개되면 기준 승인 대상이 아니라 바로 위험 */
@@ -107,6 +113,8 @@ export function parseAction(raw: unknown): BotAction | null {
       const values = Array.isArray(raw.values) ? raw.values.filter((v): v is string => typeof v === 'string' && v.length <= 1000) : []
       return key && values.length > 0 && values.length === (raw.values as unknown[]).length ? { type: 'accept_baseline', key, values } : null
     }
+    case 'learned_block_on':
+      return { type: 'learned_block_on' }
     default:
       return null
   }
@@ -218,6 +226,15 @@ function checkGuard(g: NonNullable<BotSnapshots['guard']>, ctx: BotContext): Bot
   }
   if (g.recipients === 0) add({ fingerprint: 'guard:no_recipient', severity: 2, title: '긴급 경보를 받을 매니저 이상 계정이 없습니다', detail: '', action: null })
   if (g.oldest_event_days > 16) add({ fingerprint: 'guard:cleanup', severity: 2, title: '탐지 기록 자동 정리가 멈춰 있습니다', detail: `가장 오래된 기록 ${g.oldest_event_days}일 전 (보관 기간 14일)`, action: null })
+
+  // 승인 요청이 서 있어도 가장 최근 매일 판단이 '지금도 조건 충족'일 때만 제안한다
+  if (ctx.learning?.mode === 'soft' && ctx.learning.blockRequestedAt && ctx.learning.ready) {
+    add({
+      fingerprint: 'guard:learned_block_ready', severity: 2, title: '행동 판별을 자동 차단 단계로 올릴 준비가 됐습니다',
+      detail: '속도 제한 단계에서 정해 둔 기간 동안 평소 손님을 잘못 의심한 비율이 기준 안이었습니다. 승인하면 자동화 행동으로 의심되는 접속지에서 공격 징후가 함께 잡힐 때 자동 차단합니다(학습 점수만으로는 차단하지 않습니다). 기준을 벗어나면 스스로 관찰 단계로 내려가고, 다시 올리려면 승인이 또 필요합니다.',
+      action: { type: 'learned_block_on' },
+    })
+  }
 
   const threshold = s?.threshold ?? 100
   if (g.severe_ips_1h >= ATTACK_IPS) {
