@@ -1,7 +1,7 @@
 {
   "kit": "guard-kit",
-  "version": "1.6.0",
-  "baseCommit": "54514f4a",
+  "version": "1.7.0",
+  "baseCommit": "d855abdf",
   "files": [
     {
       "path": "001_security_guard.sql",
@@ -53,6 +53,13 @@
       "sha256": "37aa24c2e0623194ee0b9c6d73d08da977efc64d611f8ffa5fdb7389b098c1f5"
     },
     {
+      "path": "008_visit_automated.sql",
+      "group": "sql",
+      "target": "sql",
+      "source": "supabase/migrations/20261222160000_932_security_visit_automated.sql",
+      "sha256": "27d9d76658ee4a2caffe7c19e741354a2afefe5b6283d6e7308b9c672a4acfa6"
+    },
+    {
       "path": "src/__tests__/server/guard/alert.test.ts",
       "group": "tests",
       "target": "files",
@@ -99,7 +106,7 @@
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/learner/features.test.ts",
-      "sha256": "d93320d78beb04a187956a625d03c581455046d4f1484b11974ed5f6b0b67e71"
+      "sha256": "bfb6cabb71bf96d73749bb7ab6302ab72a4155907e233046f57b8ede792fda13"
     },
     {
       "path": "src/__tests__/server/guard/learner/response.test.ts",
@@ -246,7 +253,7 @@
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/learner/features.ts",
-      "sha256": "a377e927ff16887be9ed0e9bcaa1a9e2a65c0c8c23573b81e01b726b2ba7ccb1"
+      "sha256": "113192b0bd0b2152c3b746fbb0e6ba8321b0031ef0b43ff63c78403f094debbc"
     },
     {
       "path": "src/lib/server/guard/learner/response.ts",
@@ -358,14 +365,14 @@
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.server.ts",
-      "sha256": "95e02e36ec819dffd5235f365a478e6a305381c71b40a607e5265ea7c98c124e"
+      "sha256": "ce0d057bb36bbd9c93d728d57cdd20b098876c7e1384bcda9c2b8a28d587a5c3"
     },
     {
       "path": "src/routes/cms/set/security/+page.svelte",
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.svelte",
-      "sha256": "2584667656f0789388412b1dcdd465705f7b610d96b5604330dfb7a1d7dab7d7"
+      "sha256": "d10eda934671a7dbb73626846a1d6ac1d9cdf7892ade0afaf373cf2a34686ffe"
     },
     {
       "path": "src/routes/cms/set/security/live/+server.ts",

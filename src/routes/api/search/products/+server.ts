@@ -26,7 +26,8 @@ import { loadCardKeywordMap } from '$lib/server/productCardKeywords'
 import { createClient } from '@supabase/supabase-js'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
-import { supabase } from '$lib/services/supabase'
+import { ipRateKey, takeRates } from '$lib/server/guard/rateLimit'
+import { countableUserId, visitorKey } from '$lib/server/visitorKey'
 import { getProductSearchIndex } from '$lib/server/searchEngine/adapters/productSearchIndex'
 import { recordSemanticShadow, semanticFallbackCandidates, withTimeout, SHADOW_MAX_WAIT_MS } from '$lib/server/searchEngine/adapters/semanticShadow'
 import { loadSynonymGroups } from '$lib/server/synonymLearning'
@@ -65,7 +66,19 @@ async function fetchRecentSearchLogId(query: string): Promise<string | null> {
   }
 }
 
-export const GET: RequestHandler = async ({ url, locals }) => {
+export const GET: RequestHandler = async ({ url, locals, getClientAddress }) => {
+  // 검색 기능(search_products)은 서버 전용이다(Migration #930) — 서버 연결로 부르고, 접속지별 횟수를 제한한다.
+  // 검색할 때마다 검색 기록이 남고 인기 검색어·검색 학습의 재료가 되므로, 한 접속지가 기록을 무제한으로 쌓지 못하게 한다.
+  const admin = createClient(PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
+  let rawIp = ''
+  try { rawIp = getClientAddress() } catch { /* dev·프리렌더 — 공용 키로 제한 */ }
+  // 한도는 사무실·학교처럼 여럿이 함께 쓰는 접속지를 넉넉히 허용한다(분당 120회·시간당 2,000회). 검사 실패 시 통과(fail-open).
+  const rateOk = await takeRates(admin, [
+    { bucket: 'search_products_ip_min', key: ipRateKey(rawIp), windowSeconds: 60, max: 120 },
+    { bucket: 'search_products_ip_hour', key: ipRateKey(rawIp), windowSeconds: 3600, max: 2000 },
+  ])
+  if (!rateOk) return json({ error: '검색 요청이 너무 많아요. 잠시 후 다시 시도해 주세요.' }, { status: 429 })
+
   const rawQ     = (url.searchParams.get('q') ?? '').trim()
   // 붙여 쓴 검색어("니콘카메라")는 끝말 기준으로 나눠("니콘 카메라") 검색한다 — RPC의 분류 의도 판정·검색 기록·폴백이 모두 나눈 형태를 쓴다.
   // 나눌 게 없으면 rawQ와 같다. 응답의 query는 사용자가 입력한 원문 그대로 돌려준다. (2026-11-17)
@@ -105,14 +118,15 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   const extraTerms = [...tokenVariantTerms, ...(rawQ && rawQ !== q ? [rawQ] : []), ...bridgeTerms, ...expandedTerms]
 
   // ── 1차: search_products RPC (기존 CTR 랭킹 · 학습자산 보존) ──────────────
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: rpcData, error } = await (supabase.rpc as any)('search_products', {
+  const { data: rpcData, error } = await admin.rpc('search_products', {
     p_query:      q.length >= 1 ? q : null,
     p_category:   category,
     p_page:       page,
     p_limit:      limit,
-    p_session_id: session?.user?.id ?? null,
-    p_user_id:    session?.user?.id ?? null,
+    // 방문자 키: 회원 번호, 비로그인은 접속지 해시 — 서로 다른 방문자 수를 세는 인기 검색어·검색 클릭 학습의 기준
+    // 임시(익명 로그인) 계정은 회원으로 세지 않는다 — 접속지 기준(countableUserId)
+    p_session_id: visitorKey(countableUserId(session?.user), rawIp),
+    p_user_id:    countableUserId(session?.user),
     p_extra_terms: extraTerms,
   })
 

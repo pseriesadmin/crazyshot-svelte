@@ -90,6 +90,11 @@ npx vitest run src/__tests__/server/guard
 **운영 DB 먼저 → 코드 배포.** (005 는 코드보다 늦게 적용해도 오류는 없다 — 그동안 수집·학습만 꺼져 있다.) 배포 직후 `security_events` 의 접속지가 여러 값으로 찍히는지 확인한다(모두 같은 값이면 프록시 주소가 찍히는 것 — `auto_block` 을 끄고 INTEGRATION_GUIDE §7-7).
 끄기: `UPDATE public.security_guard_settings SET enabled = false WHERE id = 1;`(최대 30초 뒤 반영). 제거: INTEGRATION_GUIDE §15.
 
+## 1.7.0 에서 더할 일 (1.6.0 에서 올리는 경우)
+
+1. `sql/008_visit_automated.sql`(스테이징 먼저, 006 뒤). 코드와 순서 무관 — 008 이 없으면 관제 화면의 '자동 프로그램 제외' 버튼만 숨는다.
+2. 코드 교체 후 관제 화면 '전체 트래픽' 카드와 '자동 프로그램 제외' 버튼 확인. 008 적용 전에 쌓인 방문 기록은 구분되지 않는다(보관 14일이 지나면 사라진다).
+
 ## 1.6.0 에서 더할 일 (1.5.0 에서 올리는 경우)
 
 1. `sql/007_console_controls.sql`(스테이징 먼저, 006 뒤) → `sql-tools/verify.sql` 의 모든 행이 true.

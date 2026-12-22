@@ -5,9 +5,11 @@
  * 사용법:
  *   import { trackEvent } from '$lib/analytics/behaviorTracker'
  *   trackEvent('pageview', { title: '상품 목록' })
+ *
+ * 저장은 서버 주소(POST /api/track/event)로만 한다 — 브라우저가 DB 기능을 직접 부르지 않는다(Migration #929·#930, 2026-12-22).
+ * 회원 번호는 서버가 로그인 정보에서 확인하고, 접속지별 횟수 제한도 서버가 건다.
  */
 
-import { supabase } from '$lib/services/supabase'
 import { browser } from '$app/environment'
 
 export type BehaviorEventType =
@@ -50,27 +52,20 @@ export async function trackEvent(
 
   // 분석 이벤트는 어떤 경우에도 사용자 흐름에 영향을 주면 안 된다 — 전체를 try/catch로 감싸고 실패는 경고 로그만 남긴다.
   try {
-    // 로컬 세션 조회(getSession) — 매 이벤트마다 /auth/v1/user 네트워크 왕복을 만들던 getUser()를 대체.
-    // user.id는 분석 메타데이터일 뿐 권한 판정에 쓰이지 않으므로 서버 검증이 필요 없다(RLS가 최종 방어선).
-    const {
-      data: { session },
-    } = await supabase.auth.getSession()
-
-    // track_behavior_event RPC는 자동생성 타입 미포함 — bind로 this 보존 후 우회
-    const rpc = supabase.rpc.bind(supabase) as unknown as (
-      fn: string,
-      args: Record<string, unknown>
-    ) => Promise<{ error?: { message?: string } | null }>
-    const { error } = await rpc('track_behavior_event', {
-      p_user_id:    session?.user?.id ?? null,
-      p_session_id: getSessionId(),
-      p_event_type: eventType,
-      p_event_data: eventData ?? null,
-      p_page_path:  window.location.pathname,
-      p_device_type: getDeviceType(),
-      p_referrer:   document.referrer || null,
+    // keepalive — 페이지를 떠나는 순간의 기록도 전송이 끊기지 않게 한다. 응답 내용은 쓰지 않는다(서버는 항상 204).
+    await fetch('/api/track/event', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify({
+        session_id: getSessionId(),
+        event_type: eventType,
+        event_data: eventData ?? null,
+        page_path: window.location.pathname,
+        device_type: getDeviceType(),
+        referrer: document.referrer || null,
+      }),
     })
-    if (error) console.warn('[behaviorTracker] track_behavior_event 실패:', error.message)
   } catch (e) {
     console.warn('[behaviorTracker] trackEvent 예외:', e instanceof Error ? e.message : e)
   }

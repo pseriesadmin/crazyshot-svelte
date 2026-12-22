@@ -127,6 +127,7 @@ PK `(visitor_hash, day)`. `events`·`score_sum`·`max_severity`(0~3)·`blocked_h
 | 005 | #926 | 본문 그대로 | 크레이지샷 전용 표를 읽지 않는다 |
 | 006 | #927 | 본문 그대로 | 〃 |
 | 007 | #928 | 본문 그대로 | 〃 |
+| 008 | #932 | 본문 그대로 | 〃 |
 
 ## 5. 적용·검증·되돌리기
 
@@ -183,6 +184,13 @@ SELECT day, label, events, score_sum, shadow_score FROM public.security_learn_da
 | `security_visit_merge(jsonb)` 재정의 | 〃 | 005 와 같은 동작 + 첫 저장에도 숫자 상한, 이동 횟수 이름·값 정리(최대 30개) |
 
 되돌리기: `sql-tools/rollback.sql` 의 006 블록(함수 삭제 — 칸은 남겨도 코드가 무시한다).
+
+## 008 — 방문 요약의 자동 프로그램 표시 (1.7.0)
+
+- `security_visit_summaries.automated boolean NOT NULL DEFAULT false` — 그 묶음(방문자 × 5분)에 자동 프로그램의 요청이 섞였는가. 서버(`learner/features.ts` 의 `isAutomatedUa`)가 기기 정보로 판별한다.
+- `security_visit_merge` 가 `automated` 를 받아 저장한다(같은 묶음은 한 번이라도 참이면 참). 권한은 그대로 service_role 전용.
+- 쓰임: 관제 화면 '전체 트래픽'의 '자동 프로그램 제외' 집계뿐이다(`automated` 또는 `flagged` 인 묶음을 뺀다). 학습·차단·경보에는 쓰지 않는다.
+- 한계: 기기 정보는 보내는 쪽이 적는 값이라 사람인 척하는 프로그램은 걸러지지 않는다. 008 적용 전 기록은 구분되지 않는다.
 
 ## 007 — 콘솔 조치 (1.6.0)
 

@@ -89,7 +89,7 @@ describe.skipIf(!isStage)('search_category_intent — SQL 판정 (Stage)', () =>
     const ok = await admin.rpc('search_category_intent', { p_query: '카메라' })
     expect(ok.error).toBeNull()
   })
-  it('authenticated(익명 로그인 세션)도 거부되고, 공개 검색 함수 search_products는 anon으로 호출된다', async () => {
+  it('authenticated(익명 로그인 세션)도 거부되고, 검색 함수 search_products도 서버 전용이다(Migration #930)', async () => {
     const c = createClient(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY, { auth: { persistSession: false } })
     const { data: sess, error: signErr } = await c.auth.signInAnonymously()
     if (signErr) return // 익명 로그인이 꺼진 환경이면 건너뜀(anon 거부는 위 테스트가 보장)
@@ -98,7 +98,8 @@ describe.skipIf(!isStage)('search_category_intent — SQL 판정 (Stage)', () =>
       const denied = await c.rpc('search_category_intent', { p_query: '카메라' })
       expect(denied.error).not.toBeNull()
       const pub = await c.rpc('search_products', { p_query: null, p_limit: 3 })
-      expect(pub.error).toBeNull() // 전체 목록(질의 NULL)은 로그를 남기지 않는 공개 경로
+      expect(pub.error).not.toBeNull() // 2026-12-22: 검색은 서버(검색 API)만 부른다
+      expect((await admin.rpc('search_products', { p_query: null, p_limit: 3 })).error).toBeNull()
     } finally {
       // 실행마다 Stage auth.users에 익명 사용자가 쌓이지 않도록 이 테스트가 만든 사용자만 삭제
       if (anonUserId) await admin.auth.admin.deleteUser(anonUserId)

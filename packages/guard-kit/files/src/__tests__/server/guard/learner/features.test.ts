@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyRoute, createVisitCollector } from '$lib/server/guard/learner/features'
+import { classifyRoute, createVisitCollector, isAutomatedUa, sumVisitTraffic } from '$lib/server/guard/learner/features'
 
 const T0 = Date.UTC(2026, 11, 21, 3, 0, 0)
 const note = (o: Partial<{ path: string; search: string; userAgent: string; status: number; flagged: boolean }> = {}) => ({ path: '/products', search: '', userAgent: 'UA-1', status: 200, flagged: false, ...o })
@@ -140,6 +140,112 @@ describe('방문 요약 수집 — 실시간 행동 판별', () => {
     crawl('1.1.1.1', 1); crawl('2.2.2.2', 1); crawl('3.3.3.3', 1); crawl('4.4.4.4', 1)
     expect(c.takeDropped()).toBe(2)
     expect(c.takeDropped()).toBe(0)
+  })
+})
+
+describe('자동 프로그램 구분', () => {
+  const CHROME = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+  it('검색 로봇·수집 프로그램·자동화 도구·빈 값은 자동 프로그램이다', () => {
+    for (const ua of [
+      'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      'Mozilla/5.0 (compatible; Yeti/1.1; +https://naver.me/spd)',
+      'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+      'Mozilla/5.0 (compatible; Daum/4.1; +http://cs.daum.net/faq/15/4118.html)',
+      'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+      'kakaotalk-scrap/1.0; +https://devtalk.kakao.com/t/scrap/33984',
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/120.0.0.0 Safari/537.36',
+      'Mozilla/5.0 zgrab/0.x', 'Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)', 'sqlmap/1.8#stable (https://sqlmap.org)', 'Java-http-client/17.0.9', 'GuzzleHttp/7',
+      'python-requests/2.31.0', 'curl/8.4.0', 'Go-http-client/1.1', 'Scrapy/2.11', 'axios/1.6.2', '', '   ',
+    ]) expect(isAutomatedUa(ua), ua).toBe(true)
+  })
+  it('사람이 쓰는 브라우저·앱 안 브라우저는 자동 프로그램이 아니다', () => {
+    for (const ua of [
+      CHROME,
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+      'Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 KAKAOTALK 11.2.0',
+      'Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 DaumApps/7.9.1',
+      'Mozilla/5.0 (Linux; Android 13; CUBOT NOTE 21) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+      'Mozilla/5.0 (Linux; Android 12; CUBOT_X30) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+      'Mozilla/5.0 (Linux; Android 12; Cubot-P40 Build/SP1A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 NAVER(inapp; search; 2000; 12.9.4; 15PRO)',
+    ]) expect(isAutomatedUa(ua), ua).toBe(false)
+  })
+  it('자동 프로그램이 한 번이라도 섞인 묶음은 automated 로 내보낸다', () => {
+    const { c, tick } = make()
+    c.note('1.1.1.1', note({ userAgent: CHROME }))
+    c.note('2.2.2.2', note({ userAgent: CHROME }))
+    c.note('2.2.2.2', note({ userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1)' }))
+    tick(60_000)
+    const rows = c.takeDue() ?? []
+    expect(rows.find((r) => r.visitor === 'h:1.1.1.1')?.automated).toBe(false)
+    expect(rows.find((r) => r.visitor === 'h:2.2.2.2')?.automated).toBe(true)
+  })
+  it('나눠 내보내도 같은 묶음의 automated 는 이어진다', () => {
+    const { c, tick } = make()
+    c.note('3.3.3.3', note({ userAgent: 'curl/8.4.0' }))
+    tick(60_000)
+    expect(c.takeDue()?.[0]?.automated).toBe(true)
+    // 그 뒤 사람 브라우저 요청만 온 증가분은 false 로 나간다 — 같은 묶음의 표시는 DB 가 OR 로 이어 준다(#932, securityLearningDb 시험)
+    c.note('3.3.3.3', note({ userAgent: CHROME }))
+    tick(60_000)
+    expect(c.takeDue()?.[0]?.automated).toBe(false)
+  })
+  it('묶음이 넘어가면 자동 프로그램 표시는 묶음마다 따로 나간다', () => {
+    const { c, tick } = make()
+    c.note('4.4.4.4', note({ userAgent: 'curl/8.4.0' }))
+    tick(300_000) // 다음 묶음으로 넘어가 앞 묶음이 닫힌다
+    c.note('4.4.4.4', note({ userAgent: CHROME }))
+    tick(60_000)
+    const rows = (c.takeDue() ?? []).filter((r) => r.visitor === 'h:4.4.4.4').sort((a, b) => a.bucket.localeCompare(b.bucket))
+    expect(rows.map((r) => r.automated)).toEqual([true, false])
+  })
+})
+
+describe('전체 트래픽 합계', () => {
+  const row = (o: Record<string, unknown>) => ({ visitor_hash: 'a', requests: 0, pages: 0, data_reqs: 0, api_reqs: 0, flagged: false, automated: false, ...o })
+  const opts = { pageSize: 1000, maxPages: 10 }
+  it('자동 프로그램 묶음과 징후 묶음은 사람 합계에서 빠진다', async () => {
+    const t = await sumVisitTraffic(async () => [
+      row({ visitor_hash: 'a', requests: 10, pages: 4, data_reqs: 1, api_reqs: 5 }),
+      row({ visitor_hash: 'b', requests: 7, pages: 7, automated: true }),
+      row({ visitor_hash: 'c', requests: 3, pages: 1, api_reqs: 2, flagged: true }),
+    ], opts)
+    expect(t).toMatchObject({ requests: 20, pages: 12, data: 1, api: 7, visitors: 3, capped: false })
+    expect(t?.human).toEqual({ requests: 10, pages: 4, data: 1, api: 5, visitors: 1 })
+  })
+  it('한 번이라도 잡힌 접속지는 방문자 수에서 빠지고, 깨끗한 묶음의 요청 수는 남는다', async () => {
+    const t = await sumVisitTraffic(async () => [row({ visitor_hash: 'a', requests: 5 }), row({ visitor_hash: 'a', requests: 2, automated: true }), row({ visitor_hash: 'b', requests: 1 })], opts)
+    expect(t?.human).toMatchObject({ requests: 6, visitors: 1 })
+  })
+  it('표시 칸을 못 읽으면 칸 없이 한 번만 다시 읽고 사람 합계는 비운다', async () => {
+    const calls: Array<[boolean, number]> = []
+    const t = await sumVisitTraffic(async (withAutomated, page) => {
+      calls.push([withAutomated, page])
+      return withAutomated ? null : [row({ requests: 4 })]
+    }, opts)
+    expect(calls).toEqual([[true, 0], [false, 0]])
+    expect(t).toMatchObject({ requests: 4, visitors: 1, human: null })
+  })
+  it('다시 읽어도 못 읽거나 읽다가 던지면 null', async () => {
+    let n = 0
+    expect(await sumVisitTraffic(async () => { n++; return null }, opts)).toBeNull()
+    expect(n).toBe(2)
+    expect(await sumVisitTraffic(async () => { throw new Error('x') }, opts)).toBeNull()
+  })
+  it('쪽을 이어 읽고, 상한에 닿으면 capped', async () => {
+    const pages: number[] = []
+    const t = await sumVisitTraffic(async (_w, page) => { pages.push(page); return [row({ visitor_hash: `v${page}`, requests: 1 }), row({ visitor_hash: `w${page}`, requests: 1 })] }, { pageSize: 2, maxPages: 3 })
+    expect(pages).toEqual([0, 1, 2])
+    expect(t).toMatchObject({ requests: 6, visitors: 6, capped: true })
+    const short = await sumVisitTraffic(async (_w, page) => (page === 0 ? [row({ requests: 1 }), row({ requests: 1 })] : [row({ requests: 1 })]), { pageSize: 2, maxPages: 3 })
+    expect(short).toMatchObject({ requests: 3, capped: false })
+  })
+  it('둘째 쪽에서 못 읽으면 다시 읽지 않고 null', async () => {
+    const calls: Array<[boolean, number]> = []
+    const t = await sumVisitTraffic(async (w, page) => { calls.push([w, page]); return page === 0 ? [row({ requests: 1 }), row({ requests: 1 })] : null }, { pageSize: 2, maxPages: 3 })
+    expect(t).toBeNull()
+    expect(calls).toEqual([[true, 0], [true, 1]])
   })
 })
 

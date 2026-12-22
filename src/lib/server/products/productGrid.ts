@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { getGuardAdmin } from '$lib/server/guard/instance'
 
 // /products 상품 목록(그리드) 조회·가격 합성 공용 모듈
 // — 페이지 load(초기 20개)와 무한스크롤 추가 조회 엔드포인트(/products/_more)가 같은 로직을 공유해
@@ -173,7 +174,10 @@ export async function fetchGridRows(
   if (!viewed.error) return { data: viewed.data as unknown[] | null }
   console.error('[products] get_products_sorted 실패 — search_products 폴백:', viewed.error.message)
   if (opts.sub) return { data: [] }
-  const fallback = await supabase.rpc('search_products', {
+  // 검색 기능은 서버 전용이다(Migration #930) — 방문자 연결이 아니라 서버 연결로 부른다. 질의가 비어 있어 검색 기록은 남지 않는다.
+  const admin = getGuardAdmin()
+  if (!admin) return { data: null }
+  const fallback = await admin.rpc('search_products', {
     p_query: '',
     p_category: opts.category,
     p_page: 1,

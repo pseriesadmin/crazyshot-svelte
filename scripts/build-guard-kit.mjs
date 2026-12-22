@@ -18,6 +18,7 @@
  *   ⑥ 자동 점검 보안봇은 키트에 넣지 않는다(2026-12-16 Stephen 지시) — 대시보드 2개 파일과 그 시험에서 보안봇 블록을 잘라 내고, 흔적이 남으면 빌드를 멈춘다.
  *   ⑧ 006: #927(행동 판별 결과·대응 단계·차단 단계 승인) 본문 그대로(1.5.0).
  *   ⑨ 007: #928(콘솔 조치 — 접속지 조치·비상 방어·이전 학습으로 되돌리기) 본문 그대로(1.6.0).
+ *   ⑩ 008: #932(방문 요약의 '자동 프로그램' 표시 칸 — 전체 트래픽에서 가려 보기) 본문 그대로(1.7.0).
  *   ⑦ 005: #926(함정 주소·방문 요약 수집·탐지 기록 학습) 본문 그대로 — 크레이지샷 전용 표를 읽지 않아 바꾸는 곳이 없다(1.4.0).
  */
 import fs from 'node:fs'
@@ -28,7 +29,7 @@ import { execSync } from 'node:child_process'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KIT = path.join(ROOT, 'packages', 'guard-kit')
-const KIT_VERSION = '1.6.0'
+const KIT_VERSION = '1.7.0'
 const CHECK = process.argv.includes('--check')
 const SQL_SRC = 'supabase/migrations/20261110160000_807_security_guard.sql'
 const SQL_CUT_ANCHOR = '-- 감사로그 이벤트에 보안 관제 조작'
@@ -41,6 +42,7 @@ const SQL_PROFILE_SRC = 'supabase/migrations/20261216100000_913_security_ip_prof
 const SQL_LEARNING_SRC = 'supabase/migrations/20261221130000_926_security_learning.sql'
 const SQL_RESPONSE_SRC = 'supabase/migrations/20261221160000_927_security_learned_response.sql'
 const SQL_CONTROLS_SRC = 'supabase/migrations/20261222100000_928_security_console_controls.sql'
+const SQL_AUTOMATED_SRC = 'supabase/migrations/20261222160000_932_security_visit_automated.sql'
 
 /**
  * [원본 경로, 그룹] — 그룹:
@@ -341,6 +343,29 @@ for (const [rel, group] of FILE_LIST) out.set(rel, { group, content: rel in BOT_
     '',
   ].join('\n')
   out.set('007_console_controls.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_CONTROLS_SRC, target: 'sql' })
+}
+
+// ⑩ 008 — 방문 요약의 '자동 프로그램' 표시 칸(#932 본문 그대로)
+{
+  const automated = slice(read(SQL_AUTOMATED_SRC), 'ALTER TABLE public.security_visit_summaries\n  ADD COLUMN IF NOT EXISTS automated', null, '932 본문').trimEnd()
+  for (const must of ['EXCLUDED.automated', 'bool_or(COALESCE(r.automated, false))', 'GRANT EXECUTE ON FUNCTION public.security_visit_merge(jsonb) TO service_role']) {
+    if (!automated.includes(must)) throw new Error(`932 본문에 ${must} 가 없습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+  }
+  if (/user_profiles|cms_/.test(automated)) throw new Error('932 본문에 크레이지샷 표 조회가 있습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 008: 방문 요약의 자동 프로그램 표시 — 키트 생성기가 원본 #932 에서 옮긴 파일(본문 그대로).',
+    '--',
+    '--   1) security_visit_summaries.automated — 그 묶음에 자동 프로그램(검색 로봇·수집 프로그램·자동화 도구)의 요청이 섞였는가. 관제 화면 집계 전용(학습·차단에 쓰지 않는다).',
+    '--   2) security_visit_merge 가 automated 를 받아 저장한다(006 의 정의에 네 곳만 덧붙인다 — 정의가 다르면 멈춘다).',
+    '--   서버(service_role) 전용.',
+    '--',
+    '-- 적용 순서: 006 다음(스테이징 먼저). 008 없이 코드만 올려도 오류는 나지 않는다(화면의 자동 프로그램 제외 버튼만 숨는다).',
+    '-- 롤백: security_visit_merge 를 006 본문으로 되돌린 뒤 ALTER TABLE public.security_visit_summaries DROP COLUMN automated;',
+    '',
+    automated,
+    '',
+  ].join('\n')
+  out.set('008_visit_automated.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_AUTOMATED_SRC, target: 'sql' })
 }
 
 // ④ templates/ — 키트에서 직접 관리(생성하지 않고 해시만 싣는다)
