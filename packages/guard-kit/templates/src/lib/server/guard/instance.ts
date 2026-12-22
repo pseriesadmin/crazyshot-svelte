@@ -6,14 +6,17 @@
 //   GUARD_KIT_TODO(2) 푸시 발송
 //   GUARD_KIT_TODO(3) 문자 발송 + 문자 설정 여부
 //   GUARD_KIT_TODO(4) 환경변수 이름(호스트가 다른 이름을 쓰면)
+// 방문 요약 수집·탐지 기록 학습(1.4.0)은 채울 곳이 없다 — 해시 열쇠(GUARD_HASH_KEY, 없으면 CRON_SECRET 에서 파생)만 있으면 된다.
 // 채운 뒤에는 `GUARD_KIT_TODO` 주석을 지운다 — doctor.mjs 가 남은 표시를 알려준다.
 // 원본(크레이지샷)의 실제 연결 예시는 키트의 files/src/lib/server/guard/instance.ts 를 본다.
+import { createHash, createHmac } from 'node:crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { env } from '$env/dynamic/private'
 import { env as publicEnv } from '$env/dynamic/public'
 import { createAlerter, type AlertPushPayload } from './alert'
 import { runInBackground } from './background'
 import { createGuard } from './guard'
+import { mergeVisits } from './learner/store'
 
 // ── 환경변수 ─────────────────────────────────────────────────────────────────────────────────────────────
 // GUARD_KIT_TODO(4): 호스트가 다른 이름을 쓰면 여기만 고친다. 값은 코드·문서·로그 어디에도 적지 않는다.
@@ -26,6 +29,10 @@ const readEnv = {
   allowIps: (): string | undefined => env.GUARD_ALLOW_IPS,
   /** 관제 작동 이상 때 문자를 받을 운영 담당 휴대폰(선택) */
   emergencyPhone: (): string | undefined => env.GUARD_EMERGENCY_PHONE,
+  /** 방문자 해시 열쇠(선택, 32자 이상 권장) — 접속지를 가명 값으로 바꿀 때 쓴다(열쇠나 같은 기간의 탐지 기록이 있으면 되돌릴 수 있으므로 개인정보에 준해 다룬다). 바꾸면 그 전 요약과 이어지지 않는다 */
+  hashKey: (): string | undefined => env.GUARD_HASH_KEY,
+  /** 크론 인증값 — 해시 열쇠가 없을 때 여기서 열쇠를 파생한다 */
+  cronSecret: (): string | undefined => env.CRON_SECRET,
 }
 
 /** 관제 화면 주소 — 푸시 알림을 눌렀을 때 열리는 곳 */
@@ -40,6 +47,22 @@ export function getGuardAdmin(): SupabaseClient | null {
   if (!key || !url) return null
   cachedAdmin ??= createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
   return cachedAdmin
+}
+
+let cachedHasher: { from: string; fn: (ip: string) => string } | null = null
+
+/**
+ * 방문자 해시 — 접속지를 열쇠 있는 해시(HMAC-SHA256 앞 32자)로 바꾼다. 방문 요약·학습 요약에는 이 값만 저장된다.
+ * 열쇠가 하나도 없으면 null — 그 경우 방문 요약 수집과 탐지 기록 학습은 하지 않는다(접속지를 그대로 남기지 않기 위해).
+ */
+export function getVisitHasher(): ((ip: string) => string) | null {
+  const from = readEnv.hashKey() || readEnv.cronSecret() || ''
+  if (!from) return null
+  if (cachedHasher?.from !== from) {
+    const key = readEnv.hashKey() || createHash('sha256').update(`guard-visitor:${from}`).digest('hex')
+    cachedHasher = { from, fn: (ip) => createHmac('sha256', key).update(ip).digest('hex').slice(0, 32) }
+  }
+  return cachedHasher.fn
 }
 
 /**
@@ -95,6 +118,9 @@ export const guardAlerter = createAlerter({
 export const guard = createGuard({
   getAdmin: getGuardAdmin,
   getProtectedIps,
+  // 행동 판별(평소 행동 학습·속도 제한)이 보지 않는 주소 앞머리 — 관리자 화면·기능과, 속도 제한이 걸리면 안 되는 결제·서명·인증 흐름을 넣는다.
+  // 비워 두면 '/cms', '/api/cms' 만 빠진다. 서비스의 실제 주소로 바꿀 것(HOST_TODO).
+  learnedExemptPrefixes: ['/cms', '/api/cms', '/checkout', '/api/checkout', '/auth', '/api/auth'],
   // 경보 발송은 응답 뒤에도 끝까지 실행되게 맡긴다(Vercel waitUntil). 보장할 수 없는 환경이면 코어의 대기 상한(2초) 안에서 직접 기다린다.
   onAlert: async (alert) => {
     if (!runInBackground(() => guardAlerter.handle(alert))) await guardAlerter.handle(alert)
@@ -106,5 +132,12 @@ export const guard = createGuard({
   },
   get envAllowIps() {
     return readEnv.allowIps()
+  },
+  // 방문 요약(숫자만) — 1분마다 늘어난 만큼을 DB 에 더한다. 응답을 기다리게 하지 않고, 실패하면 그 몫은 버린다.
+  visitHash: (ip) => getVisitHasher()?.(ip) ?? '',
+  onVisitFlush: (rows) => {
+    const admin = getGuardAdmin()
+    const usable = rows.filter((r) => r.visitor !== '')
+    if (admin && usable.length > 0) runInBackground(() => mergeVisits(admin, usable))
   },
 })

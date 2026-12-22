@@ -8,6 +8,8 @@
     label: string
     value: number
     tone?: 'primary' | 'info' | 'neutral' | 'warn' | 'danger'
+    /** 값 뒤에 작게 붙는 보조 표기(선택) — 예: '3곳' */
+    note?: string
   }
 
   interface Props {
@@ -114,14 +116,14 @@
 
 <div class="h3d" class:idle class:intro bind:this={wrap}>
   {#each items as item, i (i)}
-    <div class="row" class:dim={hot !== null && hot !== i} class:lift={hot === i} class:bump={bump[i]} class:zero={item.value <= 0} style:--i={i} style:--c={COLORS[item.tone ?? 'primary']} data-bar={i} title="{item.label}: {fmt(item.value)}{unit}">
+    <div class="row" class:dim={hot !== null && hot !== i} class:lift={hot === i} class:bump={bump[i]} class:zero={item.value <= 0} style:--i={i} style:--c={COLORS[item.tone ?? 'primary']} data-bar={i} title="{item.label}: {fmt(item.value)}{unit}{item.note ? ` · ${item.note}` : ''}">
       <span class="label">{item.label}</span>
       <div class="track">
         <div class="bar" style:width="{ready ? pct(item.value) : 0}%">
           <div class="face"></div>
         </div>
       </div>
-      <span class="value">{fmt(item.value)}{unit}</span>
+      <span class="value">{fmt(item.value)}{unit}{#if item.note}<small class="note"> · {item.note}</small>{/if}</span>
     </div>
   {/each}
 </div>
@@ -164,6 +166,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .note { font: var(--text-pc-script-12); color: var(--cs-text-mid); }
   .value {
     font-family: var(--font-en-d-din); /* 숫자 전용 폰트 토큰 */
     font-weight: 700;

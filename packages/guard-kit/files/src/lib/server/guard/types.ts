@@ -24,6 +24,20 @@ export interface RequestInfo {
   /** '?' 포함 원본 쿼리 */
   search: string
   userAgent: string
+  /** 브라우저가 붙이는 Sec-Fetch-Site 값(없으면 빈 문자열·생략) — 함정 주소 판단에만 쓴다 */
+  secFetchSite?: string
+  /** Referer 가 붙어 왔는지 — 함정 주소 판단에만 쓴다(값은 받지 않는다) */
+  hasReferer?: boolean
+  /** 호스팅사가 알려 준 접속지 출처 — 탐지 기록에 참고용으로만 남긴다(판단에는 쓰지 않는다) */
+  origin?: RequestOrigin
+}
+
+/** 접속지 출처(나라 2글자·지역·도시·통신망 번호) — 있는 것만 */
+export interface RequestOrigin {
+  country?: string
+  region?: string
+  city?: string
+  asn?: number
 }
 
 export interface Detection {
@@ -33,6 +47,8 @@ export interface Detection {
   /** 위험 점수 — 같은 IP 의 최근 합계가 임계값을 넘으면 자동 차단 */
   score: number
   detail?: Record<string, unknown>
+  /** 점수 합계를 기다리지 않고 바로 차단할 만큼 확실한 근거(함정 접촉) — 예외·직원 접속지·자동 차단 스위치는 그대로 따른다 */
+  instantBlock?: boolean
 }
 
 export interface GuardEvent extends Detection {
@@ -71,3 +87,26 @@ export const DEFAULT_GUARD_SETTINGS: GuardSettings = {
   blockMinutes: 60,
   allowIps: [],
 }
+
+/** 고도화 기능 스위치 — 각각 따로 끈다. 끄면 기존 방식(규칙 탐지·점수 합계 차단)만 남는다 */
+export interface LearningSettings {
+  /** 함정 주소 접촉 즉시 차단 */
+  decoy: boolean
+  /** 학습 재료(방문 요약 숫자) 수집 */
+  collect: boolean
+  /** 탐지 기록 매일 요약·학습(그림자 — 차단에 쓰지 않는다) */
+  learn: boolean
+  /** 대응 단계 자동 조정(끄면 항상 '관찰만') */
+  respond: boolean
+  /** 학습 점수의 쓰임 — observe 기록만 · soft 속도 제한 · block 다른 근거가 함께 있으면 자동 차단(승인 뒤에만) */
+  mode: 'observe' | 'soft' | 'block'
+  /** 차단 단계 승인 요청이 서 있는 시각(ISO) — 없으면 null */
+  blockRequestedAt: string | null
+  /** 지금 단계가 된 시각(ISO) */
+  modeChangedAt: string | null
+  /** 지금 단계가 된 이유(짧은 코드) */
+  modeReason: string | null
+}
+
+/** 스위치 표를 읽지 못했을 때(마이그레이션 전·DB 오류) — 새 표가 필요 없는 함정만 켠다 */
+export const DEFAULT_LEARNING_SETTINGS: LearningSettings = { decoy: true, collect: false, learn: false, respond: false, mode: 'observe', blockRequestedAt: null, modeChangedAt: null, modeReason: null }

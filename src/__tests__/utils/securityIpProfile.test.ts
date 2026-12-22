@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { queryForRecord } from '$lib/server/guard/signatures'
-import { agentLabel, describeAct, gapLabel, judge, type IpProfile, eventDetail } from '$lib/utils/securityIpProfile'
+import { agentLabel, describeAct, describeOrigin, gapLabel, judge, type IpEvent, type IpProfile, eventDetail } from '$lib/utils/securityIpProfile'
 
 const base = { total: 4, attack_count: 3, staff_logins: 0, member_count: 0 } as IpProfile
 
@@ -84,5 +84,57 @@ describe('탐지 기록 한 건의 상세', () => {
     const p = { total: 300, events: [past(7, row.created_at, 30)] }
     expect(eventDetail(row, p).gap).toBeNull()
     expect(eventDetail({ ...row, id: 1 }, p)).toMatchObject({ running: null, gap: null })
+  })
+})
+
+describe('접속지 출처·우회로 설명', () => {
+  const ev = (detail: Record<string, unknown>, id = 1): IpEvent => ({ id, at: '2026-12-22T00:00:00Z', category: 'probe', signature: 'x', severity: 1, score: 1, running: 1, method: 'GET', path: '/', user_agent: null, detail, action: 'observed' })
+
+  it('수집된 정보가 없으면 그렇다고 알린다', () => {
+    const d = describeOrigin([ev({}), ev({ query: 'a' })])
+    expect(d.source).toContain('수집된 출처 정보가 없습니다')
+    expect(d.route).toBe('')
+  })
+
+  it('국내 통신사는 일반 통신망으로 설명한다', () => {
+    const d = describeOrigin([ev({ origin: { country: 'KR', city: 'Seoul', asn: 4766 } })])
+    expect(d.source).toBe('대한민국 · Seoul · KT (통신망 번호 4766)')
+    expect(d.route).toContain('국내 통신사')
+    expect(d.route).toContain('확인할 수 없습니다')
+    // 단정하지 않는다 — 호스팅사가 알려 준 값이라 추정으로만 말한다
+    expect(d.route).toContain('추정')
+    expect(d.route).not.toContain('회선(가정·휴대폰·사무실)입니다')
+    expect(d.route).toContain('정상으로 표시')
+  })
+
+  it('클라우드·호스팅 대역은 서버를 거친 접속으로 설명한다', () => {
+    const d = describeOrigin([ev({ origin: { country: 'US', asn: 14061 } })])
+    expect(d.source).toBe('미국 · DigitalOcean (통신망 번호 14061)')
+    expect(d.route).toContain('서버 대역')
+    expect(d.route).toContain('우회')
+    expect(d.route).toContain('추정')
+  })
+
+  it('모르는 통신망은 단정하지 않는다', () => {
+    const d = describeOrigin([ev({ origin: { country: 'DE', asn: 64999 } })])
+    expect(d.source).toBe('독일 · 통신망 번호 64999')
+    expect(d.route).toContain('판단할 수 없습니다')
+  })
+
+  it('통신망 번호가 없으면 우회 여부를 판단하지 않는다', () => {
+    const d = describeOrigin([ev({ origin: { country: 'ZZ' } })])
+    expect(d.source).toBe('ZZ')
+    expect(d.route).toContain('통신망 정보가 없어')
+  })
+
+  it('가장 최근 기록의 출처를 쓰고, 나라가 여러 곳이면 알린다', () => {
+    const d = describeOrigin([ev({ origin: { country: 'US', asn: 14061 } }, 1), ev({}, 2), ev({ origin: { country: 'NL', asn: 14061 } }, 3)])
+    expect(d.source).toContain('네덜란드')
+    expect(d.route).toContain('기록마다 나라가 다릅니다')
+  })
+
+  it('형식이 깨진 값은 화면에 내지 않는다', () => {
+    const d = describeOrigin([ev({ origin: { country: '<b>', city: 5, asn: 'x' } })])
+    expect(d.source).toContain('수집된 출처 정보가 없습니다')
   })
 })

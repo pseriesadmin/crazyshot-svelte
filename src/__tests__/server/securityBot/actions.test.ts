@@ -9,7 +9,9 @@ const st = vi.hoisted(() => ({
   blocks: [] as string[], unblocks: [] as string[], audits: [] as Array<Record<string, unknown>>,
   staff: [] as string[], allow: [] as string[], threshold: 100, blockFails: false,
   blocked: [] as Array<{ source: string; expires_at: string | null }>, seenAgoMs: 0, baselines: [] as unknown[],
+  modes: [] as Array<Record<string, unknown>>, modeError: null as string | null, ready: true,
 }))
+vi.mock('$lib/server/guard/learner/store', () => ({ setResponseMode: async (_a: unknown, x: Record<string, unknown>) => { if (st.modeError) throw new Error(st.modeError); st.modes.push(x); return 'block' } }))
 vi.mock('$lib/server/guard', () => ({
   blockIp: async (_a: unknown, x: { ip: string }) => { if (st.blockFails) throw new Error('db secret detail'); st.blocks.push(x.ip) },
   unblockIp: async (_a: unknown, ip: string) => { st.unblocks.push(ip); return 1 },
@@ -17,7 +19,7 @@ vi.mock('$lib/server/guard', () => ({
   isPrivateIp: (ip: string) => ip.startsWith('10.'),
 }))
 vi.mock('$lib/server/cmsAdminAuditLog', () => ({ insertCmsAdminAuditLog: async (_a: unknown, e: { afterValue: Record<string, unknown> }) => { st.audits.push(e.afterValue) } }))
-vi.mock('$lib/server/securityBot/run', () => ({ fetchStaffIps: async () => st.staff }))
+vi.mock('$lib/server/securityBot/run', () => ({ fetchStaffIps: async () => st.staff, learnedBlockReady: async () => st.ready }))
 
 const { approveFinding, dismissFinding } = await import('$lib/server/securityBot/actions')
 const admin = {
@@ -31,7 +33,7 @@ const admin = {
 const hooks = { markBlocked: vi.fn(), markUnblocked: vi.fn(), invalidate: vi.fn() }
 const approve = (action: unknown) => { st.claimed = { title: '제목', action }; return approveFinding(admin, { id: 1, by: 'u1', myIp: '9.9.9.9' }, hooks) }
 
-beforeEach(() => { Object.assign(st, { claimed: null, settles: [], updates: [], blocks: [], unblocks: [], audits: [], staff: [], allow: [], threshold: 100, blockFails: false, blocked: [], seenAgoMs: 0, baselines: [] }); vi.clearAllMocks() })
+beforeEach(() => { Object.assign(st, { claimed: null, settles: [], updates: [], blocks: [], unblocks: [], audits: [], staff: [], allow: [], threshold: 100, blockFails: false, blocked: [], seenAgoMs: 0, baselines: [], modes: [], modeError: null, ready: true }); vi.clearAllMocks() })
 
 describe('보안봇 조치 실행', () => {
   it('차단 승인 → 차단·결과·감사 기록', async () => {
@@ -102,3 +104,33 @@ describe('보안봇 조치 실행', () => {
     expect(st.settles[0].ok).toBe(false)
   })
 })
+
+describe('보안봇 조치 실행 — 행동 판별 차단 단계 승인', () => {
+  it('승인하면 승인자를 실어 차단 단계로 올리고 설정 캐시를 비운다', async () => {
+    expect((await approve({ type: 'learned_block_on' })).ok).toBe(true)
+    expect(st.modes).toEqual([{ mode: 'block', reason: 'approved', by: 'u1' }])
+    expect(hooks.invalidate).toHaveBeenCalledTimes(1)
+    expect(st.audits[0]).toMatchObject({ action: 'bot_approve', proposal: { type: 'learned_block_on' }, result: 'executed' })
+  })
+  it('그 사이 조건이 깨졌으면(DB 가 거절) 올리지 않고 사유를 보여준다', async () => {
+    st.modeError = 'NOT_READY'
+    const r = await approve({ type: 'learned_block_on' })
+    expect(r).toMatchObject({ ok: false })
+    expect(r.ok === false && r.error).toContain('올릴 수 없습니다')
+    expect(hooks.invalidate).not.toHaveBeenCalled()
+    expect(st.settles).toEqual([{ ok: false, error: expect.stringContaining('올릴 수 없습니다') }])
+  })
+  it('가장 최근 점검에서 조건이 깨졌으면 DB 를 부르지 않고 거절한다', async () => {
+    st.ready = false
+    const r = await approve({ type: 'learned_block_on' })
+    expect(r.ok === false && r.error).toContain('올릴 수 없습니다')
+    expect(st.modes).toEqual([])
+    expect(hooks.invalidate).not.toHaveBeenCalled()
+  })
+  it('다른 DB 오류는 내용을 화면에 내보내지 않는다', async () => {
+    st.modeError = 'connection secret detail'
+    const r = await approve({ type: 'learned_block_on' })
+    expect(r).toEqual({ ok: false, error: '조치를 실행하지 못했습니다.' })
+  })
+})
+

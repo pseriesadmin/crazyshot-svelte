@@ -3,8 +3,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
 import { blockIp, fetchSettings, isPrivateIp, unblockIp } from '$lib/server/guard'
+import { setResponseMode } from '$lib/server/guard/learner/store'
 import { parseAction, type BotAction } from './checks'
-import { fetchStaffIps } from './run'
+import { fetchStaffIps, learnedBlockReady } from './run'
 
 export interface ActionHooks {
   markBlocked(ip: string, expiresAtMs: number | null): void
@@ -59,6 +60,18 @@ async function execute(admin: SupabaseClient, action: BotAction, title: string, 
     case 'block_threshold': {
       const settings = await fetchSettings(admin)
       if (settings.blockThreshold > action.value) await updateGuardSettings(admin, { block_threshold: action.value }, by) // 더 엄격한 값을 느슨하게 만들지 않는다
+      hooks.invalidate()
+      return
+    }
+    case 'learned_block_on': {
+      // 조건(속도 제한 단계 + 승인 요청 표시)은 DB 함수가 지금 시점으로 다시 확인한다 — 그 사이 스스로 내려갔으면 올리지 않는다
+      if (!(await learnedBlockReady(admin))) throw new Refused('지금은 올릴 수 없습니다. 가장 최근 점검에서 조건이 맞지 않았습니다.')
+      try {
+        await setResponseMode(admin, { mode: 'block', reason: 'approved', by })
+      } catch (err) {
+        if (err instanceof Error && /NOT_READY|APPROVAL_REQUIRED/.test(err.message)) throw new Refused('지금은 올릴 수 없습니다. 조건이 달라져 관찰 단계로 돌아갔을 수 있습니다.')
+        throw err
+      }
       hooks.invalidate()
       return
     }

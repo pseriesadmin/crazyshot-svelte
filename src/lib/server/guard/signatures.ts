@@ -132,7 +132,7 @@ const INJECTION_RULES: PathRule[] = [
 const SCANNER_UA = /\b(?:sqlmap|nikto|nuclei|nmap|masscan|zgrab|acunetix|wpscan|dirbuster|gobuster|feroxbuster|ffuf|wfuzz|burpsuite|havij|openvas|nessus|arachni|metasploit|hydra|medusa|commix|xsstrike|jaeles|projectdiscovery|httpx-toolkit|antifox|scopeweaver|cyberstrikeai|hexstrike|pentest-recon|norma\/\d)\b|\bartex(?:-[a-z]|\s*$)/i
 
 /** AI 크롤러·AI 에이전트 — 관찰 기록만(점수 낮음) */
-const AI_AGENT_UA: Array<[string, RegExp]> = [
+export const AI_AGENT_UA: Array<[string, RegExp]> = [
   ['ai_gptbot', /GPTBot|ChatGPT-User|OAI-SearchBot/i],
   ['ai_claudebot', /ClaudeBot|Claude-Web|anthropic-ai|Claude-User|Claude-Agent/i],
   ['ai_perplexity', /PerplexityBot|Perplexity-User/i],

@@ -1,4 +1,4 @@
-# 보안 관제 키트 — 이식 절차서 (AI 에이전트·개발자용, guard-kit 1.2.0)
+# 보안 관제 키트 — 이식 절차서 (AI 에이전트·개발자용, guard-kit 1.5.0)
 
 작성 2026-12-13(KST). 이 문서 하나를 위에서 아래로 따라가면 이식이 끝난다. 각 단계에는 **할 일 · 실행 명령 · 완료 기준 · 멈출 조건**이 있다.
 동작 원리는 `TECHNICAL_REFERENCE.md`, DB 는 `DB_CONTRACT.md`.
@@ -63,7 +63,7 @@ node <KIT>/install.mjs <HOST>
 cd <HOST> && npx vitest run src/__tests__/server/guard
 ```
 
-완료 기준: 5파일 통과(76건 — 2026-12-13 빈 호스트 측정값. 호스트 설정에 따라 파일 수는 같고 건수도 같아야 한다).
+완료 기준: 5파일 통과(107건 — 2026-12-16 빈 호스트 측정값. 호스트 설정에 따라 파일 수는 같고 건수도 같아야 한다).
 실패하면 §14-1.
 
 ---
@@ -72,7 +72,7 @@ cd <HOST> && npx vitest run src/__tests__/server/guard
 
 ### 4-1. 적용 (스테이징 먼저)
 
-`<KIT>/sql/001_security_guard.sql` → `002_security_alert.sql` → `003_rate_limit.sql` 순서. 호스트가 마이그레이션 번호 체계를 쓰면 세 파일을 **새 번호의 마이그레이션으로 복사**해 그 체계로 적용한다(내용은 바꾸지 않는다).
+`<KIT>/sql/001_security_guard.sql` → `002_security_alert.sql` → `003_rate_limit.sql` → `004_console_queries.sql` 순서(004 는 대시보드를 쓸 때만 필요). 호스트가 마이그레이션 번호 체계를 쓰면 네 파일을 **새 번호의 마이그레이션으로 복사**해 그 체계로 적용한다(내용은 바꾸지 않는다).
 **멈출 조건**: 적용 대상이 운영 DB 인지 스테이징인지 확실하지 않으면 멈춘다. 프로젝트 id 를 매번 다시 확인한다.
 
 ### 4-2. 경보 수신자 함수
@@ -88,7 +88,7 @@ SELECT count(*) AS recipients, count(phone) AS with_phone FROM public.security_a
 
 ### 4-3. 권한·구조 확인
 
-`<KIT>/sql-tools/verify.sql` 실행. 완료 기준: **모든 행 `ok = true`**(71행. 4-2 를 건너뛰었다면 "경보 수신자 함수를 … 교체함" 1행만 false).
+`<KIT>/sql-tools/verify.sql` 실행. 완료 기준: **모든 행 `ok = true`**(77행. 4-2 를 건너뛰었다면 "경보 수신자 함수를 … 교체함" 1행, 004 를 생략했다면 그 함수 2개의 6행만 false).
 
 | false 인 항목 | 고치는 법 |
 |---|---|
@@ -203,7 +203,7 @@ if (!(await allowRequest([
 채운 뒤 해당 `GUARD_KIT_TODO(n)` 주석을 지운다(doctor 가 남은 것을 알려준다).
 
 ### 7-1. `GUARD_KIT_TODO(4)` 환경변수 이름
-기본: `PUBLIC_SUPABASE_URL`(없으면 `SUPABASE_URL`) · `SUPABASE_SERVICE_ROLE_KEY` · `GUARD_ALLOW_IPS`(선택) · `GUARD_EMERGENCY_PHONE`(선택). 호스트가 다른 이름을 쓰면 `readEnv` 안만 고친다. service_role 키는 반드시 `$env/dynamic/private`(또는 `static/private`)에서만 읽는다.
+기본: `PUBLIC_SUPABASE_URL`(없으면 `SUPABASE_URL`) · `SUPABASE_SERVICE_ROLE_KEY` · `GUARD_ALLOW_IPS`(선택) · `GUARD_EMERGENCY_PHONE`(선택) · `GUARD_HASH_KEY`(선택, 방문자 해시 열쇠 — 없으면 `CRON_SECRET` 에서 파생). 호스트가 다른 이름을 쓰면 `readEnv` 안만 고친다. service_role 키는 반드시 `$env/dynamic/private`(또는 `static/private`)에서만 읽는다.
 호스트에 이미 service_role 클라이언트를 만드는 함수가 있으면 `getGuardAdmin` 이 그것을 돌려주게 해도 된다(반환 형 `SupabaseClient | null` 유지).
 
 ### 7-2. `GUARD_KIT_TODO(1)` 보호할 관리자 접속지
@@ -246,7 +246,10 @@ Vercel 어댑터는 `getClientAddress()` 가 실제 주소를 준다. 다른 프
 `<HOST>/vercel.json`:
 
 ```json
-{ "crons": [ { "path": "/api/cron/security-cleanup", "schedule": "40 2 * * *" } ] }
+{ "crons": [
+  { "path": "/api/cron/security-cleanup", "schedule": "40 2 * * *" },
+  { "path": "/api/cron/security-learn", "schedule": "20 18 * * *" }
+] }
 ```
 
 (UTC 기준 — 한국 시각 매일 11:40. 기존 `crons` 배열이 있으면 항목만 추가.) 환경변수 `CRON_SECRET` 이 배포 환경에 있어야 한다(Vercel 이 `Authorization: Bearer` 로 붙여 보낸다).
@@ -263,6 +266,7 @@ Vercel 이 아니면 같은 주소를 하루 1회 부르는 수단을 쓰거나,
 | `CRON_SECRET` | 크론 사용 시 | 배포 환경 | 정리 크론 인증 |
 | `GUARD_ALLOW_IPS` | 선택 | 서버 | 쉼표 구분 예외 IP |
 | `GUARD_EMERGENCY_PHONE` | 선택 | 서버 | 관제 작동 이상 때 문자 받을 번호 |
+| `GUARD_HASH_KEY` | 선택(권장) | 서버 | 방문자 해시 열쇠(32자 이상 임의 값). 없으면 `CRON_SECRET` 에서 파생, 둘 다 없으면 방문 요약 수집·학습을 하지 않는다. 바꾸면 그 전 요약과 이어지지 않는다 |
 | (호스트의 문자·푸시 키) | 경보 사용 시 | 서버 | 7-3·7-4 |
 
 확인은 **이름만**: doctor `[6]`. 배포 환경(Vercel)의 값은 사람이 직접 넣는다.
@@ -274,7 +278,7 @@ Vercel 이 아니면 같은 주소를 하루 1회 부르는 수단을 쓰거나,
 원본 대시보드(`/cms/set/security`)는 크레이지샷 관리자 화면 부품에 의존한다. 그대로는 빌드되지 않는다. 두 길 중 하나:
 
 - **쓰지 않는다(권장 시작점)**: `DB_CONTRACT.md §6` 의 SQL 로 운영한다. 나중에 호스트의 관리자 화면에 맞춰 새로 만든다.
-- **옮긴다**: `node <KIT>/install.mjs <HOST> --with-cms` 후 `HOST_TODO.md §3` 의 교체 목록을 전부 처리한다(권한 확인 함수·감사 기록·KPI 카드·토스트·CSS 토큰·`$types`). doctor `[2]` 가 남은 호스트 모듈을 알려준다.
+- **옮긴다**: `node <KIT>/install.mjs <HOST> --with-cms` 후 `HOST_TODO.md §3` 의 교체 목록을 전부 처리한다(권한 확인 함수 2·감사 기록·KPI 카드·쪽 번호·펼침 화살표·토스트·CSS 토큰·`$types`). doctor `[2]` 가 남은 호스트 모듈을 알려준다.
 
 대시보드의 서버 계약(옮기거나 새로 만들 때 지킬 것): 열람과 조작의 권한을 나눈다(원본: 열람 매니저 이상, 조작 최고관리자) · 수동 차단은 **요청자 자신의 접속지·예외 IP·사설 주소를 거절**한다 · 차단/해제/설정 저장 뒤 `guard.markBlocked`/`markUnblocked`/`invalidateState` 와 `guardAlerter.invalidateSettings()` 를 부른다 · 조작을 호스트의 감사 기록에 남긴다 · 시험 발송은 `guardAlerter.sendTest(본인 id)`.
 
@@ -332,7 +336,7 @@ SELECT count(DISTINCT ip_address) AS distinct_ips, count(*) AS events FROM publi
 
 ## 12. 배포 순서 (반드시 이 순서)
 
-1. **운영 DB**: 001 → 002 → 003 → 수신자 함수 → `verify.sql` 전부 ok
+1. **운영 DB**: 001 → 002 → 003 → 004 → 005 → 수신자 함수 → `verify.sql` 전부 ok (005 는 코드보다 늦어도 오류 없음 — 그동안 함정만 켜진 채 수집·학습은 꺼져 있다)
 2. 배포 환경 환경변수 확인(이름)
 3. **코드 배포**(커밋·병합·배포는 사람이 실행하거나 승인)
 4. 배포 직후: 주요 페이지 200 · §8 크론 401 · §11-5 접속지 확인 · 런타임 로그에 `[guard]` 오류 없음
@@ -349,7 +353,7 @@ SELECT count(DISTINCT ip_address) AS distinct_ips, count(*) AS events FROM publi
 | # | 항목 | 확인 방법 | 결과 |
 |---|---|---|---|
 | 1 | 설치 20개(+선택 그룹) | `.guard-kit.json`, 재실행 시 "이미 같음" | |
-| 2 | 스테이징 DB 3개 파일 + 수신자 함수 | `verify.sql` ok 행 수 / 전체 | |
+| 2 | 스테이징 DB 4개 파일 + 수신자 함수 | `verify.sql` ok 행 수 / 전체 | |
 | 3 | 스테이징 `smoke.sql` | 통과 여부 | |
 | 4 | hooks 맨 앞 연결 | doctor [4] | |
 | 5 | 로그인 실패 보고 | 연결한 파일 목록 | |
@@ -401,4 +405,46 @@ SELECT count(DISTINCT ip_address) AS distinct_ips, count(*) AS events FROM publi
 3. `node <KIT>/install.mjs <HOST>` — 손대지 않은 파일만 새 버전으로 올라간다("업그레이드 N개"). "건너뜀"(고친 파일: 보통 `instance.ts`·`alert.ts`)은 키트의 새 파일과 비교해 손으로 합친다.
 4. §11 검증.
 
+1.2.0 에서 올라오는 호스트: 대시보드를 쓰면 `sql/004` 를 **코드보다 먼저** 적용한다(001~003 은 다시 실행하지 않는다). 손대지 않은 코어·대시보드는 자동으로 올라가고, 상호를 바꾼 `alert.ts` 는 건너뛰어진다(합치지 않아도 동작한다). 대시보드를 호스트에 맞게 고쳤다면 손으로 합친다.
+
 1.1.0 에서 올라오는 호스트: `instance.ts` 는 이미 고친 파일이라 건너뛰어진다(그대로 써도 된다). 새로 생기는 것은 `rateLimit.ts`·`background.ts`·`handle.ts`·`integrations.ts`·시험 2개와 `sql/003`. hooks 를 `guardHandle` 로 바꿀지는 선택이다(기존 인라인 블록도 그대로 동작한다).
+
+---
+
+## 17. 함정 주소·방문 요약 수집·탐지 기록 학습 (1.4.0)
+
+차단 규칙을 바꾸지 않는 추가 기능이다. 함정 주소만 "즉시 차단"이고, 수집·학습은 **기록만** 한다.
+
+### 17-1. 할 일 (순서대로)
+
+1. **함정 주소가 호스트의 실제 화면과 겹치지 않는지 확인**: `ls src/routes | grep -E '^(backup-admin|admin-export|internal-api)$'` → 결과가 없어야 한다. 있으면 `instance.ts` 의 `createGuard({ …, decoyPaths: [...] })` 로 다른 주소를 준다(소문자·숫자·`.`·`-`·`_`·`/` 만, `/` 뒤 3자 이상).
+2. **`static/robots.txt`** 의 `User-agent: *` 묶음에 함정 주소마다 `Disallow: <주소>` 한 줄(끝에 `/` 없이)(INSTALL §7-2). 화면·사이트맵·링크 어디에도 이 주소를 적지 않는다.
+3. **DB**: `sql/005_learning.sql`(스테이징 먼저) → `verify.sql`.
+4. **연결 틀**: 새로 설치했으면 할 일이 없다. 1.3.0 이하에서 `handle.ts`·`instance.ts` 를 고쳐 쓴 호스트는 설치기가 그 파일을 건너뛰므로 키트의 `templates/` 와 비교해 `guard.observe(...)`(응답 뒤, try/catch 안)와 `visitHash`·`onVisitFlush` 를 합친다.
+5. **크론**: `/api/cron/security-learn` 매일 1회(§8). `Authorization: Bearer <CRON_SECRET>`.
+6. **환경변수**: `GUARD_HASH_KEY`(권장).
+
+### 17-2. 완료 기준
+
+- `npx vitest run src/__tests__/server/guard` 통과(`decoy.test.ts` 가 실제 화면과 겹침·robots.txt 누락을 잡는다).
+- doctor `[5]` 에 학습 크론·함정 주소 ✅.
+- 배포 환경(스테이징, 사람 승인 후)에서 함정 주소를 한 번 요청 → `security_events` 에 `decoy_trap_path`, `security_blocked_ips` 에 60분 차단 1건. **시험한 접속지는 관제 화면 또는 `security_unblock_ip` 로 풀어 준다**(직원 접속지·예외 IP 에서는 기록만 되고 막히지 않는다).
+- 수집: 배포 몇 분 뒤 DB_CONTRACT §6 의 방문 요약 조회에 줄이 생긴다. 학습: 다음 날 `security_learn_models` 에 한 줄(`skipped / too_few_attacks` 도 정상 — 차단이 유지된 접속지가 5곳 쌓이기 전에는 배우지 않는다).
+
+### 17-3. 지켜야 할 것
+
+- 학습 점수(`shadow_score`)로 차단·지연·추가 인증을 걸지 않는다. 그렇게 바꾸려면 오탐 측정(최소 1~2주 관찰)과 사람 승인이 먼저다.
+- 방문 요약·학습 요약에 주소·검색어·기기 정보 원문이나 접속지를 넣는 칸을 추가하지 않는다.
+- 함정 주소에서 가짜 화면·가짜 자료를 돌려주거나 상대를 역으로 조사하지 않는다(그냥 차단 응답).
+- 끄기: `security_learning_settings` 의 해당 칸을 false(최대 30초 뒤 반영). 표를 지우면 함정만 켜진 기본값으로 돈다.
+
+## 18. 행동 판별·단계별 대응 (1.5.0)
+
+1. **DB**: `sql/006_learned_response.sql`(스테이징 먼저) → `verify.sql`. 코드가 먼저 나가도 관찰만으로 돈다.
+2. **연결 틀**: `handle.ts` — 차단(403) 분기 뒤에 `if (verdict.throttled) return new Response(GUARD_THROTTLE_MESSAGE, { status: 429, headers: { 'retry-after': String(verdict.throttled.retryAfterSec), … } })`. 이 응답은 `observe` 에 넣지 않는다(재시도가 의심을 스스로 늘리지 않게).
+3. **빼 둘 주소**: `instance.ts` 의 `learnedExemptPrefixes` — 관리자 화면·기능과 결제·서명·인증 흐름. 앞머리 일치(`/checkout` 은 `/checkout/…` 에만, `/checkout-guide` 는 아님).
+4. **승인 절차**: 차단 단계는 호스트가 만든 승인 화면·절차에서만 올린다. 승인자 권한 확인 → `fetchLatestReadiness`(최근 판단이 승인 요청을 유지하는지) → `setResponseMode({ mode: 'block', reason: 'approved', by })`. `NOT_READY` 는 "지금은 올릴 수 없음"으로 안내한다.
+5. **확인**: 매일 작업 응답의 `behavior`·`mode`·`modeReason`·`blockRequested`, `security_learn_models.readiness`(판단 근거·`truncated` — 방문 요약이 읽기 상한에 닿았는지).
+6. **끄기**: `respond_enabled = false`.
+
+하지 말 것: 학습 점수만으로 차단하는 분기 추가 · 승인자 없이 `block` 을 쓰는 경로 · 속도 제한을 저장·결제 요청(POST 등)까지 넓히기 · 방문 요약에 원문 칸 추가.

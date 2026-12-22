@@ -47,6 +47,10 @@ export interface AlertOutcome {
   /** 보내지 않은 이유(관제 화면·시험용) */
   reason?: 'no_admin' | 'disabled' | 'suppressed' | 'no_recipients' | 'not_recipient' | 'error'
   alertId?: number
+  /** 실제로 도착한 건수(푸시·문자 합계) — sent 는 발송을 시도했다는 뜻이라 0일 수 있다. notice 만 채운다 */
+  delivered?: number
+  /** 시간당 상한을 넘어 원래 문구 대신 공용 요약 문구가 나갔는가. notice 만 채운다 */
+  summary?: boolean
 }
 
 export interface AlertStatus {
@@ -160,8 +164,8 @@ export function createAlerter(deps: AlerterDeps) {
     return { title: '[보안 경보] 공격 의심 탐지', body: `${what} · ${at} · 접속지 ${maskIp(alert.ip)}`, link }
   }
 
-  /** 푸시·문자 동시 발송 + 수신자×채널 결과 기록. 한 채널의 실패가 다른 채널을 막지 않는다 */
-  async function deliver(admin: SupabaseClient, alertId: number, recipients: Recipient[], settings: AlertSettings, message: { push: AlertPushPayload; sms: string }): Promise<void> {
+  /** 푸시·문자 동시 발송 + 수신자×채널 결과 기록. 한 채널의 실패가 다른 채널을 막지 않는다. 실제로 도착한 건수를 돌려준다 */
+  async function deliver(admin: SupabaseClient, alertId: number, recipients: Recipient[], settings: AlertSettings, message: { push: AlertPushPayload; sms: string }): Promise<number> {
     const rows: DeliveryRow[] = []
     const add = (r: Recipient, channel: 'push' | 'sms', status: DeliveryRow['status'], detail: string | null = null): void => {
       rows.push({ alert_id: alertId, user_id: r.userId, channel, status, detail })
@@ -209,6 +213,7 @@ export function createAlerter(deps: AlerterDeps) {
     } catch (err) {
       console.error('[guard-alert] 결과 기록 오류(무시):', err instanceof Error ? err.message : 'unknown')
     }
+    return rows.filter((r) => r.status === 'sent').length
   }
 
   return {
@@ -273,8 +278,8 @@ export function createAlerter(deps: AlerterDeps) {
         const message = claim.mode === 'summary'
           ? { push: pushPayload('summary'), sms: ALERT_SMS_TEXT.summary }
           : { push: { title: n.pushTitle, body: `${n.pushBody} · ${kstFormat.format(new Date(now()))}`, link }, sms: n.smsText }
-        await deliver(admin, claim.alert_id, recipients, settings, message)
-        return { sent: true, alertId: claim.alert_id }
+        const delivered = await deliver(admin, claim.alert_id, recipients, settings, message)
+        return { sent: true, alertId: claim.alert_id, delivered, summary: claim.mode === 'summary' }
       } catch (err) {
         console.error('[guard-alert] 알림 처리 오류(무시):', err instanceof Error ? err.message : 'unknown')
         return { sent: false, reason: 'error' }

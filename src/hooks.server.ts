@@ -5,6 +5,7 @@ import { requireSupabasePublicEnv } from '$lib/env/supabasePublic'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { REMEMBER_COOKIE, adjustAuthCookieOptions } from '$lib/utils/authCookies'
 import { guard } from '$lib/server/guard/instance'
+import { readOrigin } from '$lib/server/guard/origin'
 import { applySecurityHeaders } from '$lib/server/securityHeaders'
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -59,16 +60,30 @@ export const handle: Handle = async ({ event, resolve }) => {
     // 모든 오류는 통과(fail-open)라 이 검사가 실패해도 서비스는 영향받지 않는다. 세부: src/lib/server/guard/guard.ts
     // 검사 자체가 어떤 이유로든 실패해도 서비스는 그대로 진행(fail-open)
     // 서버가 화면을 만들며 스스로 부르는 내부 호출(isSubRequest)은 건너뛴다 — 바깥 요청이 이미 검사를 받았고, 내부 호출에는 브라우저 정보가 없어 '빈 접속정보'로 잘못 기록된다(2026-12-11)
+    // 학습 재료 수집(Migration #926)에 넘길 값 — 검사가 끝난 요청만 응답 뒤에 센다
+    let guardSeen: { info: Parameters<typeof guard.check>[0]; flagged: boolean } | null = null
     if (!event.isSubRequest) try {
       let guardIp = ''
       try { guardIp = event.getClientAddress() } catch { /* 프리렌더·dev — 접속지 없음 */ }
-      const guardVerdict = await guard.check({
+      const guardInfo = {
         ip: guardIp,
         method: event.request.method,
         path: event.url.pathname,
         search: event.url.search,
         userAgent: event.request.headers.get('user-agent') ?? '',
-      })
+        secFetchSite: event.request.headers.get('sec-fetch-site') ?? '',
+        hasReferer: event.request.headers.has('referer'),
+        origin: readOrigin((n) => event.request.headers.get(n)),
+      }
+      const guardVerdict = await guard.check(guardInfo)
+      // 속도 제한(학습 대응)에 걸린 요청은 잠시 뒤 다시 되는 429 로 답한다 — 차단이 아니다
+      if (guardVerdict.throttled && !guardVerdict.blocked) {
+        return new Response('요청이 많아 잠시 후 다시 시도해주세요.', {
+          status: 429,
+          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(guardVerdict.throttled.retryAfterSec) },
+        })
+      }
+      guardSeen = { info: guardInfo, flagged: guardVerdict.detections.some((d) => d.score > 0) }
       if (guardVerdict.blocked) {
         return new Response('접근이 제한되었습니다. 문제가 계속되면 고객센터로 문의해주세요.', {
           status: 403,
@@ -154,6 +169,8 @@ export const handle: Handle = async ({ event, resolve }) => {
     })
     // 보안 헤더(보안 관제 2차 B5, 2026-11-10) — 실패해도 응답은 그대로 내보낸다. 세부: src/lib/server/securityHeaders.ts
     try { applySecurityHeaders(response.headers) } catch { /* 일부 응답은 헤더가 잠겨 있다 — 그대로 통과 */ }
+    // 방문 요약 수집 — 숫자만 메모리에 더한다(기다리지 않음). 실패해도 응답은 그대로 내보낸다. 세부: src/lib/server/guard/learner/features.ts
+    try { if (guardSeen) guard.observe(guardSeen.info, response.status, guardSeen.flagged) } catch { /* 수집 실패 — 무시 */ }
     return response
   } catch (err) {
     console.error('[CRAZYSHOT SSR ERROR]', err)

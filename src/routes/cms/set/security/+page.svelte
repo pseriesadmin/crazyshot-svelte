@@ -5,11 +5,13 @@
   import { onMount, tick } from 'svelte'
   import CmsStatRing3D from '$lib/components/cms/CmsStatRing3D.svelte'
   import CmsStatBars3D from '$lib/components/cms/CmsStatBars3D.svelte'
+  import CmsStatBarsH3D from '$lib/components/cms/CmsStatBarsH3D.svelte'
   import CmsHomeTabBar from '$lib/components/cms/dashboard/CmsHomeTabBar.svelte'
   import CmsPagination from '$lib/components/cms/CmsPagination.svelte'
+  import SecurityConsole from '$lib/components/cms/SecurityConsole.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
-  import { agentLabel, describeAct, eventDetail, gapLabel, judge, type IpEvent, type IpProfile } from '$lib/utils/securityIpProfile'
+  import { agentLabel, describeAct, describeOrigin, eventDetail, gapLabel, judge, type IpEvent, type IpProfile } from '$lib/utils/securityIpProfile'
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
   import type { PageData } from './$types'
@@ -154,10 +156,33 @@
   const SEVERITY_LABEL = ['정보', '낮음', '주의', '위험']
   const SEVERITY_BADGE = ['badge-info', 'badge-info', 'badge-warn', 'badge-error']
 
-  const maxCategory = $derived(Math.max(1, ...view.summary.by_category.map((c) => c.events)))
-  const maxTimeline = $derived(Math.max(1, ...view.summary.timeline.map((t) => t.events)))
   // 보안 관제 상단 입체 원형 그래프 — 이미 읽은 집계값에서만 만든다(새 조회 없음)
   const RING_COLORS = ['var(--cs-purple-light)', 'var(--cs-info)', 'var(--cs-warning)', 'var(--cs-red-badge)', 'var(--cs-success)', 'var(--cs-purple-dark)', 'var(--cs-text-light)', 'var(--cs-purple)']
+  // 유형별 — 가로 입체 막대(CmsStatBarsH3D)
+  const categoryBars = $derived(view.summary.by_category.map((c) => ({ label: CATEGORY_LABEL[c.category] ?? c.category, value: c.events, note: `${c.ips.toLocaleString()}곳` })))
+  // 시간대별 — 세로 입체 막대(작은 형태). 시간 단위 기록을 기간에 맞춰 묶는다(24시간: 3시간씩 · 7일: 하루씩 · 14일: 이틀씩, 한국 시각 기준). 위험 탐지가 든 묶음은 빨강
+  const KST_MS = 9 * 3_600_000
+  const timeSegments = $derived.by(() => {
+    const binHours = data.hours <= 24 ? 3 : data.hours <= 168 ? 24 : 48
+    const binMs = binHours * 3_600_000
+    const bins = new Map<number, { events: number; high: number }>()
+    for (const t of view.summary.timeline) {
+      const ms = Date.parse(t.bucket)
+      if (!Number.isFinite(ms)) continue
+      const key = Math.floor((ms + KST_MS) / binMs)
+      const b = bins.get(key) ?? { events: 0, high: 0 }
+      b.events += t.events
+      b.high += t.high
+      bins.set(key, b)
+    }
+    return [...bins.entries()].sort((a, b) => a[0] - b[0]).map(([key, b]) => {
+      const d = new Date(key * binMs) // 한국 시각을 UTC 칸에 맞춰 둔 값
+      const day = `${d.getUTCMonth() + 1}. ${d.getUTCDate()}.`
+      const label = binHours === 3 ? `${day} ${String(d.getUTCHours()).padStart(2, '0')}시~` : binHours === 24 ? day : `${day}~`
+      return { label, value: b.events, color: b.high > 0 ? 'var(--cs-red-badge)' : 'var(--cs-purple-light)' }
+    })
+  })
+  const blockingNow = $derived(view.blocks.filter((b) => b.endedAt === null).length)
   const detectSegments = $derived(view.summary.by_category.map((c, i) => ({ label: CATEGORY_LABEL[c.category] ?? c.category, value: c.events, color: RING_COLORS[i % RING_COLORS.length] })))
   // 위험 등급 카드 — 위험 접속지·탐지 기록과 같은 기준: 차단된 접속지 수 + 차단 안 된 접속지의 위험도 3 탐지 = '위험', 차단 안 된 접속지의 주의 탐지 = '주의'. (차단된 접속지의 탐지 횟수는 접속지 1곳으로 묶어 중복 가산하지 않는다)
   const blockedWarn = $derived(Math.min(view.summary.blocked_warn, view.summary.warn_severity))
@@ -173,7 +198,6 @@
 
   const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
   const kstSec = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-  const kstHour = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', hour12: false })
   function fmt(dt: string | null, f: Intl.DateTimeFormat = kst): string {
     if (!dt) return '-'
     const d = new Date(dt)
@@ -255,6 +279,8 @@
       }
     }
   }
+  /** 우측 상세 패널(사건 카드) 닫기 */
+  const closeDetail = (): void => { openRow = null; openProfile = null }
   const staffName = (name: string | null): string => (name ? ` (${name})` : '')
 
   // 늘려보기 — 한 번에 한 목록만. 늘린 목록이 첫 줄 전체를 쓰고 나머지 둘은 아래 줄로 내려간다
@@ -300,16 +326,22 @@
       case 'setting_on': return '켜기'
       case 'block_threshold': return `차단 기준 ${a.value}점으로`
       case 'accept_baseline': return '정상으로 확인'
+      case 'learned_block_on': return '자동 차단 단계 승인'
     }
   }
-  /** 정상으로 확인할 항목은 줄이지 않고 모두 보여준다(보지 못한 것을 승인하지 않게) */
+  /** 정상으로 확인할 항목은 줄이지 않고 모두 보여준다(보지 못한 것을 승인하지 않게) — 목록은 한 줄 요약이라, 전체 내용과 '정상으로 확인' 버튼은 우측 패널에 둔다 */
   const botDetail = (f: BotFindingRow): string => (f.action?.type === 'accept_baseline' ? f.action.values.join(', ') : f.detail)
+  const botStatus = (f: BotFindingRow): string => (f.status === 'open' && f.cleared_at ? '지나감' : BOT_STATUS_LABEL[f.status])
+  const botWhen = (f: BotFindingRow): string => (f.decided_at && f.status !== 'open' ? f.decided_at : f.last_seen_at)
   const BOT_PAGE_SIZE = 10
   let botPageWanted = $state(1)
   let botRunning = $state(false)
   const botTotalPages = $derived(Math.max(1, Math.ceil((view.bot?.findings.length ?? 0) / BOT_PAGE_SIZE)))
   const botPage = $derived(Math.min(botPageWanted, botTotalPages))
   const botRows = $derived((view.bot?.findings ?? []).slice((botPage - 1) * BOT_PAGE_SIZE, botPage * BOT_PAGE_SIZE))
+  // 우측 상세 패널 — 고른 항목이 목록에서 사라지면(해결·새 점검) 저절로 닫힌다
+  let botOpenId = $state<BotFindingRow['id'] | null>(null)
+  const botOpen = $derived(botOpenId === null ? null : ((view.bot?.findings ?? []).find((f) => f.id === botOpenId) ?? null))
 
   const submit: SubmitFunction = () => {
     return async ({ result, update }) => {
@@ -356,7 +388,7 @@
   let defenseDirty = $state(false)
   const botKey = $derived(JSON.stringify(view.bot ? [view.bot.enabled, view.bot.alertEnabled] : null))
   const alertKey = $derived(JSON.stringify(view.alert?.settings ?? null))
-  const defenseKey = $derived(JSON.stringify([data.settings ?? null, data.rateLimitEnabled]))
+  const defenseKey = $derived(JSON.stringify([data.settings ?? null, data.rateLimitEnabled, data.respondEnabled]))
 
   // 차단 목록 [해제] 드롭다운 — 목록이 가로로 잘리는 상자 안이라 화면 맨 위 층(popover)에 띄우고 버튼 아래에 맞춘다
   const BLOCK_MENU = [{ minutes: 60, label: '1시간' }, { minutes: 1440, label: '24시간' }, { minutes: 0, label: '지속' }]
@@ -457,7 +489,12 @@
 {/snippet}
 
 {#snippet ipDetail(p: IpProfile)}
+  {@const origin = describeOrigin(p.events)}
   <div class="ipd">
+    <dl class="ipd-origin">
+      <div><dt>출처</dt><dd>{origin.source}</dd></div>
+      {#if origin.route}<div><dt>우회로</dt><dd>{origin.route}</dd></div>{/if}
+    </dl>
     <p class="ipd-judge">{judge(p)}</p>
     <dl class="ipd-facts">
       <div><dt>첫 탐지</dt><dd>{fmt(p.first_at, kstSec)}</dd></div>
@@ -503,6 +540,10 @@
   </div>
 {/snippet}
 
+{#snippet cardDetail()}
+  {#if openProfile}{@render ipDetail(openProfile)}{:else}<p class="no-data">불러오는 중입니다.</p>{/if}
+{/snippet}
+
 {#snippet sortHead(label: string, active: boolean, desc: boolean, onsort: () => void, extra: string = '')}
   <span class={extra}>
     <button type="button" class="th-sort" class:th-sort-active={active} aria-label="{label} 정렬{active ? (desc ? ' (내림차순)' : ' (오름차순)') : ''}" onclick={onsort}>
@@ -518,7 +559,7 @@
     <section class="setting-section">
       <div class="section-head">
         <h2 class="section-title">보안 관제</h2>
-        <span class="section-badge">차단 중 {view.blocks.filter((b) => b.endedAt === null).length}곳</span>
+        <span class="section-badge num" title="차단 중 {blockingNow}곳" aria-label="차단 중 {blockingNow}곳">{blockingNow}</span>
       </div>
       {#each offWarnings as w (w)}
         <p class="error-bar" role="alert">{w}</p>
@@ -550,11 +591,32 @@
       </div>
     </section>
 
+    <SecurityConsole topIps={view.summary.top_ips} blockThreshold={data.settings?.blockThreshold ?? null} canManage={data.canManage} panel={data.console}
+      detailIp={openRow?.startsWith('card:') ? openRow.slice(5) : null} detailSubmit={submitDetail} detailClose={closeDetail} detail={cardDetail} />
+
     {#if view.bot}
+      {#snippet botActions(f: BotFindingRow, full: boolean)}
+        {#if f.status === 'open' && !f.action}<span class="bot-dev">개발 조치 필요</span>{/if}
+        {#if f.status === 'open' && data.canManage}
+          <!-- '정상으로 확인'은 전체 내용이 보이는 우측 패널에서만 누른다(목록은 한 줄 요약) -->
+          {#if f.action && !f.cleared_at && (full || f.action.type !== 'accept_baseline')}
+            <form method="POST" action="?/botApprove" use:enhance={submit}>
+              <input type="hidden" name="id" value={f.id} />
+              <button type="submit" class="btn-mini btn-mini-main">{botActionLabel(f.action)}</button>
+            </form>
+          {/if}
+          <form method="POST" action="?/botDismiss" use:enhance={submit}>
+            <input type="hidden" name="id" value={f.id} />
+            <button type="submit" class="btn-mini">무시</button>
+          </form>
+        {:else if f.status === 'open' && f.action && !f.cleared_at}
+          <span class="bot-dev">제안: {botActionLabel(f.action)}</span>
+        {/if}
+      {/snippet}
       <section class="setting-section">
         <div class="section-head alert-head">
           <h3 class="sub-title flat">보안봇</h3>
-          <span class="section-badge">확인 필요 {view.bot.openCount.toLocaleString()}건</span>
+          <span class="section-badge num" title="확인 필요 {view.bot.openCount.toLocaleString()}건" aria-label="확인 필요 {view.bot.openCount.toLocaleString()}건">{view.bot.openCount.toLocaleString()}</span>
           {#if view.bot.lastRun}<span class="bot-last">마지막 점검 {fmt(view.bot.lastRun.at)}{view.bot.lastRun.status === 'failed' ? ' · 실패' : view.bot.lastRun.status === 'partial' ? ' · 일부 실패' : ''}</span>{/if}
           {#if data.canManage}
             <form class="head-act" method="POST" action="?/botRun" use:enhance={submitBotRun}>
@@ -570,34 +632,47 @@
         {#if view.bot.findings.length === 0}
           <p class="no-data">확인할 항목이 없습니다.</p>
         {:else}
-          <div class="rt-list">
-            <div class="rt-row rt-head bot-row"><span>등급</span><span>구분</span><span>내용</span><span>상태</span><span>확인 시각</span><span></span></div>
+          <div class="content-area">
+          <div class="rt-list bot-list" class:bot-narrow={botOpen}>
+            <div class="rt-row rt-head bot-row"><span>등급</span><span class="bot-wide">구분</span><span>내용</span><span>상태</span><span class="bot-wide">확인 시각</span><span class="bot-wide"></span></div>
             {#each botRows as f (f.id)}
-              <div class="rt-row bot-row" class:bot-closed={f.status !== 'open' && f.status !== 'executing'}>
+              <div class="rt-row bot-row" class:bot-closed={f.status !== 'open' && f.status !== 'executing'} class:bot-on={botOpen?.id === f.id}>
                 <span><span class="badge {SEVERITY_BADGE[f.severity] ?? 'badge-info'}">{SEVERITY_LABEL[f.severity] ?? '-'}</span></span>
-                <span>{BOT_AREA_LABEL[f.area]}</span>
-                <span class="bot-text"><span class="strong">{f.title}</span>{#if botDetail(f)}<span class="bot-detail">{botDetail(f)}</span>{/if}{#if f.status === 'open' && f.error}<span class="bot-error">{f.error}</span>{/if}</span>
-                <span>{f.status === 'open' && f.cleared_at ? '지나감' : BOT_STATUS_LABEL[f.status]}</span>
-                <span>{fmt(f.decided_at && f.status !== 'open' ? f.decided_at : f.last_seen_at)}</span>
-                <span class="row-act bot-act">
-                  {#if f.status === 'open' && !f.action}<span class="bot-dev">개발 조치 필요</span>{/if}
-                  {#if f.status === 'open' && data.canManage}
-                    {#if f.action && !f.cleared_at}
-                      <form method="POST" action="?/botApprove" use:enhance={submit}>
-                        <input type="hidden" name="id" value={f.id} />
-                        <button type="submit" class="btn-mini btn-mini-main">{botActionLabel(f.action)}</button>
-                      </form>
-                    {/if}
-                    <form method="POST" action="?/botDismiss" use:enhance={submit}>
-                      <input type="hidden" name="id" value={f.id} />
-                      <button type="submit" class="btn-mini">무시</button>
-                    </form>
-                  {:else if f.status === 'open' && f.action && !f.cleared_at}
-                    <span class="bot-dev">제안: {botActionLabel(f.action)}</span>
-                  {/if}
+                <span class="bot-wide">{BOT_AREA_LABEL[f.area]}</span>
+                <span class="bot-text">
+                  <button type="button" class="bot-pick strong" aria-expanded={botOpen?.id === f.id} onclick={() => (botOpenId = botOpen?.id === f.id ? null : f.id)}>{f.title}</button>
+                  {#if botDetail(f)}<span class="bot-detail">{botDetail(f)}</span>{/if}{#if f.status === 'open' && f.error}<span class="bot-error">{f.error}</span>{/if}
                 </span>
+                <span>{botStatus(f)}</span>
+                <span class="bot-wide">{fmt(botWhen(f))}</span>
+                <span class="row-act bot-act bot-wide">{@render botActions(f, false)}</span>
               </div>
             {/each}
+          </div>
+          {#if botOpen}
+            {@const f = botOpen}
+            <div class="detail-panel-wrap">
+              <div class="panel">
+                <div class="panel-header">
+                  <b class="panel-title">{f.title}</b>
+                  <button class="close-btn" type="button" aria-label="패널 닫기" onclick={() => (botOpenId = null)}>✕</button>
+                </div>
+                <div class="panel-body">
+                  <div class="ipd">
+                    <dl class="ipd-facts">
+                      <div><dt>등급</dt><dd>{SEVERITY_LABEL[f.severity] ?? '-'}</dd></div>
+                      <div><dt>구분</dt><dd>{BOT_AREA_LABEL[f.area]}</dd></div>
+                      <div><dt>상태</dt><dd>{botStatus(f)}</dd></div>
+                      <div><dt>확인 시각</dt><dd>{fmt(botWhen(f))}</dd></div>
+                    </dl>
+                    {#if botDetail(f)}<p class="bot-full">{botDetail(f)}</p>{/if}
+                    {#if f.status === 'open' && f.error}<p class="bot-error">{f.error}</p>{/if}
+                    <div class="row-act bot-act bot-panel-act">{@render botActions(f, true)}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          {/if}
           </div>
           {#if botTotalPages > 1}
             <CmsPagination page={botPage} totalPages={botTotalPages} onpage={(p) => (botPageWanted = p)} variant="bottom" ariaLabel="보안봇 결과 페이지 탐색" />
@@ -620,29 +695,14 @@
           {#if view.summary.by_category.length === 0}
             <p class="no-data">탐지된 징후가 없습니다.</p>
           {:else}
-            <ul class="bar-list">
-              {#each view.summary.by_category as c (c.category)}
-                <li class="bar-row">
-                  <span class="bar-label">{CATEGORY_LABEL[c.category] ?? c.category}</span>
-                  <span class="bar-track"><span class="bar-fill" style:width="{Math.max(3, (c.events / maxCategory) * 100)}%"></span></span>
-                  <span class="bar-num">{c.events.toLocaleString()}건 · {c.ips.toLocaleString()}곳</span>
-                </li>
-              {/each}
-            </ul>
+            <CmsStatBarsH3D items={categoryBars} unit="건" />
           {/if}
         </div>
         <div>
-          {#if view.summary.timeline.length === 0}
+          {#if timeSegments.length === 0}
             <p class="no-data">기록이 없습니다.</p>
           {:else}
-            <div class="timeline" role="img" aria-label="시간대별 탐지 건수">
-              {#each view.summary.timeline as t (t.bucket)}
-                <span class="tl-col" title="{fmt(t.bucket, kstHour)} · {t.events}건">
-                  <span class="tl-bar" class:high={t.high > 0} style:height="{Math.max(4, (t.events / maxTimeline) * 100)}%"></span>
-                </span>
-              {/each}
-            </div>
-            <p class="tl-axis"><span>{fmt(view.summary.timeline[0].bucket, kstHour)}</span><span>{fmt(view.summary.timeline[view.summary.timeline.length - 1].bucket, kstHour)}</span></p>
+            <CmsStatBars3D compact label="시간대별 탐지 건수" unit="건" centerValue={view.summary.total} segments={timeSegments} />
           {/if}
         </div>
       </div>
@@ -653,7 +713,7 @@
       {@render edges('ip', '위험 접속지 상위')}
       <div class="section-head list-head">
         <h3 class="sub-title flat">위험 접속지 상위</h3>
-        <span class="section-badge">{view.topIps.total.toLocaleString()}곳</span>
+        <span class="section-badge num" title="{view.topIps.total.toLocaleString()}곳" aria-label="{view.topIps.total.toLocaleString()}곳">{view.topIps.total.toLocaleString()}</span>
       </div>
       {#if view.topIps.rows.length === 0}
         <p class="no-data">기간 내 탐지된 접속지가 없습니다.</p>
@@ -699,7 +759,7 @@
       {@render edges('blk', '차단 목록')}
       <div class="section-head list-head">
         <h3 class="sub-title flat">차단 목록</h3>
-        <span class="section-badge">{view.blocks.length.toLocaleString()}곳</span>
+        <span class="section-badge num" title="{view.blocks.length.toLocaleString()}곳" aria-label="{view.blocks.length.toLocaleString()}곳">{view.blocks.length.toLocaleString()}</span>
       </div>
       {#if view.blocks.length === 0}
         <p class="no-data">차단한 접속지가 없습니다.</p>
@@ -762,7 +822,7 @@
       {@render edges('ev', '최근 탐지 기록')}
       <div class="section-head list-head">
         <h3 class="sub-title flat">최근 탐지 기록</h3>
-        <span class="section-badge">{view.events.total.toLocaleString()}건</span>
+        <span class="section-badge num" title="{view.events.total.toLocaleString()}건" aria-label="{view.events.total.toLocaleString()}건">{view.events.total.toLocaleString()}</span>
       </div>
       {#if view.events.rows.length === 0}
         <p class="no-data">탐지 기록이 없습니다.</p>
@@ -805,7 +865,7 @@
       <section class="setting-section">
         <div class="section-head alert-head">
           <h3 class="sub-title flat">긴급 경보</h3>
-          {#if view.alert.status}<span class="section-badge">수신 {view.alert.status.recipients}명</span>{/if}
+          {#if view.alert.status}<span class="section-badge num" title="수신 {view.alert.status.recipients}명" aria-label="수신 {view.alert.status.recipients}명">{view.alert.status.recipients}</span>{/if}
           {#if data.canManage}
             <form class="head-act" method="POST" action="?/testAlert" use:enhance={submit}>
               <button type="submit" class="btn-mini on-white">내게 시험 발송</button>
@@ -853,6 +913,10 @@
           <label class="check"><input type="checkbox" name="auto_block" checked={data.settings.autoBlock} disabled={!data.canManage} /> 위험 접속지 자동 차단</label>
           <input type="hidden" name="rate_limit_field" value="1" />
           <label class="check"><input type="checkbox" name="rate_limit_enabled" checked={data.rateLimitEnabled} disabled={!data.canManage} /> 요청 횟수 제한 사용</label>
+          {#if data.respondEnabled !== null}
+            <input type="hidden" name="respond_field" value="1" />
+            <label class="check"><input type="checkbox" name="respond_enabled" checked={data.respondEnabled} disabled={!data.canManage} /> 학습 자동 대응 사용</label>
+          {/if}
           <div class="num-grid">
             <label>차단 기준 점수<input class="field" type="number" name="block_threshold" min="20" max="1000" value={data.settings.blockThreshold} disabled={!data.canManage} /></label>
             <label>점수 합산 구간(분)<input class="field" type="number" name="window_minutes" min="1" max="120" value={data.settings.windowMinutes} disabled={!data.canManage} /></label>
@@ -883,6 +947,8 @@
   }
   .section-title { font: var(--text-pc-menu-kr-20); color: var(--cs-dark); margin: 0; }
   .sub-title { font: var(--text-pc-menu-kr-20); color: var(--cs-dark); margin: 0 0 18px; }
+  /* 숫자만 담는 원형 배지 — 뜻은 aria-label·title 로 남긴다 */
+  .section-badge.num { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 32px; height: 32px; padding: 0 4px; line-height: 1; font-variant-numeric: tabular-nums; }
   .section-badge {
     background: var(--cs-lilac); color: var(--cs-purple); font: var(--text-pc-body-14); font-weight: 700;
     padding: 2px 10px; border-radius: var(--radius-full); white-space: nowrap;
@@ -903,18 +969,9 @@
 
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
   @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
-  .bar-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-  .bar-row { display: grid; grid-template-columns: 130px 1fr 110px; align-items: center; gap: 10px; font: var(--text-pc-body-14); color: var(--cs-text); }
-  .bar-track { height: 10px; background: var(--cs-surface-gray); border-radius: var(--radius-full); overflow: hidden; }
-  .bar-fill { display: block; height: 100%; background: var(--cs-purple); border-radius: var(--radius-full); }
-  .bar-num { text-align: right; color: var(--cs-text-mid); font: var(--text-pc-script-12); white-space: nowrap; }
-  .timeline { display: flex; align-items: flex-end; gap: 3px; height: 140px; }
-  .tl-col { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 2px; }
-  .tl-bar { display: block; width: 100%; background: var(--cs-purple); border-radius: 2px 2px 0 0; }
-  .tl-bar.high { background: var(--cs-red-badge); }
-  .tl-axis { display: flex; justify-content: space-between; margin: 6px 0 0; font: var(--text-pc-script-12); color: var(--cs-text-light); }
 
   .rt-list { display: flex; flex-direction: column; gap: 6px; overflow-x: auto; }
+  .list-card .rt-list { gap: 12px; }
   .rt-row {
     display: grid; align-items: center; gap: 12px; min-width: 760px;
     padding: 10px 18px; background: var(--cs-surface-gray); border-radius: var(--cms-radius-sm);
@@ -961,10 +1018,43 @@
   .th-sort-arrow { display: inline-flex; align-items: center; }
   .th-sort-arrow-off { opacity: 0.5; }
   .al-row { grid-template-columns: 110px 70px 1.2fr 150px 1.6fr; }
-  .bot-row { grid-template-columns: 56px 100px minmax(0, 1fr) 76px 96px minmax(150px, auto); }
+  .bot-row { position: relative; grid-template-columns: 56px 100px minmax(0, 1fr) 76px 96px minmax(150px, auto); }
   .bot-last { font: var(--text-pc-script-12); color: var(--cs-text-light); }
   .bot-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .bot-detail { font: var(--text-pc-script-12); color: var(--cs-text-mid); overflow-wrap: anywhere; }
+  /* 목록은 한 줄 요약(말줄임) — 전체 내용은 우측 패널 */
+  .bot-detail { font: var(--text-pc-script-12); color: var(--cs-text-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-pick { padding: 0; border: none; background: transparent; font: inherit; font-weight: 700; color: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-pick::after { content: ''; position: absolute; inset: 0; }
+  .bot-row .bot-act { position: relative; z-index: 1; }
+  .bot-on { background: var(--cs-lilac); }
+  .bot-full { font: var(--text-pc-script-12); line-height: 1.8; color: var(--cs-text); overflow-wrap: anywhere; }
+  .bot-panel-act { justify-content: flex-start; }
+  /* 패널이 열리면 목록은 등급·내용·상태만 */
+  .bot-narrow .rt-row { min-width: 0; }
+  .bot-narrow .bot-row { grid-template-columns: 56px minmax(0, 1fr) 76px; }
+  .bot-narrow .bot-wide { display: none; }
+
+  /* 목록 + 우측 상세 패널 (cms-uiux.md §1 목록카드+DetailPanel 4:6, 닫기 §0-10-A close-red) */
+  .content-area { display: flex; gap: 16px; min-height: 0; }
+  .content-area > .bot-list { flex: 4; min-width: 0; }
+  .bot-list { gap: 12px; }
+  .detail-panel-wrap { flex: 6; min-width: 0; position: sticky; top: 16px; align-self: flex-start; }
+  .panel {
+    max-height: calc(100vh - 126px); overflow: hidden; display: flex; flex-direction: column;
+    background: var(--cs-white); border-radius: var(--cms-radius-md); box-shadow: 0px 1px 4px rgba(0,0,0,0.06);
+  }
+  .panel-header { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 16px 20px 0; }
+  .panel-title { font: var(--text-pc-body-14); color: var(--cs-text); overflow-wrap: anywhere; }
+  .panel-body { flex: 1; min-height: 0; overflow-y: auto; display: block; padding: 16px 20px 20px; }
+  .close-btn {
+    margin-left: auto; flex-shrink: 0;
+    width: 28px; height: 28px; min-height: 28px;
+    display: flex; align-items: center; justify-content: center;
+    background: transparent; border: none; border-radius: var(--radius-sm);
+    color: var(--cs-text-light); font-size: 14px; cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .close-btn:hover { background: rgba(255,53,53,0.08); color: var(--cs-red-badge); }
   .bot-error { font: var(--text-pc-script-12); color: var(--cs-error); }
   .bot-dev { font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; }
   .bot-act { gap: 6px; align-items: center; }
@@ -1007,6 +1097,10 @@
   .ipd-judge, .ipd-title { font-size: 13px; font-weight: 700; }
   .ipd-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px 12px; }
   .ipd-facts dt { color: var(--cs-text-mid); }
+  .ipd-origin { display: flex; flex-direction: column; gap: 6px; }
+  .ipd-origin div { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; }
+  .ipd-origin dt { color: var(--cs-text-mid); }
+  .ipd-origin dd { overflow-wrap: anywhere; }
   .ipd-facts dd { font-weight: 700; }
   .ipd-chip { line-height: 1.8; }
   .ipd-list { display: flex; flex-direction: column; gap: 6px; list-style: none; }
