@@ -36,3 +36,33 @@ export function nextLabel(s: string, pickupMethod?: string | null, returnMethod?
   }
   return '다음 단계'
 }
+
+// 출고(계약완료 → 배송중/대여중) 버튼을 누르기 전에 띄우는 확인창 문구. 출고가 아니면 null(확인창 없음).
+// 확인창 없이 한 번 눌러 대여일 이틀 전에 출고되고 고객 알림까지 나간 일(2026-12-22)의 재발 방지.
+export function releaseConfirmMessage(
+  target: {
+    status: string
+    pickupMethod?: string | null
+    startDate?: string | null
+    reservationCode?: string | null
+    itemCount?: number | null
+  },
+  now: Date = new Date(),
+): string | null {
+  if (target.status !== 'confirmed') return null
+
+  const lines = [`${nextLabel(target.status, target.pickupMethod)}를 진행할까요?`]
+  if (target.reservationCode) lines.push(`예약번호: ${target.reservationCode}`)
+  if ((target.itemCount ?? 1) > 1) lines.push(`같은 주문의 ${target.itemCount}개 상품이 함께 처리됩니다.`)
+
+  // 날짜 비교는 한국 시각 기준 (en-CA 형식 = YYYY-MM-DD)
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(now)
+  const start = target.startDate?.slice(0, 10)
+  if (start && start > today) {
+    const days = Math.round((Date.parse(start) - Date.parse(today)) / 86_400_000)
+    lines.push('', `⚠️ 대여 시작일(${start}) ${days}일 전입니다.`)
+  }
+
+  lines.push('', '진행하면 고객에게 알림이 발송됩니다.')
+  return lines.join('\n')
+}
