@@ -37,7 +37,7 @@
     normalizeInspectionStatus,
   } from '$lib/utils/inspection'
   import type { MediaViewerItem } from '$lib/types/media-viewer'
-  import { nextStatus, nextLabel } from '$lib/utils/rentalTransition'
+  import { nextStatus, nextLabel, releaseConfirmMessage } from '$lib/utils/rentalTransition'
   import { revertTarget, revertLabel } from '$lib/utils/rentalRevert'
   import { summarizeOrderTransition } from '$lib/utils/orderStatusTransition'
   import { extractProductId, isProductMatch } from '$lib/utils/qrProductId'
@@ -296,6 +296,15 @@
       goto(`/cms/mobile/qr/${encodeURIComponent(scannedId)}`)
       return
     }
+
+    // 스캔 자동 출고도 버튼과 같은 확인창을 거친다(출고가 아닌 반납 자동 처리는 null → 확인창 없음)
+    const releaseMessage = releaseConfirmMessage({
+      status: unit.status,
+      pickupMethod: unit.pickupMethod,
+      startDate: row.rental_start,
+      reservationCode: row.reservation_code,
+    })
+    if (releaseMessage && !window.confirm(releaseMessage)) return
 
     try {
       const res = await fetch('/api/cms/rental-qr-transition', {
@@ -4579,7 +4588,15 @@
             method="POST"
             action={isMultiOrder ? '/cms/reservation?/updateOrderStatus' : '/cms/reservation?/updateStatus'}
             style:order={row.status === 'shipped' ? 1 : null}
-            use:enhance={() => {
+            use:enhance={({ cancel }) => {
+              const releaseMessage = releaseConfirmMessage({
+                status: row.status,
+                pickupMethod: row.pickup_method,
+                startDate: row.rental_start,
+                reservationCode: row.reservation_code,
+                itemCount: isMultiOrder ? row.order_item_count : 1,
+              })
+              if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }
               isSubmitting = true
               return async ({ result, update }) => {
                 isSubmitting = false

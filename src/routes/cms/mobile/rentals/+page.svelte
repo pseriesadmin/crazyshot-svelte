@@ -7,7 +7,7 @@
   import QrScannerOverlay from '$lib/components/common/QrScannerOverlay.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { extractProductId, extractMemberCode, identifyQrPayload, isProductMatch } from '$lib/utils/qrProductId'
-  import { nextStatus } from '$lib/utils/rentalTransition'
+  import { nextStatus, releaseConfirmMessage } from '$lib/utils/rentalTransition'
   import { hasSettingsAccess } from '$lib/utils/cmsPermissions'
   import { scrollPeek } from '$lib/utils/scrollPeek'
   import CustomerChatButton from '$lib/components/cms/CustomerChatButton.svelte'
@@ -118,6 +118,15 @@
       goto(`/cms/mobile/qr/${encodeURIComponent(scannedId)}`)
       return
     }
+
+    // 스캔 자동 출고도 버튼과 같은 확인창을 거친다(출고가 아닌 반납 자동 처리는 null → 확인창 없음)
+    const releaseMessage = releaseConfirmMessage({
+      status: unit.status,
+      pickupMethod: unit.pickupMethod,
+      startDate: row.rental_start,
+      reservationCode: row.reservation_code,
+    })
+    if (releaseMessage && !window.confirm(releaseMessage)) return
 
     try {
       const res = await fetch('/api/cms/rental-qr-transition', {

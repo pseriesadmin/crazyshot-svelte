@@ -1,7 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms'
   import { goto } from '$app/navigation'
-  import { nextStatus, nextLabel } from '$lib/utils/rentalTransition'
+  import { nextStatus, nextLabel, releaseConfirmMessage } from '$lib/utils/rentalTransition'
   import type { PageData, ActionData } from './$types'
 
   interface Props { data: PageData; form: ActionData }
@@ -85,7 +85,14 @@
         <form
           method="POST"
           action="?/processQrAction"
-          use:enhance={() => {
+          use:enhance={({ cancel }) => {
+            const releaseMessage = releaseConfirmMessage({
+              status: rsv.status,
+              pickupMethod: rsv.pickup_method,
+              startDate: rsv.start_date,
+              reservationCode: rsv.reservation_code,
+            })
+            if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }
             submitting = true
             return ({ update }) => { submitting = false; update() }
           }}
