@@ -1482,7 +1482,7 @@
       {#if current}
         {#if isPdf}
           <div class="mv-pdf">
-            <PdfViewer src={current.url} docLabel="문서" title={displayName} downloadUrl={downloadable ? current.url : undefined} downloadFilename={fileNameOf(current)} />
+            <PdfViewer light src={current.url} docLabel="문서" title={displayName} downloadUrl={downloadable ? current.url : undefined} downloadFilename={fileNameOf(current)} />
           </div>
         {:else if isVideo}
           {#key current.videoId}
@@ -1518,10 +1518,10 @@
 
       {#if items.length > 1}
         <button type="button" class="mv-nav mv-prev" onclick={() => go(-1)} aria-label="이전">
-          <ChevronIcon direction="left" size={12} color="#ffffff" />
+          <ChevronIcon direction="left" size={12} color="currentColor" />
         </button>
         <button type="button" class="mv-nav mv-next" onclick={() => go(1)} aria-label="다음">
-          <ChevronIcon direction="right" size={12} color="#ffffff" />
+          <ChevronIcon direction="right" size={12} color="currentColor" />
         </button>
       {/if}
     </div>
@@ -1614,7 +1614,7 @@
       </button>
     </div>
   {:else}
-  <div class="mv-bar" class:mv-bar-wide={!!onMobileCreate} role="toolbar" aria-label="뷰어 도구">
+  <div class="mv-bar" class:mv-bar-wide={!!onMobileCreate} class:mv-bar-fit={isPdf} role="toolbar" aria-label="뷰어 도구">
     <button type="button" class="mv-btn" class:active={gridMode} onclick={() => (gridMode = !gridMode)} aria-label="썸네일 정렬" aria-pressed={gridMode} title="썸네일 정렬">
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
         <rect x="2" y="2" width="5.5" height="5.5" rx="1.2" fill="currentColor" />
@@ -1696,7 +1696,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    background: rgba(16, 11, 50, 0.88);
+    background: transparent;
     overscroll-behavior: contain;
   }
 
@@ -1711,15 +1711,21 @@
     justify-content: center;
     gap: 10px;
     pointer-events: none;
-    color: var(--cs-white);
+    color: var(--cs-text);
   }
   .mv-title {
+    padding: 6px 14px;
+    border-radius: var(--radius-xl, 30px);
+    background: var(--cs-white);
     font: var(--text-pc-title-16);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .mv-count {
+    padding: 4px 10px;
+    border-radius: var(--radius-xl, 30px);
+    background: var(--cs-white);
     font: var(--text-pc-body-14);
     opacity: 0.7;
     flex-shrink: 0;
@@ -1731,14 +1737,14 @@
     width: 44px; height: 44px;
     border: none;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.16);
-    color: var(--cs-white);
+    background: var(--cs-white);
+    color: var(--cs-text);
     font-size: 18px;
     cursor: pointer;
     display: flex; align-items: center; justify-content: center;
     transition: background 0.12s;
   }
-  .mv-close:hover { background: var(--cs-red-badge); }
+  .mv-close:hover { background: var(--cs-red-badge); color: var(--cs-white); }
 
   /* 본문 */
   .mv-stage {
@@ -1766,17 +1772,23 @@
   .mv-img.dragging { cursor: grabbing; transition: none; }
   .mv-fail {
     margin: 0;
-    color: var(--cs-white);
+    color: var(--cs-text-mid);
     font: var(--text-pc-body-14);
     opacity: 0.8;
   }
   .mv-pdf {
     width: min(960px, 100%);
     height: 100%;
-    background: var(--cs-white);
-    border-radius: var(--cms-radius-md, 15px);
     overflow: hidden;
   }
+  /* 감싸는 판 없이 뒷배경 위에 바로 놓는다 */
+  .mv-pdf :global(.pv.pv--light) {
+    background: color-mix(in srgb, var(--cs-surface-gray) 20%, transparent);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+  .mv-pdf :global(.pv--light .pv-scroll) { background: transparent; }
+  .mv-pdf :global(.pv--light .pv-toolbar) { margin-top: 12px; background: var(--cs-white); }
   .mv-video {
     width: min(960px, 100%);
     max-height: 100%;
@@ -1804,12 +1816,13 @@
     width: 44px; height: 44px;
     border: none;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--cs-white);
+    color: var(--cs-text);
     cursor: pointer;
     display: flex; align-items: center; justify-content: center;
     transition: background 0.12s;
   }
-  .mv-nav:hover { background: rgba(255, 255, 255, 0.3); }
+  .mv-nav:hover { background: var(--cs-purple-op10); }
   .mv-prev { left: 16px; }
   .mv-next { right: 16px; }
 
@@ -1838,11 +1851,11 @@
     padding: 4px;
     border: none;
     border-radius: var(--cms-radius-md, 15px);
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--cs-white);
     cursor: pointer;
     transition: background 0.12s;
   }
-  .mv-thumb:hover { background: rgba(255, 255, 255, 0.25); }
+  .mv-thumb:hover { background: var(--cs-purple-op10); }
   .mv-thumb.current { background: var(--cs-purple); }
   .mv-thumb img {
     width: 100%; height: 100%;
@@ -1891,6 +1904,8 @@
   }
   .mv-bar::-webkit-scrollbar { display: none; }
   .mv-bar-wide { width: min(512px, calc(100vw - 24px)); }
+  /* PDF 는 막대에 버튼이 몇 개 없어 내용 폭만큼만 */
+  .mv-bar.mv-bar-fit { width: max-content; max-width: calc(100vw - 24px); }
   .mv-btn {
     flex-shrink: 0;
     width: 44px; height: 44px;

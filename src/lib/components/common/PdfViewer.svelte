@@ -75,14 +75,23 @@
 
   const PAGE_PADDING = 12 // 쪽 좌우 여백(px) — 가로 맞춤 계산에 사용
   const SIMPLE_MIN_FIT_ZOOM = 0.25 // 단순 모드(고객 화면) 가로 맞춤 하한 — 좁은 모바일에서 A4 한 쪽(약 40%)이 폭에 맞도록
-  const THUMB_WIDTH = 112
+  // 쪽 목록(인덱스) 폭 — 끌어서 조절한다. 썸네일 폭은 목록 폭에서 여백(40px)을 뺀 값
+  const SIDEBAR_DEFAULT = 152
+  const SIDEBAR_MIN = 120
+  const SIDEBAR_MAX = 360
+  const SIDEBAR_STEP = 16
 
   /** 고객에게 그대로 보여 줘도 되는 불러오기 실패 안내 */
   class ViewerLoadError extends Error {}
 
-  type Status = 'loading' | 'ready' | 'error' | 'empty'
+  type Status = 'loading' | 'password' | 'ready' | 'error' | 'empty'
   let status = $state<Status>('loading')
   let errorMessage = $state('')
+  // 비밀번호가 걸린 PDF — 입력값은 pdf.js(브라우저 안)에만 넘기며 서버로 보내거나 저장하지 않는다
+  let password = $state('')
+  let passwordWrong = $state(false)
+  let isProtected = $state(false)
+  let sendPassword: ((pw: string) => void) | null = null
   let pageCount = $state(0)
   let currentPage = $state(1)
   let pageInput = $state('1')
@@ -91,6 +100,32 @@
   let customZoom = $state(1)
   let rotation = $state(0)
   let sidebarOpen = $state(false)
+  let sidebarWidth = $state(SIDEBAR_DEFAULT)
+  let resizing = $state(false)
+  let resizeStart = { x: 0, width: SIDEBAR_DEFAULT }
+  const thumbWidth = $derived(sidebarWidth - 40)
+
+  function setSidebarWidth(next: number): void {
+    // 문서 영역이 절반 아래로 줄지 않게 막는다
+    const half = (sidebarEl?.parentElement?.clientWidth ?? 0) / 2
+    const max = half > SIDEBAR_MIN ? Math.min(SIDEBAR_MAX, half) : SIDEBAR_MAX
+    sidebarWidth = Math.round(Math.min(max, Math.max(SIDEBAR_MIN, next)))
+  }
+  function startResize(e: PointerEvent): void {
+    e.preventDefault()
+    resizing = true
+    resizeStart = { x: e.clientX, width: sidebarWidth }
+    ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  }
+  function moveResize(e: PointerEvent): void {
+    if (resizing) setSidebarWidth(resizeStart.width + e.clientX - resizeStart.x)
+  }
+  function onResizeKey(e: KeyboardEvent): void {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    e.stopPropagation() // 뷰어의 좌우 화살표(파일 넘기기)로 번지지 않게
+    setSidebarWidth(sidebarWidth + (e.key === 'ArrowRight' ? SIDEBAR_STEP : -SIDEBAR_STEP))
+  }
   let containerWidth = $state(0)
   /** 쪽별 기본 크기(pt, 쪽 자체 회전 반영·사용자 회전 미반영) */
   let baseSizes = $state<{ w: number; h: number }[]>([])
@@ -126,6 +161,10 @@
     let cancelled = false
 
     errorMessage = ''
+    password = ''
+    passwordWrong = false
+    isProtected = false
+    sendPassword = null
     pageCount = 0
     baseSizes = []
     if (!url) {
@@ -150,11 +189,23 @@
         const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
         pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
         // data는 pdf.js가 워커로 넘기며 비워지므로 복사본을 넘기고 원본 바이트는 인쇄·해시 계산용으로 보관한다
-        const loaded = await pdfjs.getDocument({
+        const loadingTask = pdfjs.getDocument({
           data: bytes.slice(),
           isEvalSupported: false,
           useSystemFonts: false,
-        }).promise
+        })
+        // 암호 PDF는 pdf.js가 비밀번호를 물어 온다(reason 2 = 틀린 비밀번호). 입력할 때까지 promise 는 대기한다
+        loadingTask.onPassword = (update: (pw: string) => void, reason: number) => {
+          if (cancelled) return
+          sendPassword = update
+          isProtected = true
+          passwordWrong = reason === 2
+          status = 'password'
+        }
+        controller.signal.addEventListener('abort', () => {
+          if (sendPassword) void loadingTask.destroy() // 비밀번호 입력 대기 중에 닫은 경우
+        })
+        const loaded = await loadingTask.promise
         if (cancelled) {
           void loaded.destroy()
           return
@@ -203,6 +254,21 @@
       controller.abort()
     }
   })
+
+  function submitPassword(): void {
+    if (!password || !sendPassword) return
+    const send = sendPassword
+    status = 'loading'
+    send(password)
+    password = ''
+  }
+
+  /** 뷰어가 다른 폼 안에 놓일 수 있어(고객 상세 패널) <form> 대신 Enter 를 직접 처리한다 */
+  function onPasswordKey(e: KeyboardEvent): void {
+    if (e.key !== 'Enter' || e.isComposing) return
+    e.preventDefault()
+    submitPassword()
+  }
 
   // 컴포넌트가 사라질 때 pdf.js 자원 해제
   $effect(() => {
@@ -275,17 +341,18 @@
 
   async function renderThumb(n: number): Promise<void> {
     if (!doc || !sidebarEl) return
-    const key = `${rotation}`
+    const width = thumbWidth
+    const key = `${rotation}:${width}`
     if (thumbRendered.get(n) === key) return
     const holder = sidebarEl.querySelector<HTMLElement>(`[data-thumb="${n}"] .pv-thumb-canvas`)
     if (!holder) return
     thumbTasks.get(n)?.cancel()
     thumbTasks.delete(n)
     const page = await doc.getPage(n)
-    if (`${rotation}` !== key) return // 기다리는 사이 회전이 바뀌었으면 이 요청은 버린다(새 회전으로 다시 요청됨)
+    if (`${rotation}:${thumbWidth}` !== key) return // 기다리는 사이 회전·폭이 바뀌었으면 이 요청은 버린다(새 회전으로 다시 요청됨)
     const base = baseSizes[n - 1]
     const viewport = page.getViewport({
-      scale: thumbnailScale(base ? (swapAxes ? base.h : base.w) : 0, THUMB_WIDTH),
+      scale: thumbnailScale(base ? (swapAxes ? base.h : base.w) : 0, width),
       rotation: normalizeRotation((pageRotates[n - 1] ?? 0) + rotation),
     })
     let canvas = holder.querySelector('canvas')
@@ -297,8 +364,8 @@
     const ratio = dpr()
     canvas.width = Math.floor(viewport.width * ratio)
     canvas.height = Math.floor(viewport.height * ratio)
-    canvas.style.width = `${Math.floor(viewport.width)}px`
-    canvas.style.height = `${Math.floor(viewport.height)}px`
+    canvas.style.width = '100%' // 끄는 동안에도 바로 늘고 줄도록 — 놓으면 선명하게 다시 그린다
+    canvas.style.height = 'auto'
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     const task = page.render({ canvasContext: ctx, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined })
@@ -370,9 +437,10 @@
     }
   })
 
-  // 쪽 목록을 열면 썸네일을 그린다
+  // 쪽 목록을 열거나 폭 조절을 마치면 썸네일을 그린다
   $effect(() => {
-    if (status !== 'ready' || !sidebarOpen) return
+    void thumbWidth
+    if (status !== 'ready' || !sidebarOpen || resizing) return
     void tick().then(reobserveThumbs)
   })
 
@@ -556,16 +624,19 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14" /></svg>
         </a>
       {/if}
-      <button type="button" class="pv-icon-btn" aria-label="인쇄" onclick={handlePrint} disabled={status !== 'ready'}>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2M7 14h10v6H7z" /></svg>
-      </button>
+      {#if !isProtected}
+        <!-- 암호 PDF는 인쇄용 숨은 화면이 다시 비밀번호를 요구해 빈 출력이 되므로 버튼을 숨긴다 -->
+        <button type="button" class="pv-icon-btn" aria-label="인쇄" onclick={handlePrint} disabled={status !== 'ready'}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2M7 14h10v6H7z" /></svg>
+        </button>
+      {/if}
     </div>
   </div>
   {/if}
 
   <div class="pv-body">
     {#if sidebarOpen && status === 'ready'}
-      <div class="pv-sidebar" bind:this={sidebarEl} role="navigation" aria-label="쪽 목록">
+      <div class="pv-sidebar" bind:this={sidebarEl} role="navigation" aria-label="쪽 목록" style:width="{sidebarWidth}px" style:--pv-thumb-w="{thumbWidth}px">
         {#each Array.from({ length: pageCount }, (_, i) => i + 1) as n (n)}
           <button
             type="button"
@@ -581,6 +652,24 @@
           </button>
         {/each}
       </div>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="pv-resizer pv-hide-sm"
+        class:active={resizing}
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-label="쪽 목록 폭 조절"
+        aria-valuemin={SIDEBAR_MIN}
+        aria-valuemax={SIDEBAR_MAX}
+        aria-valuenow={sidebarWidth}
+        onpointerdown={startResize}
+        onpointermove={moveResize}
+        onpointerup={() => (resizing = false)}
+        onpointercancel={() => (resizing = false)}
+        onkeydown={onResizeKey}
+        ondblclick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
+      ></div>
     {/if}
 
     <div class="pv-scroll" bind:this={scrollEl} onscroll={handleScroll}>
@@ -588,6 +677,24 @@
         <p class="pv-message" role="status">{emptyMessage}</p>
       {:else if status === 'loading'}
         <p class="pv-message" role="status">{docLabel}를 불러오는 중이에요…</p>
+      {:else if status === 'password'}
+        <div class="pv-message">
+          <div class="pv-pw">
+            <input
+              type="password"
+              class="pv-pw-input"
+              placeholder="PDF 비밀번호"
+              aria-label="PDF 비밀번호"
+              autocomplete="off"
+              bind:value={password}
+              oninput={(e) => e.stopPropagation()}
+              onkeydown={onPasswordKey}
+              {@attach (el) => el.focus()}
+            />
+            <button type="button" class="pv-pw-btn" onclick={submitPassword}>확인</button>
+          </div>
+          {#if passwordWrong}<p role="alert">비밀번호가 틀렸어요.</p>{/if}
+        </div>
       {:else if status === 'error'}
         <div class="pv-message" role="alert">
           <p>{errorMessage}</p>
@@ -702,7 +809,6 @@
   .pv-body { display: flex; flex: 1; min-height: 0; }
 
   .pv-sidebar {
-    width: 152px;
     flex-shrink: 0;
     overflow-y: auto;
     padding: 12px 8px;
@@ -725,8 +831,38 @@
   }
   .pv-thumb:hover { background: rgba(255, 255, 255, 0.1); }
   .pv-thumb.active { background: var(--cs-purple); }
-  .pv-thumb-canvas { display: block; min-height: 40px; background: var(--cs-white); }
+  .pv-thumb-canvas { display: block; width: var(--pv-thumb-w); min-height: 40px; line-height: 0; background: var(--cs-white); }
   .pv-thumb-label { font: var(--text-pc-script-12); }
+
+  /* 폭 조절 손잡이 — 선 없이 가운데 짧은 알약만 */
+  .pv-resizer {
+    position: relative;
+    flex-shrink: 0;
+    width: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none; /* 선택 상태는 아래 선·막대 색으로 보여 준다 */
+  }
+  /* 옅은 회색 1px 선 + 가운데 잡는 막대 — 올리거나 선택하면 보라색 */
+  .pv-resizer::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50% - 0.5px);
+    width: 1px;
+    background: var(--cs-border);
+  }
+  .pv-resizer::before { content: ''; z-index: 1; width: 4px; height: 40px; border-radius: 2px; background: var(--cs-purple-pale); }
+  .pv-resizer:hover::before,
+  .pv-resizer:focus::before,
+  .pv-resizer.active::before,
+  .pv-resizer:hover::after,
+  .pv-resizer:focus::after,
+  .pv-resizer.active::after { background: var(--cs-purple-40); }
 
   .pv-scroll {
     position: relative;
@@ -755,6 +891,30 @@
   }
   .pv-link { color: var(--cs-white); font-weight: 700; text-decoration: underline; }
 
+  .pv-pw { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+  .pv-pw-input {
+    width: 220px;
+    height: 44px;
+    padding: 0 14px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: var(--cs-white);
+    color: var(--cs-text);
+    font: var(--text-pc-body-14);
+    font-size: 16px; /* iOS 입력 확대 방지 */
+  }
+  .pv-pw-btn {
+    height: 44px;
+    padding: 0 20px;
+    border: none;
+    border-radius: var(--radius-md);
+    background: var(--cs-purple-light);
+    color: var(--cs-white);
+    font: var(--text-pc-body-14);
+    cursor: pointer;
+  }
+  .pv-pw-btn:hover { background: var(--cs-purple); }
+
   /* ── 밝은 톤(light) — 옅은 퍼플 바탕 위에 옅은 퍼플 라운드 도구줄·라운드 본문 영역으로 구역을 나눈다. 상품설명서 모달 전용, 기본(계약서 뷰어)은 위의 어두운 톤 그대로 ── */
   .pv--light { background: var(--cs-lilac); color: var(--cs-text); }
   .pv--light .pv-toolbar {
@@ -763,7 +923,7 @@
     background: var(--cs-purple-op10);
   }
   .pv--light .pv-title { display: none; } /* 파일 이름은 모달 머리줄에 이미 있다 */
-  .pv--light .pv-body { gap: 8px; padding: 0 12px 12px; }
+  .pv--light .pv-body { padding: 0 12px 12px; }
   .pv--light .pv-sidebar { background: transparent; padding: 0 4px 0 0; }
   .pv--light .pv-scroll { background: var(--cs-purple-op10); border-radius: var(--radius-lg); }
   .pv--light .pv-zoom,
