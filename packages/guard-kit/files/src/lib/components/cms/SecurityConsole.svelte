@@ -134,16 +134,30 @@
         ]
       : [],
   )
+
+  // 목록은 접힌 한 줄 — 고른 접속지만 펼친다. 상세 패널을 쓰는 화면은 패널에 연 접속지가 곧 펼친 줄이다
+  let openIp = $state<string | null>(null)
+  const isOpen = (ip: string): boolean => (detailSubmit ? detailIp === ip : openIp === ip)
+  const toggleOpen = (ip: string): void => { openIp = openIp === ip ? null : ip }
+
+  /** 줄의 설명 영역을 눌러도 머리 줄 버튼과 같은 동작 — 버튼을 직접 누른 경우와 글자를 끌어 고르는 중에는 넘긴다 */
+  function pickCard(e: MouseEvent, ip: string): void {
+    const target = e.target
+    if (!(target instanceof Element) || !(e.currentTarget instanceof HTMLElement)) return
+    if (target.closest('button') || window.getSelection()?.toString()) return
+    if (detailSubmit) e.currentTarget.querySelector('form')?.requestSubmit()
+    else toggleOpen(ip)
+  }
 </script>
 
 {#snippet cardHead(ip: string, inner: Snippet, tone: 'error' | 'warn' | 'quiet')}
   {#if detailSubmit}
     <form method="POST" action="?/ipDetail" data-detail="card:{ip}" use:enhance={detailSubmit}>
       <input type="hidden" name="ip" value={ip} />
-      <button type="submit" class="card-head card-head-btn head-{tone}" aria-expanded={detailIp === ip} aria-label="{ip} 상세 내역">{@render inner()}</button>
+      <button type="submit" class="card-head card-head-btn head-{tone}" aria-expanded={isOpen(ip)} aria-label="{ip} 상세 내역">{@render inner()}</button>
     </form>
   {:else}
-    <div class="card-head head-{tone}">{@render inner()}</div>
+    <button type="button" class="card-head card-head-btn head-{tone}" aria-expanded={isOpen(ip)} aria-label="{ip} 상세 내역" onclick={() => toggleOpen(ip)}>{@render inner()}</button>
   {/if}
 {/snippet}
 
@@ -174,22 +188,26 @@
     <p class="no-data">확인할 사건이 없습니다.</p>
   {:else}
     <div class="content-area">
-    <ul class="cards" class:cards-narrow={panelOpen}>
+    <ul class="cards">
       {#each cards as c (c.incident.ip)}
         {@const i = c.incident}
-        <li class="card" class:card-on={detailIp === i.ip}>
-          <div class="card-pick">
+        <li class="card tone-{i.level === 'high' ? 'error' : 'warn'}" class:card-open={isOpen(i.ip)} class:card-on={detailIp === i.ip}>
+          <!-- 키보드는 머리 줄 버튼으로 연다 -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="card-pick" onclick={(e) => pickCard(e, i.ip)}>
             {#snippet incidentHead()}
               <b class="ip">{i.ip}</b>
               <span class="badge {i.level === 'high' ? 'badge-error' : 'badge-warn'}">{i.level === 'high' ? '위험' : '주의'}</span>
               <span class="when">{fmt(i.lastAt)}</span>
             {/snippet}
             {@render cardHead(i.ip, incidentHead, i.level === 'high' ? 'error' : 'warn')}
-            <dl class="facts">
-              <dt>무슨 일</dt><dd>{i.what}</dd>
-              <dt>왜 위험</dt><dd>{i.why}</dd>
-              <dt>추천 조치</dt><dd>{i.recommendLabel}</dd>
-            </dl>
+            {#if isOpen(i.ip)}
+              <dl class="facts">
+                <dt>무슨 일</dt><dd>{i.what}</dd>
+                <dt>왜 위험</dt><dd>{i.why}</dd>
+                <dt>추천 조치</dt><dd>{i.recommendLabel}</dd>
+              </dl>
+            {/if}
           </div>
           {#if c.message}
             <div class="acts">
@@ -233,8 +251,10 @@
         </li>
       {/each}
       {#each controls ?? [] as c (c.ip)}
-        <li class="card" class:card-on={detailIp === c.ip}>
-          <div class="card-pick">
+        <li class="card tone-quiet" class:card-open={isOpen(c.ip)} class:card-on={detailIp === c.ip}>
+          <!-- 키보드는 머리 줄 버튼으로 연다 -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="card-pick" onclick={(e) => pickCard(e, c.ip)}>
             {#snippet controlHead()}
               <b class="ip">{c.ip}</b>
               <span class="when">{fmt(c.expiresAt)}까지</span>
@@ -327,9 +347,24 @@
   .badge-ok    { background: rgba(16,185,129,0.12); color: var(--cs-success-light); }
   .no-data { text-align: center; padding: 32px 20px; font: var(--text-m-script-14); color: var(--cs-text-light); margin: 0; }
 
-  /* 카드는 2열로 나란히 — 같은 줄 카드는 높이를 맞추고 버튼 줄은 아래에 붙인다 */
-  .cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
-  .card { background: var(--cs-surface-gray); border-radius: var(--cms-radius-sm); overflow: hidden; display: flex; flex-direction: column; }
+  /* 접힌 한 줄 목록 — 머리 줄(접속지·등급·시각) 오른쪽에 버튼 묶음. 고른 줄만 펼쳐 설명과 버튼 줄을 아래에 보인다 */
+  .cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .card { background: var(--cs-surface-gray); border-radius: var(--cms-radius-sm); overflow: hidden; display: flex; flex-wrap: wrap; align-items: center; }
+  .card-pick { flex: 1 1 240px; min-width: 0; cursor: pointer; }
+  .card-open .card-pick, .card-open .acts { flex-basis: 100%; }
+  /* 펼친 줄의 버튼 묶음도 접힌 줄과 같은 오른쪽 자리 */
+  .card-open .acts { justify-content: flex-end; }
+  /* 접힌 줄은 줄 전체가 등급 색 면 — 머리 줄 면은 겹치지 않게 비운다 */
+  .card.tone-error:not(.card-open) { background: rgba(255,53,53,0.10); }
+  .card.tone-warn:not(.card-open) { background: rgba(255,69,0,0.08); }
+  .card.tone-quiet:not(.card-open) { background: var(--cs-lilac); }
+  .card:not(.card-open) .card-head { background: transparent; }
+  /* 폭이 좁아 아래 줄로 내려가도 오른쪽에 붙는다 */
+  .card:not(.card-open) .acts { margin-left: auto; padding: 7px 18px 7px 0; }
+  /* 접힌 줄의 버튼은 폭을 줄인다(좌우 여백 20px → 12px, 가로폭 약 20% 축소) */
+  .card:not(.card-open) .btn { padding: 0 12px; }
+  .card:not(.card-open) .btn-quiet { background: var(--cs-white); }
+  .card:not(.card-open) .btn-quiet:hover { background: var(--cs-purple-op10); }
   /* 머리 줄(접속지·등급·시각)은 등급 색 면의 바 — 배지와 같은 색 토큰 */
   .card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 18px; }
   .head-error { background: rgba(255,53,53,0.10); }
@@ -337,10 +372,8 @@
   .head-quiet { background: var(--cs-lilac); }
   .card-head .badge { background: var(--cs-white); }
   .card-on .head-quiet { background: var(--cs-white); }
-  /* 카드 선택 — 머리 줄이 버튼이고, 누르는 범위는 설명 줄까지(버튼 줄 제외) */
-  .card-pick { position: relative; }
+  /* 줄 선택 — 머리 줄이 버튼이고, 누르는 범위는 설명 줄까지(버튼 묶음 제외) */
   .card-head-btn { width: 100%; border: none; text-align: left; cursor: pointer; }
-  .card-head-btn::after { content: ''; position: absolute; inset: 0; }
   .card-on { background: var(--cs-lilac); }
   /* 선택된 카드 위에서는 같은 색 버튼이 묻히지 않게 흰 면으로 */
   .card-on .btn-quiet { background: var(--cs-white); }
@@ -349,7 +382,6 @@
   /* 목록 + 우측 상세 패널 (cms-uiux.md §1 목록카드+DetailPanel 4:6, 패널은 상품목록 정본처럼 화면에 붙어 따라온다) */
   .content-area { display: flex; gap: 16px; min-height: 0; margin-top: 24px; }
   .content-area > .cards { flex: 4; min-width: 0; align-content: start; }
-  .cards-narrow { grid-template-columns: minmax(0, 1fr); }
   .detail-panel-wrap { flex: 6; min-width: 0; position: sticky; top: 16px; align-self: flex-start; }
   .panel {
     max-height: calc(100vh - 126px); overflow: hidden; display: flex; flex-direction: column;
