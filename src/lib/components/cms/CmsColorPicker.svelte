@@ -6,12 +6,14 @@
     value?: string
     id?: string
     onchange?: (hex: string) => void
+    /** 화면별로 다른 토큰 칩이 필요할 때만 지정(예: 흰색 포함) */
+    presets?: string[]
   }
 
-  let { value = $bindable('#3B2F8A'), id = 'cms-color', onchange }: Props = $props()
-
   // app.css 디자인 토큰의 공식 값(데이터로 저장되므로 hex 로 보관)
-  const PRESETS = ['#3B2F8A', '#100B32', '#201857', '#FF3535', '#CF0000', '#FF4500', '#666666', '#444444', '#ECEBF4']
+  const DEFAULT_PRESETS = ['#3B2F8A', '#100B32', '#201857', '#FF3535', '#CF0000', '#FF4500', '#666666', '#444444', '#ECEBF4']
+
+  let { value = $bindable('#3B2F8A'), id = 'cms-color', onchange, presets = DEFAULT_PRESETS }: Props = $props()
 
   let draft = $state('')
   let editing = $state(false)
@@ -38,7 +40,7 @@
 
 <div class="cp-wrap">
   <div class="cp-presets">
-    {#each PRESETS as c (c)}
+    {#each presets as c (c)}
       <button
         type="button"
         class="cp-swatch"

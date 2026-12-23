@@ -7,6 +7,8 @@ import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { requireMenuAccessAction } from '$lib/server/requireMenuAccess'
 import { isBadgeSvgUrl } from '$lib/utils/badgeSvgUrl'
 import { safeNoticeLink } from '$lib/utils/noticeLink'
+import { readDetailBanner, writeDetailBanner } from '$lib/server/productDetailBanner'
+import { checkDetailBanner, type DetailBannerSettings } from '$lib/utils/productDetailBanner'
 import type { BadgeCouponOption, BadgeProductName, BadgeRule, BadgeTemplate } from '$lib/types/badge'
 import type { PageServerLoad, Actions } from './$types'
 
@@ -49,7 +51,27 @@ export const load: PageServerLoad = async ({ parent, locals, url }) => {
   // 배지 탭일 때만 배지 데이터를 읽는다(배지 표는 서버 전용 — 매니저 확인을 통과한 뒤 서비스 롤로 조회)
   const badge = tab === 'badge' || tab === 'badge-settings' ? await loadBadgeData() : EMPTY_BADGE_DATA
 
-  return { tab, banners: (banners ?? []) as Banner[], badge }
+  // 상품상세 배너는 '홍보/슬롯 현황' 탭에서만 읽는다(null = 조회 실패)
+  const detailBanner = tab === 'slots' ? await readDetailBanner() : undefined
+
+  return { tab, banners: (banners ?? []) as Banner[], badge, detailBanner }
+}
+
+/** 상품상세 배너 공통 — 권한 확인 → 현재 값 읽기 → 바꾸기 → 저장 */
+async function changeDetailBanner(
+  locals: App.Locals,
+  change: (current: DetailBannerSettings) => DetailBannerSettings | string,
+) {
+  // 화면 공통 토스트는 ok === false 일 때만 오류를 띄운다 — 실패 값에는 항상 ok: false 를 넣는다
+  const reject = (status: number, error: string) => fail(status, { ok: false as const, error })
+  const denied = await badgeGuard(locals)
+  if (denied) return reject(denied.status, String((denied.data as { error?: string }).error ?? '권한 없음'))
+  const current = await readDetailBanner()
+  if (!current) return reject(500, '배너 설정을 불러오지 못했어요.')
+  const next = change(current)
+  if (typeof next === 'string') return reject(400, next)
+  if (!(await writeDetailBanner(next))) return reject(500, '저장에 실패했어요.')
+  return { ok: true as const }
 }
 
 // ─── 배지 탭 ─────────────────────────────────────────────────────────────────
@@ -274,6 +296,46 @@ export const actions: Actions = {
     const ids = (await request.formData()).getAll('ids').map((v) => asUuidOrNull(v)).filter((v): v is string => v !== null)
     if (ids.length === 0) return fail(400, { error: '잘못된 요청이에요' })
     return callBadgeRpc(locals, 'cms_reorder_badge_templates', { p_ids: ids })
+  },
+
+  saveDetailBanner: async ({ request, locals }) => {
+    const f = await request.formData()
+    const id = String(f.get('id') ?? '').trim()
+    return changeDetailBanner(locals, (current) => {
+      const old = current.items.find((b) => b.id === id)
+      if (id && !old) return '수정할 배너를 찾을 수 없어요.'
+      const checked = checkDetailBanner({
+        id: id || crypto.randomUUID(),
+        is_active: old?.is_active ?? true,
+        ...Object.fromEntries(['name', 'type', 'image_url', 'image_url_mobile', 'text', 'text_color', 'bg_color', 'link_type', 'link'].map((k) => [k, String(f.get(k) ?? '')])),
+      })
+      if (!checked.ok) return checked.error
+      const items = old ? current.items.map((b) => (b.id === id ? checked.banner : b)) : [...current.items, checked.banner]
+      return { mode: f.get('mode') === 'fixed' ? 'fixed' : 'random', items }
+    })
+  },
+
+  toggleDetailBanner: async ({ request, locals }) => {
+    const id = String((await request.formData()).get('id') ?? '')
+    return changeDetailBanner(locals, (current) => ({
+      ...current,
+      items: current.items.map((b) => (b.id === id ? { ...b, is_active: !b.is_active } : b)),
+    }))
+  },
+
+  deleteDetailBanner: async ({ request, locals }) => {
+    const id = String((await request.formData()).get('id') ?? '')
+    const result = await changeDetailBanner(locals, (current) => ({ ...current, items: current.items.filter((b) => b.id !== id) }))
+    // deleted: CmsDeleteButton 이 성공 안내를 직접 띄운다
+    return 'ok' in result ? { ...result, deleted: true } : result
+  },
+
+  reorderDetailBanner: async ({ request, locals }) => {
+    const ids = (await request.formData()).getAll('ids').map(String)
+    return changeDetailBanner(locals, (current) => {
+      const rank = (id: string): number => (ids.includes(id) ? ids.indexOf(id) : ids.length)
+      return { ...current, items: [...current.items].sort((a, b) => rank(a.id) - rank(b.id)) }
+    })
   },
 
   createBanner: async ({ request, locals }) => {

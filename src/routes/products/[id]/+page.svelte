@@ -38,6 +38,8 @@
   import { openWishMdSheet } from '$lib/stores/wishMdSheet.svelte';
   import { normalizeKeyValueList } from '$lib/utils/keyValueList';
   import PdfModal from '$lib/components/common/PdfModal.svelte';
+  import ProductDetailBannerStrip from '$lib/components/products/ProductDetailBannerStrip.svelte';
+  import type { ProductDetailBanner } from '$lib/utils/productDetailBanner';
   import { getSupabaseUrl } from '$lib/env/supabasePublic';
   import { normalizeManualFiles, manualPublicUrl } from '$lib/utils/productManuals';
   import { resolveLeadRule, isPickupDateBlocked, leadTimeMessage, stripServerGuardPrefix } from '$lib/utils/pickupLeadTime';
@@ -118,6 +120,7 @@
       /** 상품 배지(CMS 프로모션 '배지') — 상품 id → 배지 목록 */
       productBadges?: Record<string, import('$lib/types/badge').CustomerBadge[]>;
       productCardKeywords?: Record<string, string[]>;
+      detailBanner?: ProductDetailBanner | null;
     };
   }
   let { data }: Props = $props();
@@ -1385,6 +1388,9 @@
         </div>
       {/if}
     </div>
+    {#if data.detailBanner}
+      <ProductDetailBannerStrip banner={data.detailBanner} />
+    {/if}
     <!-- PC 그라디언트 구분선 -->
     <div class="gradient-bar" aria-hidden="true"></div>
   </div>
