@@ -189,6 +189,49 @@
     goto(`/cms/accounts/list?selected=${data.session.user.id}`)
   }
 
+  // PC형 CMS 화면(모바일 CMS·로그인 제외)
+  const isDesktopShell = $derived(!!data.cmsRole && !page.url.pathname.startsWith('/cms/mobile'))
+
+  // 태블릿에서 1280 폭 화면이 축소될 때 100vh 가 축소 전 높이로 남아 아래가 비는 것을 막는다:
+  // 화면이 1280(.cms-shell min-width)보다 좁으면 기준 폭을 1280 으로 선언하고, 벗어나면 원래 값으로 되돌린다.
+  $effect(() => {
+    if (!isDesktopShell) return
+    const meta = document.querySelector('meta[name="viewport"]')
+    const original = meta?.getAttribute('content')
+    if (!meta || !original) return
+
+    // 방향은 창 모양이 아니라 기기 방향으로 판단한다(키보드가 뜨면 창이 가로로 긴 모양이 될 수 있다)
+    const orientation = window.screen.orientation
+    const isPortrait = () =>
+      orientation ? orientation.type.startsWith('portrait') : window.matchMedia('(orientation: portrait)').matches
+    const rotateTarget: EventTarget = orientation ?? window
+    const rotateEvent = orientation ? 'change' : 'orientationchange'
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const apply = () => {
+      clearTimeout(timer)
+      // iOS 의 screen.width 는 회전해도 바뀌지 않아 방향에 맞는 변을 고른다
+      const sides = [window.screen.width, window.screen.height]
+      const screenWidth = isPortrait() ? Math.min(...sides) : Math.max(...sides)
+      if (screenWidth >= 1280) {
+        meta.setAttribute('content', original)
+        return
+      }
+      const scale = screenWidth / 1280
+      const base = `width=1280, initial-scale=${scale}, minimum-scale=${scale}`
+      // 이미 열린 화면은 배율을 고정해야 축소가 적용된다. 적용 뒤에는 두 손가락 확대를 다시 허용한다.
+      meta.setAttribute('content', `${base}, maximum-scale=${scale}`)
+      timer = setTimeout(() => meta.setAttribute('content', `${base}, maximum-scale=5`), 300)
+    }
+
+    apply()
+    rotateTarget.addEventListener(rotateEvent, apply)
+    return () => {
+      clearTimeout(timer)
+      rotateTarget.removeEventListener(rotateEvent, apply)
+      meta.setAttribute('content', original)
+    }
+  })
+
   // 세션 만료 감지 (활성 중 token refresh 실패 시)
   $effect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
@@ -282,7 +325,7 @@
   }
 </script>
 
-{#if data.cmsRole && !page.url.pathname.startsWith('/cms/mobile')}
+{#if isDesktopShell}
   <div class="cms-shell">
 
     <!-- 네비게이션 로딩 오버레이 -->
