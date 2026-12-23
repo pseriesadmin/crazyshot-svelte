@@ -13,6 +13,7 @@
   import CmsViewToggle from '$lib/components/cms/CmsViewToggle.svelte'
   import BannerEditPanel from '$lib/components/cms/banner/BannerEditPanel.svelte'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
+  import ProductDetailBannerCard from '$lib/components/cms/banner/ProductDetailBannerCard.svelte'
   import type { SuggestPickerOption } from '$lib/types/suggest-picker'
   import { fly } from 'svelte/transition'
   import { validateUploadFile, validateUploadFileSize } from '$lib/utils/fileValidation'
@@ -437,6 +438,7 @@
           {/if}
         </div>
       {/each}
+      <ProductDetailBannerCard settings={data.detailBanner} />
     </div>
 
   <!-- ─── 전체 목록 ─── -->

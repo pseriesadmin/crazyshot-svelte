@@ -1,5 +1,7 @@
 import { dev } from '$app/environment';
 import { loadProductBadgeMap } from '$lib/server/productBadges';
+import { readDetailBanner } from '$lib/server/productDetailBanner';
+import { pickDetailBanner } from '$lib/utils/productDetailBanner';
 import { loadCardKeywordMap } from '$lib/server/productCardKeywords';
 import { loadOptionBundleComponents } from '$lib/server/products/optionBundleComponents';
 import { error } from '@sveltejs/kit';
@@ -62,9 +64,10 @@ async function attachPrices(
 	};
 }
 
-function devFallbackForLegacyNine(rawId: string): { product: ProductDetailRow; productId: string; categoryLabel: string | null; wishedIds: string[]; isLoggedIn: boolean } | null {
+function devFallbackForLegacyNine(rawId: string): { product: ProductDetailRow; productId: string; categoryLabel: string | null; wishedIds: string[]; isLoggedIn: boolean; detailBanner: null } | null {
 	if (!dev || rawId !== '9') return null;
 	return {
+		detailBanner: null,
 		product: CANON_EOS_R5_FIXTURE,
 		productId: '9',
 		categoryLabel: null,
@@ -474,7 +477,11 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 	const productBadges = await loadProductBadgeMap(locals.supabase, [String(row.id), ...popularProducts.map((p) => p.id)]);
 	const productCardKeywords = await loadCardKeywordMap(locals.supabase, [String(row.id), ...popularProducts.map((p) => p.id)]);
 
+	// 상품상세 배너(CMS 프로모션 '홍보/슬롯 현황') — 조회 실패는 배너 없이 화면을 보여준다
+	const detailBannerSettings = await readDetailBanner().catch(() => null);
+
 	return {
+		detailBanner: detailBannerSettings ? pickDetailBanner(detailBannerSettings) : null,
 		product: enriched,
 		productId: String(row.id),
 		productBadges,
