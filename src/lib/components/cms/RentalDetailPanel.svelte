@@ -5814,6 +5814,9 @@
   /* 무인보관함 제목 줄(배정 확정 버튼 포함)과 아래 입력 박스 사이 여백 — 운송장 그룹(.rental-shipping-group)과 같은 12px */
   .locker-group .section-title-row { margin-bottom: 12px; }
   .locker-no-input { flex: 0 0 130px; }
+  /* 상세 패널 폭 안에 입력칸·발송 대상 버튼이 모두 보이도록 줄바꿈(모바일 대여현황과 같은 방식) */
+  .locker-group .info-row { flex-wrap: wrap; }
+  .locker-group .tracking-input { flex: 1 1 160px; min-width: 0; }
   /* 입력 가이드(placeholder) — 강조 없이 본문보다 한 단계 작은 폰트 토큰(12px), 굵기 보통 */
   .locker-input::placeholder { font: var(--text-pc-script-12); font-weight: 400; }
   .locker-test-result { margin-top: 8px; }
