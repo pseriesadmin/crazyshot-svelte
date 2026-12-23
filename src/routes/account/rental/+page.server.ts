@@ -29,6 +29,7 @@ export interface MyRental {
   reservation_code:       string
   start_date:             string | null
   end_date:               string | null
+  pickup_method:          string | null
   return_method:          string | null
   return_time:            string | null
   created_at:             string
@@ -172,6 +173,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       reservation_code:       r.reservation_code as string,
       start_date:             r.start_date as string | null,
       end_date:               r.end_date as string | null,
+      pickup_method:          r.pickup_method as string | null,
       return_method:          r.return_method as string | null,
       return_time:            r.return_time as string | null,
       created_at:             r.created_at as string,
@@ -238,7 +240,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
       payment: pickCardPayment(g.items.map(i => i.id), payments),
       journeyDetails: buildJourneyStepDetails({
         status: g.status, start_date: g.start_date, end_date: g.end_date, created_at: g.created_at, return_time: g.return_time,
-        tracking_number: tracked?.tracking_number ?? g.tracking_number, courier_code: tracked?.courier_code ?? g.courier_code,
+        tracking_number: tracked?.tracking_number ?? g.tracking_number, courier_code: tracked?.courier_code ?? g.courier_code, pickup_method: g.pickup_method,
       }),
     }
   })

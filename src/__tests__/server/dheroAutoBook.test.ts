@@ -118,7 +118,7 @@ describe('runDheroAutoBook — 대상 판정', () => {
   })
 
   it('같은 방식은 스위치를 한 번만 조회한다', async () => {
-    candidateRows = [{ id: 1, pickup_method: 'x' }, { id: 2, pickup_method: 'x' }]
+    candidateRows = [{ id: 1, pickup_method: 'crazydelivery' }, { id: 2, pickup_method: 'crazydelivery' }]
     await runDheroAutoBook(admin as never, NOW)
     expect(mockIsIntegration).toHaveBeenCalledTimes(1)
   })
@@ -143,6 +143,18 @@ describe('runDheroAutoBook — 주문 단위 접수', () => {
     expect(shipped.map((s) => s.p_reservation_id).sort()).toEqual([1, 2])
     expect(shipped.every((s) => s.p_new_status === 'shipped')).toBe(true)
     expect(r.booked).toEqual([1])
+  })
+
+  it('같은 주문의 방문 상품은 접수·출고에서 뺀다', async () => {
+    candidateRows = [{ id: 1, pickup_method: 'visit' }, { id: 2, pickup_method: 'crazydelivery' }]
+    mockListOrder.mockResolvedValue([1, 2])
+    mockIsIntegration.mockImplementation(async (_a: unknown, m: string) => m === 'crazydelivery')
+    mockGetRes.mockImplementation(async (_a: unknown, id: number) => info(id, id === 1 ? { pickupMethod: 'visit', productName: '방문상품' } : { productName: '배송상품' }))
+    const r = await runDheroAutoBook(admin as never, NOW)
+    expect(r.booked).toEqual([2])
+    expect((mockCreateDelivery.mock.calls[0][0] as { productName: string }).productName).toBe('배송상품')
+    const touched = rpc.mock.calls.filter((c) => ['update_reservation_dhero_shipment', 'update_reservation_status'].includes(c[0] as string)).map((c) => (c[1] as { p_reservation_id: number }).p_reservation_id)
+    expect(touched).toEqual([2, 2])
   })
 
   it('이미 반출·취소된 형제는 접수·전환에서 뺀다', async () => {

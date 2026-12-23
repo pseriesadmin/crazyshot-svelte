@@ -33,8 +33,8 @@ describe('RentalJourneyStepper — 단계 배지 설명(details)', () => {
 
   it('SD-2 details 가 있는 단계만 버튼이 되고, 처음에는 현재 단계(계약완료)만 자동으로 선택·펼쳐진다', () => {
     const body = render({ details })
-    expect(badge(body, '반출중').tagName).toBe('BUTTON')
-    expect(badge(body, '반출중').getAttribute('aria-pressed')).toBe('false')
+    expect(badge(body, '출고중').tagName).toBe('BUTTON')
+    expect(badge(body, '출고중').getAttribute('aria-pressed')).toBe('false')
     expect(badge(body, '대여중').tagName).toBe('DIV') // details 없는 단계
     expect(badge(body, '계약완료').getAttribute('aria-pressed')).toBe('true')
     expect(body.querySelector('.step-info')?.textContent).toContain('예약이 확정되었어요')
@@ -42,29 +42,29 @@ describe('RentalJourneyStepper — 단계 배지 설명(details)', () => {
 
   it('SD-3 반출중 배지를 누르면 배지 줄 아래에 택배사·운송장 번호가 나오고, 다시 누르면 닫힌다', () => {
     const body = render({ details })
-    badge(body, '반출중').click()
+    badge(body, '출고중').click()
     flushSync()
     const info = body.querySelector('.step-info') as HTMLElement
     expect(info).not.toBeNull()
     expect(info.textContent).toContain('택배사: 두발히어로')
     expect(info.textContent).toContain('운송장 번호: TEST-QA-1026')
-    expect(badge(body, '반출중').getAttribute('aria-pressed')).toBe('true')
+    expect(badge(body, '출고중').getAttribute('aria-pressed')).toBe('true')
     // 설명은 배지 줄(.stepper-scroll) 뒤에 위치한다
     const scroll = body.querySelector('.stepper-scroll') as HTMLElement
     expect(scroll.compareDocumentPosition(info) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    badge(body, '반출중').click()
+    badge(body, '출고중').click()
     flushSync()
     expect(body.querySelector('.step-info')).toBeNull()
   })
 
   it('SD-4 다른 배지를 누르면 선택이 바뀐다', () => {
     const body = render({ details })
-    badge(body, '반출중').click(); flushSync()
+    badge(body, '출고중').click(); flushSync()
     badge(body, '계약완료').click(); flushSync()
     const info = body.querySelector('.step-info') as HTMLElement
     expect(info.textContent).toContain('예약이 확정되었어요')
     expect(info.textContent).not.toContain('운송장 번호')
-    expect(badge(body, '반출중').getAttribute('aria-pressed')).toBe('false')
+    expect(badge(body, '출고중').getAttribute('aria-pressed')).toBe('false')
     expect(badge(body, '계약완료').getAttribute('aria-pressed')).toBe('true')
   })
 

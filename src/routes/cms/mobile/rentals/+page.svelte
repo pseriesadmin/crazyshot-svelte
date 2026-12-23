@@ -30,7 +30,7 @@
     cancelled:        '취소',
     expired:          '만료',
     confirmed:        '계약완료',
-    shipped:          '반출중',
+    shipped:          '출고중',
     in_use:           '대여중',
     return_requested: '반납중',
     returned:         '반납완료',
@@ -125,6 +125,7 @@
       pickupMethod: unit.pickupMethod,
       startDate: row.rental_start,
       reservationCode: row.reservation_code,
+      notifiesCustomer: unit.pickupMethod !== 'visit',
     })
     if (releaseMessage && !window.confirm(releaseMessage)) return
 
@@ -136,7 +137,7 @@
       })
       const body = await res.json()
       if (body.ok) {
-        csToast.success(unit.status === 'confirmed' ? '반출로 자동 기록되었습니다' : '반납으로 자동 기록되었습니다')
+        csToast.success(unit.status === 'confirmed' ? '출고로 자동 기록되었습니다' : '반납으로 자동 기록되었습니다')
         invalidateAll()
       } else {
         csToast.error(body.message ?? '처리에 실패했습니다')

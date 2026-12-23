@@ -13,6 +13,8 @@
  *   confirmed → 수령(배송)일 당일 09:00 KST 전 'free'([취소신청]) / 이후 'inquiry'([취소문의] — 문의 카드로 담당자에게 전달)
  *   shipped   → 'inquiry' / 그 외(in_use 이후) → 'unavailable'. 운송장 등록 여부는 판정에 쓰지 않는다.
  *
+ * 방문 수령(isVisitPickup, 2026-12-23 Stephen 확정): shipped(출고검수 완료·고객 수령 전) → 'inquiry'.
+ *
  * 같은 주문에 묶인 형제 예약은 주문 전체가 함께 취소·환불되므로 worstCancelKind로 가장 엄격한 결과를 따른다.
  */
 import { DEFAULT_LEAD_RULE, kstDateIso, pickupCutoffMs, type LeadRule } from './pickupLeadTime'
@@ -34,6 +36,7 @@ export function getCancelKind({
   rule = DEFAULT_LEAD_RULE,
   nowMs = Date.now(),
   isDeliveryType = false,
+  isVisitPickup = false,
 }: {
   status: string
   trackingNumber: string | null | undefined
@@ -44,8 +47,11 @@ export function getCancelKind({
   nowMs?: number
   /** 배송형 수령 방식(rental_method_options.is_delivery_type) — 09:00 컷오프 + 취소문의 정책 적용 */
   isDeliveryType?: boolean
+  /** 방문 수령 — 출고중이어도 고객이 받기 전이라 취소문의를 받는다 */
+  isVisitPickup?: boolean
 }): CancelKind {
   if (status === 'hold') return 'free'
+  if (isVisitPickup && status === 'shipped') return 'inquiry'
   if (isDeliveryType && (status === 'confirmed' || status === 'shipped')) {
     if (status === 'shipped') return 'inquiry'
     if (!startDate) return 'free'
@@ -59,6 +65,21 @@ export function getCancelKind({
 
   if (kstDateIso(nowMs) >= start) return 'after_start'
   return nowMs < pickupCutoffMs(start, rule) ? 'free' : 'after_deadline'
+}
+
+const ADMIN_CANCEL_LOCKED = new Set(['in_use', 'return_requested', 'returned', 'completed', 'damage_claimed'])
+
+/**
+ * 관리자 [예약취소](전액 환불) 잠금 — 수령 방식과 무관하게 출고중까지 열고 대여중부터 잠근다(2026-12-23 Stephen 확정).
+ * 화면(RentalDetailPanel)과 서버(cancelLockGuard)가 함께 쓴다.
+ */
+export function isAdminCancelLocked(status: string): boolean {
+  return ADMIN_CANCEL_LOCKED.has(status)
+}
+
+/** 관리자 [예약변경](전액 환불 후 신청대기로 되돌림) 잠금 — 예약취소와 달리 출고중부터 잠근다. */
+export function isAdminChangeLocked(status: string): boolean {
+  return status === 'shipped' || ADMIN_CANCEL_LOCKED.has(status)
 }
 
 /** 여러 예약(같은 주문의 형제 포함) 중 가장 엄격한 판정 */

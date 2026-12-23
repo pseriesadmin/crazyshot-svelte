@@ -19,6 +19,13 @@ describe('출고검수 서버 규칙', () => {
     const many = Array.from({ length: 50 }, (_, i) => ({ path: `7/release/123e4567-e89b-12d3-a456-4266141740${String(i).padStart(2, '0')}.jpg` }))
     expect(validateReleaseMedia(7, { media: many }).ok).toBe(true)
   })
+  it('사진마다 묶음 번호와 상품(예약)을 받고, 같은 주문의 상품만 인정한다', () => {
+    const at = (extra: object) => validateReleaseMedia(7, { media: [{ path: `7/release/${UUID}.jpg`, ...extra }] }, [7, 8])
+    expect(at({ block: 1, reservation_id: 8 })).toEqual({ ok: true, media: [{ path: `7/release/${UUID}.jpg`, block: 1, reservation_id: 8 }] })
+    expect(at({})).toEqual({ ok: true, media: [{ path: `7/release/${UUID}.jpg`, block: 0, reservation_id: 7 }] })
+    expect(at({ reservation_id: 9 }).ok).toBe(false)
+    for (const block of [-1, 1.5, '1', 100000]) expect(at({ block }).ok).toBe(false)
+  })
   it('등록확인 요청 형식', () => {
     expect(parseConfirmBody({ kind: 'release', checked: true })).toEqual({ kind: 'release', checked: true })
     expect(parseConfirmBody({ kind: 'x', checked: true })).toBeNull()

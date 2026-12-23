@@ -56,7 +56,7 @@ describe('장바구니 공동현관 출입번호 칸', () => {
     const page = readFileSync(join(process.cwd(), 'src/routes/cms/reservation/+page.server.ts'), 'utf-8')
     const api = readFileSync(join(process.cwd(), 'src/routes/api/cms/reservations/[id]/dhero/+server.ts'), 'utf-8')
     const dhero = readFileSync(join(process.cwd(), 'src/lib/server/dhero.ts'), 'utf-8')
-    expect(page).toContain('frontdoorPassword:         res.frontdoorPassword ?? undefined,')
+    expect(page).toContain('frontdoorPassword:         primary.frontdoorPassword ?? undefined,')
     expect(api).toContain('frontdoorPassword:         res.frontdoorPassword ?? undefined,')
     expect(dhero).toContain('...(frontdoor ? { frontdoorPassword: frontdoor } : {}),')
   })

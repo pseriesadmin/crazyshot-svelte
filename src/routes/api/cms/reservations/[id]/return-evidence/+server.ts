@@ -133,16 +133,16 @@ async function loadInspection(admin: SupabaseClient, reservationId: number) {
   }
 }
 
-// 방문 반납 관리자 직접 등록 목록(Migration #737) — 등록한 관리자 이름과 서명 URL 을 붙여 내려준다.
+// 관리자 직접 등록 목록(Migration #737) — 같은 주문의 모든 상품 것을 상품(예약) id·등록한 관리자 이름·서명 URL 과 함께 내려준다.
 // 테이블이 없는 환경(DB 미적용)·조회 오류는 빈 목록(fail-open)으로 둔다 — 고객 제출 조회를 막지 않는다.
-async function loadAdminEntries(admin: SupabaseClient, reservationId: number, labelByKey: Map<string, string>) {
+async function loadAdminEntries(admin: SupabaseClient, reservationIds: number[], labelByKey: Map<string, string>) {
   const { data, error } = await admin
     .from('reservation_return_admin_entries')
-    .select('id, registered_by, memo, checklist, media, created_at')
-    .eq('reservation_id', reservationId)
+    .select('id, reservation_id, registered_by, memo, checklist, media, created_at')
+    .in('reservation_id', reservationIds)
     .order('created_at', { ascending: false })
   if (error || !data) return []
-  const rows = data as { id: number; registered_by: string | null; memo: string | null; checklist: string[] | null; media: { path: string; kind: 'photo' | 'video' }[] | null; created_at: string }[]
+  const rows = data as { id: number; reservation_id: number; registered_by: string | null; memo: string | null; checklist: string[] | null; media: { path: string; kind: 'photo' | 'video' }[] | null; created_at: string }[]
 
   const ids = [...new Set(rows.map((x) => x.registered_by).filter((v): v is string => !!v))]
   const names = new Map<string, string>()
@@ -160,6 +160,7 @@ async function loadAdminEntries(admin: SupabaseClient, reservationId: number, la
   }
   return rows.map((x) => ({
     id: x.id,
+    reservation_id: x.reservation_id,
     registered_by_name: x.registered_by ? (names.get(x.registered_by) ?? null) : null,
     memo: x.memo,
     checklist: (x.checklist ?? []).map((k) => labelByKey.get(k)).filter((l): l is string => !!l),
@@ -197,7 +198,8 @@ export const GET: RequestHandler = async ({ params, locals }) => {
   const inspection = await loadInspection(admin, reservationId)
   const { active: inspectionActive, labelByKey } = await loadReturnInspectionItems(admin)
   const photoMaster = await loadReturnPhotoItems(admin)
-  const admin_entries = await loadAdminEntries(admin, reservationId, labelByKey)
+  const unitIds = await orderReservationIds(admin, reservationId)
+  const admin_entries = await loadAdminEntries(admin, unitIds, labelByKey)
   // 검수 탭 관리자 직접 등록 칩 — 고객검수 여부와 무관한 활성 항목 전체
   const inspection_items = inspectionActive.map((i) => ({ key: i.key, label: i.label, customerVisible: i.customerVisible }))
 
@@ -287,7 +289,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
   if (own && 'error' in own) return json({ error: own.error }, { status: 500 })
 
   // 같은 주문의 다른 상품(예약)의 고객 제출 — 상품 이름과 함께(제출한 상품만)
-  const siblingIds = (await orderReservationIds(admin, reservationId)).filter((id) => id !== reservationId)
+  const siblingIds = unitIds.filter((id) => id !== reservationId)
   const sibling_submissions: { reservation_id: number; product_name: string | null; product_code: string | null; submission: unknown; groups: unknown[] }[] = []
   if (siblingIds.length > 0) {
     const nameById = new Map<number, string | null>()
@@ -314,7 +316,6 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 
   // 상품별 반납 기록 현황(2026-11-12, Stephen 지시 — 모든 상품이 고객 제출 또는 관리자 대리 등록을 가져야 검수 승인) — 같은 주문의 대여중·반납요청·반납완료 상품
   const order_units: { reservation_id: number; product_name: string | null; status: string; has_record: boolean; exempt: boolean }[] = []
-  const unitIds = await orderReservationIds(admin, reservationId)
   const { data: unitRows } = await admin
     .from('rental_reservations')
     .select('id, status, return_record_exempt, product_id, products!rental_reservations_product_id_fkey(name, parent_product_id)')

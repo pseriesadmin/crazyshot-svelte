@@ -109,12 +109,27 @@ describe('cancelPolicyLoader — 취소 판정 조회', () => {
       methods: METHODS,
       itemsByReservation: [{ reservation_id: 1, order_id: 10 }],
       itemsByOrder: [{ reservation_id: 1, order_id: 10 }, { reservation_id: 2, order_id: 10 }],
-      siblings: [{ id: 2, status: 'shipped', tracking_number: null, start_date: '2026-09-30', pickup_method: 'visit' }],
+      siblings: [{ id: 2, status: 'shipped', tracking_number: null, start_date: '2026-09-30', pickup_method: 'quick' }],
     })
     const kinds = await loadCancelKinds(client, [
       { id: 1, status: 'confirmed', tracking_number: null, start_date: '2099-12-31', pickup_method: 'visit' },
     ], kst(2026, 9, 30, 12))
     expect(kinds.get('1')).toBe('unavailable')
+  })
+
+  it('방문 출고중은 inquiry(취소문의), 방문 출고중 형제도 주문 전체를 inquiry 로 만든다', async () => {
+    const client = fakeClient({
+      methods: METHODS,
+      itemsByReservation: [{ reservation_id: 1, order_id: 10 }],
+      itemsByOrder: [{ reservation_id: 1, order_id: 10 }, { reservation_id: 2, order_id: 10 }],
+      siblings: [{ id: 2, status: 'shipped', tracking_number: null, start_date: '2099-12-31', pickup_method: 'visit' }],
+    })
+    for (const status of ['shipped', 'confirmed']) {
+      const kinds = await loadCancelKinds(client, [
+        { id: 1, status, tracking_number: null, start_date: '2099-12-31', pickup_method: 'visit' },
+      ], kst(2026, 9, 30, 12))
+      expect(kinds.get('1')).toBe('inquiry')
+    }
   })
 
   it('배송형 shipped 형제 → inquiry, 본인이 free 여도 주문 전체는 inquiry (취소문의)', async () => {

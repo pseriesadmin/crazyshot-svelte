@@ -9,7 +9,6 @@
   import { csToast } from '$lib/utils/toast'
   import CustomerChatButton from '$lib/components/cms/CustomerChatButton.svelte'
   import RentalOrderItems from '$lib/components/cms/RentalOrderItems.svelte'
-  import { slide } from 'svelte/transition'
   import { RETURN_CHECKLIST_ITEMS } from '$lib/utils/returnNotice'
   import { sanitizeLockerInput, legsFromSelection, selectionFromLegs } from '$lib/utils/lockerFields'
   import RentalContractViewer from '$lib/components/cms/RentalContractViewer.svelte'
@@ -37,7 +36,7 @@
     normalizeInspectionStatus,
   } from '$lib/utils/inspection'
   import type { MediaViewerItem } from '$lib/types/media-viewer'
-  import { nextStatus, nextLabel, releaseConfirmMessage } from '$lib/utils/rentalTransition'
+  import { nextStatus, nextLabel, needsReleasePhoto, releaseConfirmMessage } from '$lib/utils/rentalTransition'
   import { revertTarget, revertLabel } from '$lib/utils/rentalRevert'
   import { summarizeOrderTransition } from '$lib/utils/orderStatusTransition'
   import { extractProductId, isProductMatch } from '$lib/utils/qrProductId'
@@ -52,11 +51,13 @@
   import { dheroJourneyStage } from '$lib/utils/dheroJourneyStage'
   import ReservationProductFinderModal from '$lib/components/cms/ReservationProductFinderModal.svelte'
   import type { FinderSelectedProduct } from '$lib/components/cms/ReservationProductFinderModal.svelte'
+  import CancelReasonModal from '$lib/components/cms/CancelReasonModal.svelte'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
   import { CANCEL_REASON_OPTIONS, CANCEL_REASON_NOTE_MAX } from '$lib/utils/cancelReason'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { renderQrToCanvas, downloadQrWithLabel } from '$lib/utils/qrIssue'
   import { pickLowestUnit } from '$lib/utils/availableUnitOrder'
+  import { isAdminCancelLocked, isAdminChangeLocked } from '$lib/utils/canCancelReservation'
   import { RESERVATION_COMPOSITION_EDIT_ENABLED } from '$lib/utils/reservationCompositionPolicy'
 
   interface RentalListRow {
@@ -185,6 +186,8 @@
     oncancelled?: (reservationId: number) => void | Promise<void>
     /** 검수 승인/이슈 등록 직후 — 예약이 옮겨간 칩('completed' | 'inspection')으로 목록을 전환해 같은 패널을 다시 연다(/cms/rentals) */
     oninspectionchange?: (reservationId: number, to: 'inspection' | 'completed') => void | Promise<void>
+    /** 출고검수 등록확인으로 출고 처리가 끝난 직후 — 예약이 옮겨간 칩(출고중/대여중)으로 목록을 전환해 같은 패널을 다시 연다(/cms/rentals). 미지정 시 새로고침만 */
+    onreleased?: (reservationId: number) => void | Promise<void>
     /** 예약취소 실행 시작(true)·실패로 끝남(false) — 부모가 취소 중 패널을 닫지 않게 한다 */
     oncancelstate?: (pending: boolean) => void
     /** 예약승인으로 전자계약이 자동 발행·발송된 직후 호출 — 예약현황이 '계약대기' 칩 목록으로 전환해 같은 예약의 패널을 다시 연다(미지정 시 현재 목록 유지) */
@@ -199,7 +202,7 @@
     /** 모바일 대여현황 전용 — '대여정보' 왼쪽에 상품 대여 항목만 보여 주는 '주문정보' 탭을 둔다 */
     showOrderTab?: boolean
   }
-  let { row, onclose, onrefresh, stepFilter, isRentalView = false, hideChangeCancelButtons = false, enableQrVerify = false, cmsRole = null, lockerViewRole = null, lockerEditRole = null, inspectionRole = null, hiddenTabs = [], largeTabs = false, hideCustomerLink = false, initialTab, onstatuschange, canChangeOrCancelReservation = true, hideInspectionApprove = false, oncancelled, oninspectionchange, oncancelstate, oncontractsent, showChatButton = false, showOrderTab = false }: Props = $props()
+  let { row, onclose, onrefresh, stepFilter, isRentalView = false, hideChangeCancelButtons = false, enableQrVerify = false, cmsRole = null, lockerViewRole = null, lockerEditRole = null, inspectionRole = null, hiddenTabs = [], largeTabs = false, hideCustomerLink = false, initialTab, onstatuschange, canChangeOrCancelReservation = true, hideInspectionApprove = false, oncancelled, oninspectionchange, onreleased, oncancelstate, oncontractsent, showChatButton = false, showOrderTab = false }: Props = $props()
 
 
   // RSV-B-B3: 이 derived는 "환불 처리" + "보관함 비밀번호" 두 기능 모두의 권한 게이트이므로
@@ -303,6 +306,7 @@
       pickupMethod: unit.pickupMethod,
       startDate: row.rental_start,
       reservationCode: row.reservation_code,
+      notifiesCustomer: unit.pickupMethod !== 'visit',
     })
     if (releaseMessage && !window.confirm(releaseMessage)) return
 
@@ -314,7 +318,7 @@
       })
       const body = await res.json()
       if (body.ok) {
-        csToast.success(unit.status === 'confirmed' ? '반출로 자동 기록되었습니다' : '반납으로 자동 기록되었습니다')
+        csToast.success(unit.status === 'confirmed' ? '출고로 자동 기록되었습니다' : '반납으로 자동 기록되었습니다')
         onrefresh()
       } else {
         csToast.error(body.message ?? '처리에 실패했습니다')
@@ -342,31 +346,108 @@
   let changePending = $state(false)
   let isChanging    = $state(false)
 
-  let cancelPending  = $state(false)
-  let isCancelling   = $state(false)
+  // ── 예약취소 = 취소사유 등록 창(2026-12-23, Stephen 지시) — [예약취소]는 창만 열고, 사유를 골라 [등록완료]를 눌러야 실행된다 ──
+  // 두 번 눌러 확인하던 방식을 이 창이 대신한다.
+  let cancelModalForId = $state<number | null>(null)   // 창을 연 예약 — 다른 예약으로 바뀌면 창이 닫힌다
+  let isCancelling     = $state(false)
+  let cancelFormEl     = $state<HTMLFormElement | null>(null)
+  let cancelReasonInput: { id: number; code: string; note: string } | null = null
 
-  // 고객이 취소한 예약("취소중") 관리자 취소확인 — 헤더 [예약취소] 버튼(row.cancel_pending일 때만 노출).
-  // 다른 헤더 버튼과 동일하게 1차 클릭=무장(토스트), 2차 클릭=실행. 예약 상태·결제는 바꾸지 않는다.
-  let confirmCancelPending = $state(false)
+  // 고객이 취소한 예약("취소중") 관리자 취소확인 — 예약 상태·결제는 바꾸지 않는다.
   let isConfirmingCancel   = $state(false)
   // 처리 완료 직후 목록이 갱신되기 전까지 버튼을 다시 누르지 못하게 막는다(연타로 같은 확인을 반복 요청하던 문제)
   let confirmCancelDone    = $state(false)
-  let confirmCancelTimer: ReturnType<typeof setTimeout> | null = null
-  // 패널이 닫힐 때 자동 복귀 타이머가 남지 않게 정리한다
-  $effect(() => () => { if (confirmCancelTimer) clearTimeout(confirmCancelTimer) })
 
-  async function handleConfirmCustomerCancel(): Promise<void> {
-    if (!confirmCancelPending) {
-      confirmCancelPending = true
-      // 눌렀는데 아무 일도 없어 보이지 않도록 버튼 글자가 바뀌고, 6초 안에 누르지 않으면 원래대로 돌아온다
-      if (confirmCancelTimer) clearTimeout(confirmCancelTimer)
-      confirmCancelTimer = setTimeout(() => { confirmCancelPending = false }, 6000)
-      csToast.warning('고객이 취소한 예약입니다. 한번 더 누르면 취소를 확인 처리하고, 고객 마이페이지에서 "취소" 화면으로 이동합니다.')
+  function openCancelModal(): void {
+    if (cancelModalForId === row.reservation_id) return
+    cancelModalForId = row.reservation_id
+    if (row.status === 'cancelled') {
+      csToast.warning('고객이 취소한 예약입니다. 등록완료를 누르면 취소를 확인 처리합니다.')
+    } else if (row.status !== 'hold' || row.payment_confirmed_at) {
+      csToast.warning('등록완료를 누르면 예약이 취소되고 결제금액이 전액 환불됩니다.')
+    }
+  }
+
+  function submitCancelReason(code: string, note: string): void {
+    if (isCancelling || isConfirmingCancel) return
+    cancelReasonInput = { id: row.reservation_id, code, note }
+    // 창을 열어 둔 사이 고객이 먼저 취소했을 수 있어, 실행하는 시점의 상태로 나눈다
+    if (row.status === 'cancelled') { void confirmCustomerCancel(cancelReasonInput); return }
+    if (row.status !== 'hold' && cancelLocked) {
+      csToast.error('고객 수령 이후 상태에서는 예약취소가 불가합니다')
+      cancelModalForId = null
       return
     }
+    cancelFormEl?.requestSubmit()
+  }
+
+  async function putCancelReason(input: { id: number; code: string; note: string }): Promise<boolean> {
+    try {
+      const res = await fetch(`/api/cms/reservations/${input.id}/cancel-reason`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: input.code, note: input.note }),
+      })
+      if (!res.ok) return false
+      // 이미 '취소' 화면의 입력칸이 열려 있으면 저장한 값을 바로 보여 준다
+      if (cancelReasonLoadedFor === input.id) {
+        cancelReasonId = input.code
+        cancelReasonNote = input.note
+        cancelReasonSaved = true
+      }
+      return true
+    } catch { return false }
+  }
+
+  // 취소는 되돌릴 수 없으므로 사유 저장이 실패하면 한 번 더 시도하고, 그래도 안 되면 '취소' 목록의 입력칸에서 다시 등록하게 안내한다
+  async function saveReasonAfterCancel(input: { id: number; code: string; note: string }): Promise<void> {
+    if (await putCancelReason(input) || await putCancelReason(input)) return
+    csToast.error('예약은 취소됐지만 사유를 저장하지 못했습니다. 취소사유등록 칸에서 다시 입력하세요.')
+  }
+
+  const cancelEnhance: SubmitFunction = ({ cancel }) => {
+    const input = cancelReasonInput
+    if (!input) { cancel(); return }
+    isCancelling = true
+    isSubmitting = true
+    oncancelstate?.(true)
+    return async ({ result, update }) => {
+      try {
+        if (result.type !== 'success') {
+          csToast.error(actionErrorMessage(result))
+          oncancelstate?.(false)   // update()는 부르지 않는다 — 통신 오류면 오류 화면으로 바뀌어 창과 입력이 사라진다
+          return
+        }
+        csToast.success('예약이 취소되었습니다.')
+        if ((result.data as Record<string, unknown> | undefined)?.dhero_cancel_failed) {
+          csToast.warning('배송사 측 취소에 실패했습니다. 실물 배송을 별도로 확인하세요.')
+        }
+        await saveReasonAfterCancel(input)
+        if (oncancelled) {
+          // 취소 칩 목록으로 먼저 전환(패널 유지) — 기존 목록을 먼저 새로고침하면 그 목록에 없는 행이라 패널이 닫혀 버린다
+          await oncancelled(input.id)
+        } else {
+          await update()
+          onrefresh()
+          onstatuschange?.()
+        }
+        cancelModalForId = null   // 목록 이동이 끝난 뒤 닫는다 — 이동 중 다른 예약을 눌러 화면이 엇갈리지 않게
+      } finally {
+        isCancelling = false
+        isSubmitting = false
+      }
+    }
+  }
+
+  // 고객이 이미 취소한 예약 — 사유를 먼저 저장해야 취소 확인이 진행된다
+  async function confirmCustomerCancel(input: { id: number; code: string; note: string }): Promise<void> {
     isConfirmingCancel = true
     try {
-      const res = await fetch(`/api/cms/reservations/${row.reservation_id}/confirm-cancel`, { method: 'POST' })
+      if (!(await putCancelReason(input))) {
+        csToast.error('취소 사유를 저장하지 못했습니다. 다시 시도하세요.')
+        return
+      }
+      const res = await fetch(`/api/cms/reservations/${input.id}/confirm-cancel`, { method: 'POST' })
       const body = await res.json().catch(() => ({})) as { ok?: boolean; error?: string }
       if (!res.ok || !body.ok) {
         csToast.error(body.error ?? '취소확인 처리 중 오류가 발생했습니다.')
@@ -376,17 +457,16 @@
       csToast.success('취소를 확인했습니다. 고객 화면에 "취소"로 반영됩니다.')
       // 목록을 새로고침하면 이 예약은 "취소중" 대상에서 빠지고 패널이 닫힌다(/cms/rentals 로더 참고)
       if (oncancelled) {
-        await oncancelled(row.reservation_id)
+        await oncancelled(input.id)
       } else {
         onrefresh?.()
         onstatuschange?.()
       }
+      cancelModalForId = null
     } catch {
       csToast.error('네트워크 오류로 처리하지 못했습니다.')
     } finally {
-      isConfirmingCancel   = false
-      confirmCancelPending = false
-      if (confirmCancelTimer) { clearTimeout(confirmCancelTimer); confirmCancelTimer = null }
+      isConfirmingCancel = false
     }
   }
 
@@ -417,7 +497,7 @@
     fetch(`/api/cms/reservations/${id}/cancel-reason`)
       .then((r) => r.json())
       .then((d) => {
-        if (cancelReasonLoadedFor !== id) return
+        if (cancelReasonLoadedFor !== id || cancelReasonSaved) return
         cancelReasonId = d.code ?? null
         cancelReasonNote = d.note ?? ''
         cancelReasonSaved = !!(d.code || d.note)
@@ -556,26 +636,27 @@
 
   // ── 반납정보 관리자 직접 등록(Migration #737, 2026-10-22) — 관리자 계정이 사진·체크리스트·메모를 직접 등록(방문·택배·퀵·무인함 등 모든 반납 방식) ──
   interface AdminReturnEntry {
-    id: number; registered_by_name: string | null; memo: string | null; checklist: string[]; created_at: string
+    id: number; reservation_id: number; registered_by_name: string | null; memo: string | null; checklist: string[]; created_at: string
     media: { kind: 'photo' | 'video'; url: string | null }[]
   }
   let evAdminEntries = $state<AdminReturnEntry[]>([])
   // 관리자 직접 등록 칩 — CMS '검수 항목 등록'의 활성 항목(응답 전·조회 실패 시 기본 4종)
   let evChecklistItems = $state<{ key: string; label: string }[]>(RETURN_CHECKLIST_ITEMS)
-  let adminRetOpen   = $state(false)   // 등록 폼(아코디언) 열림
-  let adminRetBusy   = $state(false)
-  let adminRetMemo   = $state('')
-  let adminRetChecks = $state<string[]>([])
-  let adminRetMedia  = $state<{ path: string; kind: 'photo' | 'video'; previewUrl: string; name: string }[]>([])
-  let adminRetUploading = $state(0)
+  // 반납검수 묶음(사진+체크리스트+메모)은 출고검수처럼 제목 오른쪽 [＋]로 늘려 상품별로 입력하고, 카드의 [등록확인]이 한 번에 저장한다(2026-12-23, Stephen 지시)
+  interface RetMedia { path: string; kind: 'photo' | 'video'; previewUrl: string; file: File }
+  interface RetSet { key: number; unit: number | null; memo: string; checks: string[]; media: RetMedia[] }
+  let retKey = 0
+  const newRetSet = (unit: number | null = null): RetSet => ({ key: retKey++, unit, memo: '', checks: [], media: [] })
+  let retSets      = $state<RetSet[]>([newRetSet()])
+  let retForId     = $state<number | null>(null) // 입력이 어느 예약의 것인지 — 같은 패널이 다른 예약으로 바뀌면 비운다
+  let retBusy      = $state(false)
+  let retUploading = $state(0)
   let adminEntryOpen = $state<Record<number, boolean>>({})
   // 상품별 반납 기록 현황(2026-11-12, Stephen 지시) — 같은 주문의 모든 상품이 고객 제출 또는 관리자 대리 등록을 가져야 검수 승인
   interface EvidenceOrderUnit { reservation_id: number; product_name: string | null; status: string; has_record: boolean; exempt: boolean }
   let evOrderUnits = $state<EvidenceOrderUnit[]>([])
-  let adminRetTarget = $state<number | null>(null) // 직접 등록 대상 상품(예약 id) — 상품이 여러 개일 때 칩으로 고른다
   const missingUnits = $derived(evOrderUnits.filter((u) => !u.has_record))
-  const adminRetTargetId = $derived(adminRetTarget ?? missingUnits[0]?.reservation_id ?? row.reservation_id)
-  // 등록 가능한 상태(대여중·반납요청·반납완료)에서만 [+] 노출 — 반납 방식과 무관
+  // 등록 가능한 상태(대여중·반납요청·반납완료) — 반납 방식과 무관. 그 전에는 같은 카드를 잠근 채 보여 준다
   const canRegisterAdminReturn = $derived(['in_use', 'return_requested', 'returned'].includes(row.status))
 
   $effect(() => {
@@ -609,6 +690,9 @@
     evSiblingSubs = (body.sibling_submissions as EvidenceSiblingSub[] | undefined) ?? []
     evAdminEntries = (body.admin_entries as typeof evAdminEntries | undefined) ?? []
     evOrderUnits = (body.order_units as EvidenceOrderUnit[] | undefined) ?? []
+    if (retForId !== row.reservation_id) { clearRetSets(retSets); retSets = [newRetSet()]; retForId = row.reservation_id }
+    // 상품은 처음 불러올 때 한 번만 정한다 — 입력하는 동안 고객이 제출해도 고른 상품이 바뀌지 않게
+    if (evOrderUnits.length > 0) for (const s of retSets) s.unit ??= s.media.length > 0 || s.checks.length > 0 || s.memo.trim() ? row.reservation_id : nextRetUnit()
     if (Array.isArray(body.inspection_items) && body.inspection_items.length > 0) evChecklistItems = body.inspection_items as typeof evChecklistItems
   }
 
@@ -885,23 +969,113 @@
 
   // ── 출고검수 카드(Migration #923, 2026-12-18) — 수령 전 관리자가 상품 사진을 무제한 등록 → '등록확인' 체크 시 고객 채팅으로 '대여상품 출고검수' 카드 전달.
   // 반납검수의 '등록확인'(return)과 같은 표에 짝으로 기록한다.
-  interface ReleaseMedia { path: string; name: string; url: string | null }
+  // 검수 묶음(사진+체크리스트 한 칸)은 제목 오른쪽 [＋]로 늘려 상품별로 등록하고, 등록확인은 묶음 전체에 한 번만 한다(2026-12-23, Stephen 지시).
+  interface ReleaseMedia { path: string; name: string; url: string | null; block: number }
   let relMedia     = $state<ReleaseMedia[]>([])
   let relConfirmed = $state<string | null>(null)
+  let relBlocks    = $state<number[]>([])                 // 화면에 연 묶음 번호 — 비어 있으면 첫 묶음 하나
+  let relUnitPick  = $state<Record<number, number>>({})   // 묶음별로 고른 상품(예약 id)
+  let relChecks    = $state<Record<number, string[]>>({}) // 등록확인 전 묶음별로 체크한 항목 키(대여관리 '검수 체크리스트')
+  let relChecklist = $state<Record<number, string[]>>({}) // 저장된 묶음별 체크 항목 문구
   let relReturnConfirmed = $state<string | null>(null)
   let relLoadedFor = $state<number | null>(null)
+  let relReady     = $state(false) // 저장된 사진을 불러오기 전에 올리면 기존 사진을 지우게 되므로 그동안 추가를 잠근다
+  let relSaved: { path: string; block: number; reservation_id: number }[] = [] // 마지막으로 불러오거나 저장한 목록 — 다른 화면이 먼저 바꿨는지 서버가 비교한다
   let relUploading = $state(0)
   let relBusy      = $state(false)
-  const relImages = $derived<ImageGroupItem[]>(relMedia.map((m) => ({ key: m.path, name: m.name, url: m.url })))
+  // 전달한 뒤에는 사진이 있는 묶음만 보인다
+  const relShown = $derived(relConfirmed ? [...new Set(relMedia.map((m) => m.block))] : relBlocks.length > 0 ? relBlocks : [0])
+  const relUnits = $derived.by(() => lifecycleUnits.filter((u) => u.status !== 'cancelled' && u.status !== 'expired'))
+  const relImagesOf = (block: number): ImageGroupItem[] => relMedia.filter((m) => m.block === block).map((m) => ({ key: m.path, name: m.name, url: m.url }))
+  const relUnitOf = (block: number): number =>
+    relUnitPick[block] ?? relUnits.find((u) => u.reservationId === row.reservation_id)?.reservationId ?? relUnits[0]?.reservationId ?? row.reservation_id
+  // 같은 상품 여러 대는 이름이 같으므로 품번을 붙인다
+  function relUnitName(id: number): string {
+    const u = lifecycleUnits.find((x) => x.reservationId === id)
+    if (!u) return `예약 ${id}`
+    return relUnits.filter((x) => x.name === u.name).length > 1 && u.code ? `${u.name} ${u.code}` : u.name
+  }
+
+  async function addRelBlock(): Promise<void> {
+    const block = Math.max(...relShown) + 1
+    const used = relShown.map(relUnitOf)
+    const next = relUnits.find((u) => !used.includes(u.reservationId))
+    if (next) relUnitPick[block] = next.reservationId
+    relBlocks = [...relShown, block]
+    await tick()
+    relCardEl?.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+
+  async function pickRelUnit(block: number, id: number): Promise<void> {
+    const prev = relUnitOf(block)
+    if (prev === id || relUploading > 0 || relBusy) return
+    relUnitPick[block] = id
+    if (!relMedia.some((m) => m.block === block)) return
+    const rid = row.reservation_id
+    if (!(await saveRelease(relMedia))) { relUnitPick[block] = prev; await loadRelease(rid) }
+  }
+
+  // 출고검수 등록확인 = 출고(2026-12-23, Stephen 지시): 하단 출고 버튼은 이 카드로 보내기만 하고, 등록확인이 확인창 → 고객 채팅 전달 → 단계 전환을 한 번에 한다.
+  // 전달은 됐는데 전환만 실패했거나 단계를 되돌린 건은 등록확인을 다시 누를 수 있어야 한다(서버가 카드를 두 번 보내지 않는다).
+  const relDone = $derived(!!relConfirmed && row.status !== 'confirmed')
+  let relFocus      = $state(false)
+  let relCardEl     = $state<HTMLElement | null>(null)
+  let retCardEl     = $state<HTMLElement | null>(null)
+  let lifecycleForm = $state<HTMLFormElement | null>(null)
+
+  async function openReleaseInspection(): Promise<void> {
+    activeTab = 'inspection'
+    relFocus = true
+    await tick()
+    relCardEl?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }
+  $effect(() => {
+    if (activeTab !== 'inspection' || relDone) relFocus = false
+  })
+
+  function toggleRelCheck(block: number, key: string): void {
+    const cur = relChecks[block] ?? []
+    relChecks[block] = cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key]
+  }
+
+  function handleReleaseConfirm(): void {
+    if (!relConfirmed && relShown.some((b) => (relChecks[b] ?? []).length > 0 && !relMedia.some((m) => m.block === b))) {
+      csToast.error('사진이 없는 출고검수가 있습니다. 사진을 먼저 등록해 주세요.')
+      return
+    }
+    // 함께 담긴 상품을 못 읽은 채로는 상품 칩도, 빠진 상품 이름도 보여줄 수 없다
+    if (!relConfirmed && isMultiOrder && rentalSiblingsError !== null) {
+      csToast.warning('함께 담긴 상품 정보를 다시 불러옵니다. 상품별 사진을 확인한 뒤 다시 눌러 주세요.')
+      rentalSiblingsFetchedForId = null
+      return
+    }
+    const missing = relConfirmed ? [] : relUnits.filter((u) => needsReleasePhoto(u.status) && !relMedia.some((m) => relUnitOf(m.block) === u.reservationId))
+    if (missing.length > 0) {
+      csToast.error(`출고검수 사진이 없는 상품이 있습니다: ${missing.map((u) => relUnitName(u.reservationId)).join(', ')}`)
+      return
+    }
+    if (row.status === 'confirmed' && lifecycleForm) lifecycleForm.requestSubmit()
+    else void confirmRelease('release', true)
+  }
 
   async function loadRelease(id: number): Promise<void> {
+    relUploading++ // 읽는 동안 추가·등록확인을 잠근다 — 옛 화면 목록에 새 사진을 붙여 저장하지 않게
     try {
       const res = await fetch(`/api/cms/reservations/${id}/release-inspection`)
-      if (!res.ok || relLoadedFor !== id) return
-      const b = (await res.json()) as { media: ReleaseMedia[]; confirmed_at: string | null; return_confirmed_at: string | null }
+      if (relLoadedFor !== id) return
+      if (!res.ok) throw new Error('load')
+      const b = (await res.json()) as { media: (ReleaseMedia & { reservation_id: number })[]; checklist?: { block: number; labels: string[] }[]; confirmed_at: string | null; return_confirmed_at: string | null }
+      relBlocks = [...new Set([...relBlocks, ...b.media.map((m) => m.block)])].sort((x, y) => x - y)
+      for (const m of b.media) relUnitPick[m.block] = m.reservation_id
+      relChecklist = Object.fromEntries((b.checklist ?? []).map((c) => [c.block, c.labels]))
+      relSaved = b.media.map(({ path, block, reservation_id }) => ({ path, block, reservation_id })); relReady = true
       relMedia = b.media; relConfirmed = b.confirmed_at; relReturnConfirmed = b.return_confirmed_at
     } catch {
-      csToast.error('출고검수 정보를 불러오지 못했습니다.')
+      if (relLoadedFor !== id) return
+      relReady = false; relLoadedFor = null // 검수 탭을 다시 열면 다시 불러온다
+      csToast.error('출고검수 정보를 불러오지 못했습니다. 검수 탭을 다시 열어 주세요.')
+    } finally {
+      relUploading--
     }
   }
   $effect(() => {
@@ -909,22 +1083,39 @@
     const id = row.reservation_id
     if (untrack(() => relLoadedFor) === id) return
     relLoadedFor = id
-    relMedia = []; relConfirmed = null; relReturnConfirmed = null
-    void loadRelease(id)
+    relReady = false; relSaved = []
+    relMedia = []; relBlocks = []; relUnitPick = {}; relChecks = {}; relChecklist = {}; relConfirmed = null; relReturnConfirmed = null
+    untrack(() => void loadRelease(id))
   })
 
+  const relEntries = (list: ReleaseMedia[]) => list.map((m) => ({ path: m.path, block: m.block, reservation_id: relUnitOf(m.block) }))
+
   async function saveRelease(next: ReleaseMedia[]): Promise<boolean> {
-    const res = await fetch(`/api/cms/reservations/${row.reservation_id}/release-inspection`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ media: next.map((m) => ({ path: m.path })) }),
-    })
-    const b = (await res.json().catch(() => ({}))) as { error?: string }
-    if (!res.ok) { csToast.error(b.error ?? '저장하지 못했습니다.'); return false }
-    return true
+    relUploading++ // 저장이 끝나기 전에 등록확인을 누르면 바뀌기 전 내용이 고객에게 나간다
+    const media = relEntries(next)
+    try {
+      const res = await fetch(`/api/cms/reservations/${row.reservation_id}/release-inspection`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ media, base: relSaved }),
+      })
+      const b = (await res.json().catch(() => ({}))) as { error?: string; stale?: boolean }
+      if (!res.ok) {
+        if (b.stale) relChecks = {}
+        csToast.error(b.error ?? '저장하지 못했습니다.')
+        return false
+      }
+      relSaved = media
+      return true
+    } catch {
+      csToast.error('저장하지 못했습니다.')
+      return false
+    } finally {
+      relUploading--
+    }
   }
 
-  async function pickReleaseFiles(event: Event): Promise<void> {
+  async function pickReleaseFiles(event: Event, block: number): Promise<void> {
     const input = event.currentTarget as HTMLInputElement
     const files = Array.from(input.files ?? [])
     input.value = ''
@@ -942,7 +1133,7 @@
         if (!signRes.ok || !sign.path || !sign.token) { csToast.error(sign.error ?? '업로드 준비에 실패했습니다.'); continue }
         const { error: upErr } = await supabase.storage.from('return-evidence').uploadToSignedUrl(sign.path, sign.token, file, { contentType: file.type })
         if (upErr) { csToast.error('파일을 올리지 못했습니다.'); continue }
-        next = [...next, { path: sign.path, name: `출고검수_${next.length + 1}`, url: URL.createObjectURL(file) }]
+        next = [...next, { path: sign.path, name: `출고검수_${next.length + 1}`, url: URL.createObjectURL(file), block }]
         relMedia = next
       } catch {
         csToast.error('파일을 올리는 중 오류가 발생했습니다.')
@@ -954,98 +1145,177 @@
   }
 
   async function removeReleaseMedia(path: string): Promise<void> {
+    if (relUploading > 0 || relBusy) return
+    const id = row.reservation_id
     const next = relMedia.filter((m) => m.path !== path)
     const prev = relMedia
     relMedia = next
-    if (!(await saveRelease(next))) relMedia = prev
+    if (!(await saveRelease(next))) { relMedia = prev; await loadRelease(id) }
   }
 
-  async function confirmRelease(kind: 'release' | 'return', checked: boolean): Promise<void> {
-    if (relBusy || relUploading > 0) return
+  async function confirmRelease(kind: 'release' | 'return', checked: boolean, id: number = row.reservation_id): Promise<boolean> {
+    if (relBusy || relUploading > 0) return false
     relBusy = true
     try {
-      const res = await fetch(`/api/cms/reservations/${row.reservation_id}/release-inspection/confirm`, {
+      const res = await fetch(`/api/cms/reservations/${id}/release-inspection/confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, checked }),
+        body: JSON.stringify(kind === 'release' ? { kind, checked, media: relEntries(relMedia), checklist: relShown.filter((block) => relChecks[block]?.length).map((block) => ({ block, items: relChecks[block] })) } : { kind, checked }),
       })
-      const b = (await res.json().catch(() => ({}))) as { error?: string; confirmed_at?: string; return_confirmed_at?: string | null }
-      if (!res.ok) { csToast.error(b.error ?? '등록확인에 실패했습니다.'); return }
+      const b = (await res.json().catch(() => ({}))) as { error?: string; confirmed_at?: string; return_confirmed_at?: string | null; duplicate?: boolean; stale?: boolean }
+      if (!res.ok) {
+        csToast.error(b.error ?? '등록확인에 실패했습니다.')
+        if (b.stale) { relChecks = {}; await loadRelease(row.reservation_id) }
+        return false
+      }
       if (kind === 'release') {
         relConfirmed = b.confirmed_at ?? new Date().toISOString()
-        csToast.success('출고검수를 고객 채팅으로 전달했습니다.')
-      } else {
+        if (!b.duplicate) {
+          relChecklist = Object.fromEntries(Object.entries(relChecks).map(([block, keys]) => [block, evChecklistItems.filter((c) => keys.includes(c.key)).map((c) => c.label)]))
+          csToast.success('출고검수를 고객 채팅으로 전달했습니다.')
+        }
+      } else if (row?.reservation_id === id) { // 저장하는 동안 닫혔거나 다른 예약으로 바뀌었으면 화면 표시는 건드리지 않는다
         relReturnConfirmed = checked ? (b.return_confirmed_at ?? new Date().toISOString()) : null
       }
+      return true
     } catch {
       csToast.error('등록확인 중 오류가 발생했습니다.')
+      return false
     } finally {
       relBusy = false
     }
   }
 
-  function toggleAdminRetCheck(key: string): void {
-    adminRetChecks = adminRetChecks.includes(key) ? adminRetChecks.filter((k) => k !== key) : [...adminRetChecks, key]
+  const retLocked = $derived(!canRegisterAdminReturn || evLoading || evError !== null)
+  const retUnitIds = $derived(evOrderUnits.length > 0 ? evOrderUnits.map((u) => u.reservation_id) : relUnits.map((u) => u.reservationId))
+  const retUnitOf = (s: RetSet): number => s.unit ?? row.reservation_id
+  const retHasRecord = $derived(evSubmission !== null || evSiblingSubs.length > 0 || evAdminEntries.length > 0)
+  const retDraft = $derived(retSets.some((s) => s.media.length > 0 || s.checks.length > 0 || !!s.memo.trim()))
+  const retDone = $derived(!!relReturnConfirmed && !retDraft)
+
+  function retUnitName(id: number): string {
+    return lifecycleUnits.some((u) => u.reservationId === id) ? relUnitName(id) : (evOrderUnits.find((u) => u.reservation_id === id)?.product_name ?? `예약 ${id}`)
+  }
+  /** 새 묶음의 상품 — 반납 기록이 없고 아직 고르지 않은 상품부터 */
+  function nextRetUnit(): number {
+    const used = retSets.map((s) => s.unit)
+    const free = evOrderUnits.filter((u) => !used.includes(u.reservation_id))
+    return (free.find((u) => !u.has_record) ?? free[0])?.reservation_id ?? row.reservation_id
+  }
+  function clearRetSets(sets: RetSet[]): void {
+    for (const s of sets) for (const m of s.media) URL.revokeObjectURL(m.previewUrl)
   }
 
-  async function pickAdminRetFiles(event: Event): Promise<void> {
+  async function addRetSet(): Promise<void> {
+    retSets = [...retSets, newRetSet(nextRetUnit())]
+    await tick()
+    retCardEl?.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+
+  function toggleRetCheck(s: RetSet, key: string): void {
+    s.checks = s.checks.includes(key) ? s.checks.filter((k) => k !== key) : [...s.checks, key]
+  }
+
+  /** 파일 1개를 그 상품(예약) 폴더에 올린다 — 실패하면 안내하고 null */
+  async function uploadRetFile(rid: number, file: File): Promise<Pick<RetMedia, 'path' | 'kind'> | null> {
+    try {
+      const signRes = await fetch(`/api/cms/reservations/${rid}/return-entries/sign`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content_type: file.type, size: file.size }),
+      })
+      const sign = (await signRes.json().catch(() => ({}))) as { path?: string; token?: string; kind?: 'photo' | 'video'; error?: string }
+      if (!signRes.ok || !sign.path || !sign.token) { csToast.error(sign.error ?? '업로드 준비에 실패했습니다.'); return null }
+      const { error: upErr } = await supabase.storage.from('return-evidence').uploadToSignedUrl(sign.path, sign.token, file, { contentType: file.type })
+      if (upErr) { csToast.error('파일을 올리지 못했습니다.'); return null }
+      return { path: sign.path, kind: sign.kind ?? 'photo' }
+    } catch {
+      csToast.error('파일을 올리는 중 오류가 발생했습니다.')
+      return null
+    }
+  }
+
+  async function pickRetFiles(event: Event, s: RetSet): Promise<void> {
     const input = event.currentTarget as HTMLInputElement
     const files = Array.from(input.files ?? [])
     input.value = ''
+    if (retUploading > 0 || retBusy) return
+    s.unit = retUnitOf(s) // 올리는 동안 상품이 바뀌지 않게 고정
+    retUploading++
     for (const file of files) {
-      if (adminRetMedia.length >= INSPECTION_MEDIA_MAX) { csToast.warning(`사진·영상은 최대 ${INSPECTION_MEDIA_MAX}개까지 올릴 수 있어요.`); break }
-      adminRetUploading++
-      try {
-        const signRes = await fetch(`/api/cms/reservations/${adminRetTargetId}/return-entries/sign`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content_type: file.type, size: file.size }),
-        })
-        const sign = (await signRes.json().catch(() => ({}))) as { path?: string; token?: string; kind?: 'photo' | 'video'; error?: string }
-        if (!signRes.ok || !sign.path || !sign.token) { csToast.error(sign.error ?? '업로드 준비에 실패했습니다.'); continue }
-        const { error: upErr } = await supabase.storage.from('return-evidence').uploadToSignedUrl(sign.path, sign.token, file, { contentType: file.type })
-        if (upErr) { csToast.error('파일을 올리지 못했습니다.'); continue }
-        adminRetMedia = [...adminRetMedia, { path: sign.path, kind: sign.kind ?? 'photo', previewUrl: URL.createObjectURL(file), name: file.name }]
-      } catch {
-        csToast.error('파일을 올리는 중 오류가 발생했습니다.')
-      } finally {
-        adminRetUploading--
-      }
+      if (s.media.length >= INSPECTION_MEDIA_MAX) { csToast.warning(`사진·영상은 최대 ${INSPECTION_MEDIA_MAX}개까지 올릴 수 있어요.`); break }
+      const up = await uploadRetFile(retUnitOf(s), file)
+      if (up) s.media = [...s.media, { ...up, previewUrl: URL.createObjectURL(file), file }]
     }
+    retUploading--
   }
 
-  function removeAdminRetMedia(index: number): void {
-    const t = adminRetMedia[index]
-    if (t) URL.revokeObjectURL(t.previewUrl)
-    adminRetMedia = adminRetMedia.filter((_, i) => i !== index)
+  // 사진은 상품(예약)별 폴더에 저장되므로, 올린 뒤 상품을 바꾸면 그 상품으로 다시 올린다(하나라도 실패하면 원래 상품 그대로)
+  async function pickRetUnit(s: RetSet, id: number): Promise<void> {
+    if (retUploading > 0 || retBusy) return
+    if (retUnitOf(s) === id) { s.unit = id; return }
+    retUploading++
+    const moved: RetMedia[] = []
+    for (const m of s.media) {
+      const up = await uploadRetFile(id, m.file)
+      if (!up) break
+      moved.push({ ...m, ...up })
+    }
+    if (moved.length === s.media.length) { s.unit = id; s.media = moved }
+    retUploading--
   }
 
-  async function submitAdminReturn(): Promise<void> {
-    if (adminRetBusy || adminRetUploading > 0) return
-    adminRetBusy = true
+  function removeRetMedia(s: RetSet, path: string): void {
+    if (retUploading > 0 || retBusy) return
+    clearRetSets([{ ...s, media: s.media.filter((m) => m.path === path) }])
+    s.media = s.media.filter((m) => m.path !== path)
+  }
+
+  // 반납검수 [등록확인] — 입력한 묶음을 상품마다 저장(관리자 직접 등록)하고 확인 표시. 입력이 없으면 고객 제출 건의 확인 표시만 켜고 끈다.
+  async function handleReturnConfirm(): Promise<void> {
+    if (retBusy || retUploading > 0) return
+    const filled = retSets.filter((s) => s.media.length > 0 || !!s.memo.trim())
+    if (retSets.some((s) => s.checks.length > 0 && !filled.includes(s))) {
+      csToast.error('사진이나 메모가 없는 반납검수가 있습니다. 먼저 입력해 주세요.')
+      return
+    }
+    if (filled.length === 0) { await confirmRelease('return', !relReturnConfirmed); return }
+    retBusy = true
+    // 저장하는 동안 목록이 새로 고쳐져 패널이 닫힐 수 있다 — 화면 값은 시작할 때 모두 잡아 둔다
+    const id = row.reservation_id
+    const mark = !relReturnConfirmed
+    const refresh = onrefresh
+    const jobs = filled.map((s) => ({ key: s.key, rid: retUnitOf(s), name: retUnitName(retUnitOf(s)), body: JSON.stringify({ memo: s.memo, checklist: s.checks, media: s.media.map((m) => ({ path: m.path, kind: m.kind })) }) }))
+    let saved = 0
     try {
-      const res = await fetch(`/api/cms/reservations/${adminRetTargetId}/return-entries`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memo: adminRetMemo, checklist: adminRetChecks, media: adminRetMedia.map((m) => ({ path: m.path, kind: m.kind })) }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string; dhero_return_failed?: string }
-      if (!res.ok) { csToast.error(body.error ?? '등록에 실패했습니다.'); return }
-      csToast.success('반납정보를 등록했습니다.')
-      // 두발히어로 반품 접수가 실패해도 등록 자체는 성공이다 — 실패 사유를 관리자에게 알린다(알려진 이슈 #10)
-      if (typeof body.dhero_return_failed === 'string') csToast.warning(body.dhero_return_failed)
-      adminRetMemo = ''; adminRetChecks = []
-      for (const m of adminRetMedia) URL.revokeObjectURL(m.previewUrl)
-      adminRetMedia = []
-      adminRetOpen = false
-      adminRetTarget = null
-      evFetchedFor = null // 탭 effect 가 새 목록을 다시 조회한다
-      onrefresh?.()       // 대여중 → 반납중 전환이 목록·헤더에 반영되도록 새로 고친다
+      // 차례로 저장한다 — 같은 주문의 두발히어로 반품 접수를 서버가 한 번만 하도록(먼저 접수된 번호를 다음 상품이 이어받는다)
+      for (const job of jobs) {
+        const res = await fetch(`/api/cms/reservations/${job.rid}/return-entries`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: job.body })
+        const body = (await res.json().catch(() => ({}))) as { error?: string; dhero_return_failed?: string }
+        if (!res.ok) { csToast.error(`${job.name}: ${body.error ?? '등록에 실패했습니다.'}`); break }
+        saved++
+        clearRetSets(retSets.filter((s) => s.key === job.key))
+        retSets = retSets.filter((s) => s.key !== job.key)
+        // 두발히어로 반품 접수가 실패해도 등록 자체는 성공이다 — 실패 사유를 관리자에게 알린다(알려진 이슈 #10).
+        // 실제로는 접수됐을 수 있어 다음 상품을 이어서 저장하지 않는다(이어받을 번호가 없어 수거가 중복 접수될 수 있다)
+        if (typeof body.dhero_return_failed === 'string') {
+          csToast.warning(saved < jobs.length ? `${body.dhero_return_failed} 남은 상품은 아직 등록하지 않았어요. 배송 상태를 확인한 뒤 등록확인을 다시 눌러 주세요.` : body.dhero_return_failed)
+          break
+        }
+      }
     } catch {
       csToast.error('등록 중 오류가 발생했습니다.')
-    } finally {
-      adminRetBusy = false
     }
+    const all = saved === jobs.length
+    if (all) {
+      retSets = [newRetSet()]
+      csToast.success('반납정보를 등록했습니다.')
+      if (mark) await confirmRelease('return', true, id)
+    }
+    if (saved > 0) evFetchedFor = null // 탭 effect 가 새 목록을 다시 조회한다
+    // 대여중 → 반납중 전환이 목록·헤더에 반영되도록 새로 고친다. 일부만 저장됐으면 부르지 않는다 — 채팅 화면은 패널을 다시 만들어 남은 입력이 사라진다
+    if (all) refresh?.()
+    retBusy = false
   }
 
   async function runInspection(action: 'approve' | 'issue' | 'resolve'): Promise<void> {
@@ -1472,6 +1742,9 @@
     paymentConfirmedAt: string | null  // 2026-09-03: 유닛별 편집가능 판정용
     trackingNumber:     string | null  // 2026-09-03 도입, Migration 465(2026-09-08)로 재배정가능
     // 판정에서 더 이상 쓰이지 않게 됨(confirmed는 운송장 등록 여부 무관 허용) — 표시용 필드로만 유지
+    dheroSyncedAt:   string | null
+    dheroStatus:     string | null
+    dheroStatusCode: number | null
     productName:     string
     productCode:     string | null
     productCategory: string | null
@@ -1505,15 +1778,17 @@
     fetch(`/api/cms/reservations/${id}/rental-siblings`)
       .then(r => r.json())
       .then(d => {
+        if (!Array.isArray(d.siblings)) throw new Error('rental-siblings') // 오류 응답을 '함께 담긴 상품 없음'으로 보지 않는다
         if (rentalSiblingsFetchedForId === id) {
-          rentalSiblings = Array.isArray(d.siblings) ? d.siblings : []
+          rentalSiblings = d.siblings
           mainParentProductId = (d.mainParentProductId as string | null | undefined) ?? null
-          rentalSiblingsLoading = false
         }
       })
       .catch(() => {
-        if (rentalSiblingsFetchedForId === id) { rentalSiblingsError = '함께 담긴 상품 정보를 불러오지 못했습니다.'; rentalSiblingsLoading = false }
+        if (rentalSiblingsFetchedForId === id) rentalSiblingsError = '함께 담긴 상품 정보를 불러오지 못했습니다.'
       })
+      // 읽는 도중 다시 읽기를 요청했어도 풀어야 위 effect 가 새로 읽는다(안 풀면 출고중 버튼이 잠긴 채 남는다)
+      .finally(() => { rentalSiblingsLoading = false })
   })
 
   interface ProductInfoItem {
@@ -2031,7 +2306,7 @@
 
   const STATUS_LABEL: Record<string, string> = {
     pending: '접수', draft: '임시', hold: '신청대기', confirmed: '계약완료',
-    shipped: '배송중', in_use: '대여중', return_requested: '반납요청',
+    shipped: '출고중', in_use: '대여중', return_requested: '반납요청',
     returned: '반납완료', completed: '완료', cancelled: '취소', damage_claimed: '파손신고',
     // expired(HOLD 30분 자동만료) — 2026-09-10 추가. /cms/reservation '취소' 탭이
     // status IN ('cancelled','expired')를 함께 보여주는데(2026-09-09), 목록 화면
@@ -2089,19 +2364,6 @@
   // (자체 종료상태 체크에도 expired가 빠져 있어) expired→cancelled 전환을 실제로
   // 허용해버리는 결함으로 이어졌다 — RPC 쪽도 Migration #485로 동일하게 보강.
   const TERMINAL = new Set(['completed', 'cancelled', 'damage_claimed', 'expired'])
-
-  /** 이미 출고·대여중·반납 처리 중인 예약건은 예약변경/예약취소가 불가한 상태 집합.
-   *  return_requested: 반납 접수 후 이동 중이므로 결제 취소 위험 동일 수준으로 포함. */
-  const RESERVATION_CHANGE_CANCEL_LOCKED_STATUSES = new Set([
-    'shipped', 'in_use', 'return_requested', 'returned',
-  ])
-  // 주문 1건 = 목록 1행(Migration 618): row.status는 "주문 상태(가장 덜 진행된 단계)"라 일부 상품이 이미 반출된 주문도
-  // confirmed로 보일 수 있다 — 취소는 주문 전체 환불이므로 대표 자신·주문 내 어느 상품이라도 잠금 상태면 잠근다.
-  let changeCancelLocked = $derived(
-    RESERVATION_CHANGE_CANCEL_LOCKED_STATUSES.has(row.status)
-    || RESERVATION_CHANGE_CANCEL_LOCKED_STATUSES.has(row.own_status ?? row.status)
-    || lifecycleUnits.some(u => RESERVATION_CHANGE_CANCEL_LOCKED_STATUSES.has(u.status))
-  )
 
   // §9 게이팅 완료 후 승인이력 표시 대상 상태 (rental-lifecycle.md 전체 상태 머신 기준)
   const APPROVAL_HISTORY_STATUSES = new Set([
@@ -2377,21 +2639,42 @@
   //  · 그 외(타 택배사·방문·취소된 접수 등 조회할 API가 없는 건): 기존처럼 관리자가 바로 전환한다.
   const DHERO_SYNC_STALE_MS = 30 * 60 * 1000
   let dheroDeliveryCheckLoading = $state(false)
+  // 출고중 하단 버튼이 가리키는 상품 — 방문·배송이 섞인 주문은 고객을 기다리는 방문 상품이 먼저, 없으면 남은 배송 상품(서버 planOrderTransition 과 같은 규칙)
+  const actionUnit = $derived.by(() => {
+    const own = {
+      reservationId: row.reservation_id, status: row.own_status ?? row.status, pickupMethod: row.pickup_method,
+      trackingNumber: row.tracking_number, dheroSyncedAt: row.dhero_synced_at, dheroStatus: row.dhero_status, dheroStatusCode: row.dhero_status_code,
+    }
+    if (!isMultiOrder || row.status !== 'shipped') return own
+    const shipped = [own, ...rentalSiblings].filter((u) => u.status === 'shipped')
+    return shipped.find((u) => u.pickupMethod === 'visit') ?? shipped[0] ?? own
+  })
+  const actionPickupMethod = $derived(actionUnit.pickupMethod)
+  // 여러 상품 주문은 형제 상품의 단계를 알아야 어느 상품을 넘길지 정할 수 있다 — 읽는 중이거나 못 읽었으면 출고중 버튼으로 단계를 바꾸지 않는다
+  const shippedNeedsSiblings = $derived(isMultiOrder && row.status === 'shipped')
+  const siblingsPending = $derived(shippedNeedsSiblings && (rentalSiblingsLoading || rentalSiblingsFetchedForId !== row.reservation_id))
+  const siblingsFailed = $derived(shippedNeedsSiblings && !siblingsPending && rentalSiblingsError !== null)
+  // 예약취소는 수령 방식과 무관하게 출고중(고객 수령 전)까지 열어 둔다(2026-12-23, Stephen 확정). 주문 전체 환불이라 상품마다 따로 판정하고,
+  // 여러 상품 주문은 형제 단계를 읽는 동안 잠근다(읽지 못하면 서버 cancelLockGuard 가 판정한다).
+  const cancelSiblingsPending = $derived(isMultiOrder && (rentalSiblingsLoading || rentalSiblingsFetchedForId !== row.reservation_id))
+  // 예약변경은 방문 수령도 출고중부터 잠근다. row.status(주문 상태)는 대표 상품이 취소된 주문의 형제 조회가 실패했을 때를 위해 함께 본다.
+  const changeLocked = $derived(cancelSiblingsPending || isAdminChangeLocked(row.status) || lifecycleUnits.some(u => isAdminChangeLocked(u.status)))
+  const cancelLocked = $derived(cancelSiblingsPending || lifecycleUnits.some(u => isAdminCancelLocked(u.status)))
   const dheroManagedShipped = $derived(
-    row.status === 'shipped' && row.pickup_method !== 'visit' &&
-    !!row.tracking_number && !!row.dhero_synced_at && row.dhero_status !== '취소'
+    row.status === 'shipped' && !siblingsFailed && actionPickupMethod !== 'visit' &&
+    !!actionUnit.trackingNumber && !!actionUnit.dheroSyncedAt && actionUnit.dheroStatus !== '취소'
   )
   const dheroDeliveryCheckNeeded = $derived(
     dheroManagedShipped && (
-      row.dhero_status_code === 5 ||
-      (Date.now() - new Date(row.dhero_synced_at as string).getTime() > DHERO_SYNC_STALE_MS)
+      actionUnit.dheroStatusCode === 5 ||
+      (Date.now() - new Date(actionUnit.dheroSyncedAt as string).getTime() > DHERO_SYNC_STALE_MS)
     )
   )
 
   async function checkDheroDeliveryManually(): Promise<void> {
     dheroDeliveryCheckLoading = true
     try {
-      const res = await fetch(`/api/cms/reservations/${row.reservation_id}/dhero`)
+      const res = await fetch(`/api/cms/reservations/${actionUnit.reservationId}/dhero`)
       const d = await res.json() as { dhero?: DheroInfo | null; dhero_error?: { message: string }; status_after?: string | null; error?: string }
       if (!res.ok) { csToast.error(d.error ?? '두발히어로 상태를 확인하지 못했습니다.'); return }
       if (d.dhero_error) { csToast.error(`두발히어로 상태를 확인하지 못했습니다: ${d.dhero_error.message}`); return }
@@ -2703,23 +2986,6 @@
       if (result.type === 'success' && !keepPanelOpen) onstatuschange?.()
     }
   }
-  const rejectEnhance: SubmitFunction = () => {
-    isSubmitting = true
-    oncancelstate?.(true)
-    return async ({ result, update }) => {
-      isSubmitting = false
-      if (result.type === 'success') csToast.success('예약이 취소되었습니다.')
-      else { csToast.error(actionErrorMessage(result)); oncancelstate?.(false) }
-      // 신청대기 예약의 [예약취소](구 거부)도 하단 [예약취소]와 같이 '취소' 칩 목록으로 전환하며 패널을 유지한다 — 취소사유를 이어서 등록할 수 있게.
-      // (먼저 update()로 현재 목록을 새로고침하면 그 목록에서 행이 사라져 패널이 닫힌다)
-      if (result.type === 'success' && oncancelled) {
-        await oncancelled(row.reservation_id)
-        return
-      }
-      await update()
-      if (result.type === 'success') onstatuschange?.()
-    }
-  }
 </script>
 
 <div class="panel">
@@ -2744,11 +3010,7 @@
           <input type="hidden" name="reservation_id" value={row.reservation_id} />
           <button type="submit" class="btn-header-action" disabled={isSubmitting || approveState !== 'ready'}>{approveLabel}</button>
         </form>
-        <form method="POST" action="/cms/reservation?/updateStatus" use:enhance={rejectEnhance}>
-          <input type="hidden" name="reservation_id" value={row.reservation_id} />
-          <input type="hidden" name="status" value="cancelled" />
-          <button type="submit" class="btn-header-action btn-header-action--danger" disabled={isSubmitting || !canChangeOrCancelReservation} title={!canChangeOrCancelReservation ? '예약변경 및 취소 권한이 없습니다' : undefined}>예약취소</button>
-        </form>
+        <button type="button" class="btn-header-action btn-header-action--danger" onclick={openCancelModal} disabled={isSubmitting || !canChangeOrCancelReservation} title={!canChangeOrCancelReservation ? '예약변경 및 취소 권한이 없습니다' : undefined}>예약취소</button>
       {/if}
       {#if canManagePaymentAndLocker && !isTerminal(row.status) && row.status !== 'hold' && row.status !== 'draft' && !hideChangeCancel}
         <!-- 예약변경: hold(미결제)+계약 리셋 — 전액취소 후 재조정 가능하게 -->
@@ -2779,66 +3041,32 @@
           <button
             type="submit"
             class="btn-header-action"
-            disabled={isChanging || changeCancelLocked || !canChangeOrCancelReservation}
-            title={changeCancelLocked
+            disabled={isChanging || changeLocked || !canChangeOrCancelReservation}
+            title={cancelSiblingsPending
+              ? '함께 담긴 상품 정보를 불러오는 중입니다'
+              : changeLocked
               ? '출고 이후 상태에서는 예약변경이 불가합니다'
               : !canChangeOrCancelReservation
                 ? '예약변경 및 취소 권한이 없습니다'
                 : undefined}
           >{isChanging ? '처리 중...' : '예약변경'}</button>
         </form>
-        <!-- 예약취소: 형제 전체 취소 + 전액환불 (updateStatus cancelled 분기) -->
-        <form
-          method="POST"
-          action="/cms/reservation?/updateStatus"
-          use:enhance={({ cancel }) => {
-            if (!cancelPending) {
-              cancelPending = true
-              csToast.warning('한번 더 누르면 예약이 취소되고 결제금액이 전액 환불됩니다.')
-              cancel()
-              return
-            }
-            isCancelling = true
-            isSubmitting = true
-            oncancelstate?.(true)
-            return async ({ result, update }) => {
-              isCancelling = false
-              isSubmitting = false
-              cancelPending = false
-              if (result.type === 'success') {
-                csToast.success('예약이 취소됐습니다.')
-                if ((result.data as Record<string, unknown> | undefined)?.dhero_cancel_failed) {
-                  csToast.warning('배송사 측 취소에 실패했습니다. 실물 배송을 별도로 확인하세요.')
-                }
-              } else {
-                csToast.error(actionErrorMessage(result))
-                oncancelstate?.(false)
-              }
-              if (result.type === 'success' && oncancelled) {
-                // 취소 칩 목록으로 먼저 전환(패널 유지) — 기존 목록을 먼저 새로고침하면 그 목록에 없는 행이라 패널이 닫혀 버린다
-                await oncancelled(row.reservation_id)
-              } else {
-                await update()
-                if (result.type === 'success') onstatuschange?.()
-              }
-            }
-          }}
-        >
-          <input type="hidden" name="reservation_id" value={row.reservation_id} />
-          <input type="hidden" name="status" value="cancelled" />
-          <button
-            type="submit"
-            class="btn-header-action btn-header-action--danger"
-            disabled={isCancelling || changeCancelLocked || !canChangeOrCancelReservation}
-            title={changeCancelLocked
-              ? '출고 이후 상태에서는 예약취소가 불가합니다'
-              : !canChangeOrCancelReservation
-                ? '예약변경 및 취소 권한이 없습니다'
-                : row.cancel_pending
-                  ? '고객이 취소를 요청한 예약입니다. 실행하면 결제금액이 전액 환불되고 예약이 취소됩니다'
-                  : undefined}
-          >{isCancelling ? '처리 중...' : cancelPending ? '한번 더 누르면 취소' : '예약취소'}</button>
-        </form>
+        <!-- 예약취소: 형제 전체 취소 + 전액환불 (updateStatus cancelled 분기) — 취소사유 등록 창을 거친다 -->
+        <button
+          type="button"
+          class="btn-header-action btn-header-action--danger"
+          disabled={isCancelling || cancelLocked || !canChangeOrCancelReservation}
+          title={cancelSiblingsPending
+            ? '함께 담긴 상품 정보를 불러오는 중입니다'
+            : cancelLocked
+            ? '고객 수령 이후 상태에서는 예약취소가 불가합니다'
+            : !canChangeOrCancelReservation
+              ? '예약변경 및 취소 권한이 없습니다'
+              : row.cancel_pending
+                ? '고객이 취소를 요청한 예약입니다. 실행하면 결제금액이 전액 환불되고 예약이 취소됩니다'
+                : undefined}
+          onclick={openCancelModal}
+        >{isCancelling ? '처리 중...' : '예약취소'}</button>
       {/if}
       {#if canManagePaymentAndLocker && !hideInspectionApprove && (row.status === 'return_requested' || row.status === 'returned' || hideChangeCancelButtons)}
         <!-- 반납 검수 승인 — 예약취소 우측(헤더). 반납 제출 정보 또는 CS 접수 정보가 등록돼야 활성 -->
@@ -2859,8 +3087,8 @@
           title={!canChangeOrCancelReservation || !canManagePaymentAndLocker
             ? '예약변경 및 취소 권한이 없습니다'
             : '고객이 취소한 예약입니다. 눌러서 취소를 확인하면 고객 마이페이지에서 "취소" 화면으로 이동합니다'}
-          onclick={handleConfirmCustomerCancel}
-        >{isConfirmingCancel ? '처리 중...' : confirmCancelDone ? '확인 완료' : confirmCancelPending ? '한번 더 누르면 확인' : '예약취소'}</button>
+          onclick={openCancelModal}
+        >{isConfirmingCancel ? '처리 중...' : confirmCancelDone ? '확인 완료' : '예약취소'}</button>
       {/if}
       {#if row.status !== 'draft'}
       <div class="reservation-qr-wrap">
@@ -4215,75 +4443,108 @@
     <!-- ─── Tab: 검수 (고객이 등록한 반납 증빙 — 1단계 읽기 전용) ─── -->
     {#if activeTab === 'inspection'}
       <!-- 출고검수 카드 — 수령 전 상품 사진(무제한)·등록확인. 등록확인 시 고객 채팅으로 '대여상품 출고검수' 카드 전달 -->
-      <div class="ev-block rel-card">
-        <div class="ev-block-title">대여상품 출고검수</div>
-        {#if relImages.length > 0}
-          <ImageGroupCard images={relImages} title="출고검수" onremove={relConfirmed ? undefined : removeReleaseMedia} />
-        {/if}
+      <div class="section-title-row">
+        <div class="section-title">대여상품 출고검수</div>
         {#if !relConfirmed}
-          <div class="ev-thumbs">
-            <label class="ev-thumb ev-thumb-add" aria-label="사진 추가">＋<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple disabled={relUploading > 0} onchange={pickReleaseFiles} /></label>
-          </div>
+          <button type="button" class="btn-add-square" aria-label="출고검수 추가" title="출고검수 추가" onclick={addRelBlock}>＋</button>
         {/if}
-        <button type="button" class="rel-check" disabled={relBusy || relUploading > 0 || !!relConfirmed || relMedia.length === 0} aria-pressed={!!relConfirmed} onclick={() => confirmRelease('release', true)}>
-          <CheckIcon checked={!!relConfirmed} /><span>등록확인</span>
+      </div>
+      <div class="ev-block rel-card" class:is-focus={relFocus} bind:this={relCardEl}>
+        {#each relShown as block (block)}
+          {@const images = relImagesOf(block)}
+          <div class="rel-set">
+            <!-- 상품이 여러 개인 주문만 — 이 묶음이 어느 상품인지(반납정보 직접 등록과 같은 칩) -->
+            {#if relUnits.length > 1}
+              {#if relConfirmed}
+                <div class="ev-block-title">{relUnitName(relUnitOf(block))}</div>
+              {:else}
+                <div class="ev-chips">
+                  {#each relUnits as u (u.reservationId)}
+                    <button type="button" class="ev-chip ev-chip--name" class:ev-chip-on={relUnitOf(block) === u.reservationId} aria-pressed={relUnitOf(block) === u.reservationId} disabled={relUploading > 0 || relBusy} onclick={() => pickRelUnit(block, u.reservationId)}>{relUnitName(u.reservationId)}</button>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
+            {#if images.length > 0}
+              <ImageGroupCard {images} title="출고검수" onremove={relConfirmed ? undefined : removeReleaseMedia} />
+            {/if}
+            {#if !relConfirmed}
+              <div class="ev-thumbs">
+                <label class="ev-thumb ev-thumb-add" aria-label="사진 추가">＋<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" multiple disabled={!relReady || relUploading > 0 || relBusy} onchange={(e) => pickReleaseFiles(e, block)} /></label>
+              </div>
+            {/if}
+            <!-- 체크리스트 — 대여관리(/cms/set/rental) '검수 체크리스트' 항목. 반납검수 직접 등록과 같은 칩, 등록 뒤에는 체크한 항목만 -->
+            {#if relConfirmed}
+              {#each relChecklist[block] ?? [] as label}<div class="ev-check">✓ {label}</div>{/each}
+            {:else}
+              <div class="ev-chips">
+                {#each evChecklistItems as c (c.key)}
+                  {@const on = relChecks[block]?.includes(c.key) ?? false}
+                  <button type="button" class="ev-chip" class:ev-chip-on={on} aria-pressed={on} onclick={() => toggleRelCheck(block, c.key)}>{c.label}</button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/each}
+        <button type="button" class="btn-primary rel-check" disabled={relBusy || isSubmitting || relUploading > 0 || relDone || relMedia.length === 0} aria-pressed={relDone} onclick={handleReleaseConfirm}>
+          {#if relDone}<CheckIcon checked />{/if}<span>등록확인</span>
         </button>
       </div>
       <div class="section-title-row">
         <div class="section-title">반납검수{evSubmission ? ` · ${EVIDENCE_METHOD_LABEL[evSubmission.method] ?? evSubmission.method}` : ''}</div>
-        {#if canRegisterAdminReturn && !evLoading && !evError}
-          <!-- 관리자 직접 등록(모든 반납 방식) — 라운드 정사각 [+] 버튼, 누르면 아래에 등록 폼(아코디언)이 펼쳐진다 -->
-          <button type="button" class="btn-add-square" class:is-open={adminRetOpen} aria-expanded={adminRetOpen} aria-label="반납정보 직접 등록" title="반납정보 직접 등록" onclick={() => (adminRetOpen = !adminRetOpen)}>＋</button>
+        {#if !TERMINAL.has(row.status)}
+          <button type="button" class="btn-add-square" aria-label="반납검수 추가" title="반납검수 추가" disabled={retLocked || retBusy} onclick={addRetSet}>＋</button>
         {/if}
       </div>
-      <button type="button" class="rel-check rel-check--ret" disabled={relBusy} aria-pressed={!!relReturnConfirmed} onclick={() => confirmRelease('return', !relReturnConfirmed)}>
-        <CheckIcon checked={!!relReturnConfirmed} /><span>등록확인</span>
-      </button>
-      {#if adminRetOpen && canRegisterAdminReturn}
-        <div class="ev-block cs-form admin-ret-form" transition:slide={{ duration: 200 }}>
-          <div class="ev-block-title">반납정보 직접 등록</div>
-          {#if evOrderUnits.length > 1}
-            <div class="ev-chips">
-              {#each evOrderUnits as u (u.reservation_id)}
-                <button type="button" class="ev-chip ev-chip--name" class:ev-chip-on={adminRetTargetId === u.reservation_id} aria-pressed={adminRetTargetId === u.reservation_id} onclick={() => (adminRetTarget = u.reservation_id)}>{u.product_name ?? `예약 ${u.reservation_id}`}{u.has_record ? ' ✓' : ''}</button>
-              {/each}
-            </div>
-          {/if}
-          <div class="ev-thumbs">
-            {#each adminRetMedia as m, i (m.path)}
-              <div class="ev-thumb">
-                {#if m.kind === 'video'}
-                  <!-- svelte-ignore a11y_media_has_caption -->
-                  <video src={m.previewUrl} muted></video>
-                {:else}
-                  <img src={m.previewUrl} alt={m.name} />
+      <!-- 관리자 직접 등록(모든 반납 방식) — 출고검수와 같은 카드. 고객이 제출한 내용은 카드 아래 목록에 그대로 보인다 -->
+      {#if !TERMINAL.has(row.status)}
+        <div class="ev-block rel-card ret-card" bind:this={retCardEl}>
+          {#each retSets as s (s.key)}
+            {@const photos = s.media.filter((m) => m.kind === 'photo').map((m) => ({ key: m.path, name: m.file.name, url: m.previewUrl }))}
+            <fieldset class="rel-set" class:is-locked={!canRegisterAdminReturn || evError !== null} disabled={retLocked || retBusy}>
+              {#if retUnitIds.length > 1}
+                <div class="ev-chips">
+                  {#each retUnitIds as id (id)}
+                    <button type="button" class="ev-chip ev-chip--name" class:ev-chip-on={retUnitOf(s) === id} aria-pressed={retUnitOf(s) === id} disabled={retUploading > 0} onclick={() => pickRetUnit(s, id)}>{retUnitName(id)}{evOrderUnits.find((u) => u.reservation_id === id)?.has_record ? ' ✓' : ''}</button>
+                  {/each}
+                </div>
+              {/if}
+              {#if photos.length > 0}
+                <ImageGroupCard images={photos} title="반납검수" onremove={(path) => removeRetMedia(s, path)} />
+              {/if}
+              <div class="ev-thumbs">
+                {#each s.media.filter((m) => m.kind === 'video') as m (m.path)}
+                  <div class="ev-thumb">
+                    <!-- svelte-ignore a11y_media_has_caption -->
+                    <video src={m.previewUrl} muted></video>
+                    <button type="button" class="ev-thumb-remove" onclick={() => removeRetMedia(s, m.path)} aria-label="첨부 삭제">✕</button>
+                  </div>
+                {/each}
+                {#if s.media.length < INSPECTION_MEDIA_MAX}
+                  <label class="ev-thumb ev-thumb-add" aria-label="사진 추가">＋<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,video/mp4,video/quicktime,video/webm" multiple disabled={retUploading > 0} onchange={(e) => pickRetFiles(e, s)} /></label>
                 {/if}
-                <button type="button" class="ev-thumb-remove" onclick={() => removeAdminRetMedia(i)} aria-label="첨부 삭제">✕</button>
               </div>
-            {/each}
-            {#if adminRetMedia.length < INSPECTION_MEDIA_MAX}
-              <label class="ev-thumb ev-thumb-add" aria-label="사진 추가">＋<input type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,video/mp4,video/quicktime,video/webm" multiple onchange={pickAdminRetFiles} /></label>
-            {/if}
-          </div>
-          <div class="ev-chips">
-            {#each evChecklistItems as c (c.key)}
-              <button type="button" class="ev-chip" class:ev-chip-on={adminRetChecks.includes(c.key)} aria-pressed={adminRetChecks.includes(c.key)} onclick={() => toggleAdminRetCheck(c.key)}>{c.label}</button>
-            {/each}
-          </div>
-          <textarea class="cancel-reason-input ev-textarea" rows="3" maxlength={INSPECTION_NOTE_MAX} placeholder="반납 내역 메모 (선택, 사진이 없으면 필수)" bind:value={adminRetMemo}></textarea>
-          <div class="action-section action-section-end">
-            <button type="button" class="btn-primary" disabled={adminRetBusy || adminRetUploading > 0 || (adminRetMedia.length === 0 && !adminRetMemo.trim())} onclick={submitAdminReturn}>등록완료</button>
-          </div>
+              <div class="ev-chips">
+                {#each evChecklistItems as c (c.key)}
+                  <button type="button" class="ev-chip" class:ev-chip-on={s.checks.includes(c.key)} aria-pressed={s.checks.includes(c.key)} onclick={() => toggleRetCheck(s, c.key)}>{c.label}</button>
+                {/each}
+              </div>
+              <textarea class="cancel-reason-input ev-textarea" rows="2" maxlength={INSPECTION_NOTE_MAX} placeholder="반납 내역 메모 (선택, 사진이 없으면 필수)" bind:value={s.memo}></textarea>
+            </fieldset>
+          {/each}
+          <button type="button" class="btn-primary rel-check" disabled={relBusy || relUploading > 0 || retBusy || retUploading > 0 || (retDraft ? retLocked : !retHasRecord && !relReturnConfirmed)} aria-pressed={retDone} onclick={handleReturnConfirm}>
+            {#if retDone}<CheckIcon checked />{/if}<span>등록확인</span>
+          </button>
         </div>
       {/if}
       {#if !evLoading && !evError && missingUnits.length > 0}
-        <div class="sms-empty" role="alert">반납 정보 미등록 상품: {missingUnits.map((u) => u.product_name ?? `예약 ${u.reservation_id}`).join(', ')} — 모든 상품을 등록해야 검수 승인할 수 있어요.</div>
+        <div class="sms-empty" role="alert">반납 정보 미등록 상품: {missingUnits.map((u) => retUnitName(u.reservation_id)).join(', ')} — 모든 상품을 등록해야 검수 승인할 수 있어요.</div>
       {/if}
       {#if evLoading}
         <div class="sms-empty">제출 내용을 불러오는 중…</div>
       {:else if evError}
         <div class="sms-empty" role="alert">{evError}</div>
-      {:else if evSubItems.length === 0}
+      {:else if evSubItems.length === 0 && TERMINAL.has(row.status)}
         <div class="sms-empty">고객이 등록한 반납 정보가 아직 없습니다.</div>
       {:else}
         <!-- 상품(예약)별 고객 제출 — 아코디언 목록: 헤더 = 상품 이름 · 품번 + 제출 일시, 펼치면 체크리스트·무인함 정보·이용 평가·사진 -->
@@ -4354,7 +4615,7 @@
           <div class="ev-block cs-card">
             <button type="button" class="cs-card-head" aria-expanded={!!adminEntryOpen[e.id]} onclick={() => (adminEntryOpen[e.id] = !adminEntryOpen[e.id])}>
               <span class="cs-badge cs-badge-admin">관리자{e.registered_by_name ? ` · ${e.registered_by_name}` : ''}</span>
-              <span class="cs-title">{e.memo?.trim() || (e.checklist.length > 0 ? e.checklist.join(' · ') : '사진 등록')}</span>
+              <span class="cs-title">{isMultiOrder ? `${retUnitName(e.reservation_id)} — ` : ''}{e.memo?.trim() || (e.checklist.length > 0 ? e.checklist.join(' · ') : '사진 등록')}</span>
               <span class="cs-date">{smsDateLabel(e.created_at)}</span>
               <ChevronIcon direction={adminEntryOpen[e.id] ? 'up' : 'down'} size={7} />
             </button>
@@ -4559,11 +4820,7 @@
             <input type="hidden" name="reservation_id" value={row.reservation_id} />
             <button type="submit" class="btn-primary" disabled={isSubmitting || approveState !== 'ready'}>{approveLabel}</button>
           </form>
-          <form method="POST" action="/cms/reservation?/updateStatus" use:enhance={rejectEnhance}>
-            <input type="hidden" name="reservation_id" value={row.reservation_id} />
-            <input type="hidden" name="status" value="cancelled" />
-            <button type="submit" class="btn-danger-sm" disabled={isSubmitting || !canChangeOrCancelReservation} title={!canChangeOrCancelReservation ? '예약변경 및 취소 권한이 없습니다' : undefined}>예약취소</button>
-          </form>
+          <button type="button" class="btn-danger-sm" onclick={openCancelModal} disabled={isSubmitting || !canChangeOrCancelReservation} title={!canChangeOrCancelReservation ? '예약변경 및 취소 권한이 없습니다' : undefined}>예약취소</button>
 
         <!-- 대여 라이프사이클: 출고 처리 → 수령 확인 → 반납 접수/처리 (2026-10-27 ④, Stephen 확정 — 하단 버튼 하나).
              같은 주문에 상품이 여러 개여도 버튼 하나가 주문 전체를 다음 단계로 처리한다(updateOrderStatus — 가장 덜 진행된 단계의 상품 대상, 고객 알림·두발히어로 접수는 주문당 1회).
@@ -4575,20 +4832,26 @@
               type="button"
               class="btn-action"
               style:order={1}
-              disabled={dheroDeliveryCheckLoading}
+              disabled={dheroDeliveryCheckLoading || siblingsPending}
               onclick={checkDheroDeliveryManually}
               title="두발히어로에서 배송 상태를 직접 조회해, 배송완료이면 대여중으로 전환합니다"
             >
-              {@render tileText(dheroDeliveryCheckLoading ? '확인 중...' : nextLabel(row.status, row.pickup_method, row.return_method))}
+              {@render tileText(dheroDeliveryCheckLoading ? '확인 중...' : nextLabel(row.status, actionPickupMethod, row.return_method))}
             </button>
           {/if}
         {:else if nextStatus(row.status, row.pickup_method, row.return_method)}
           <!-- 반출중(shipped) 단계의 [수령 확인]은 [배송알림 발송] 바로 오른쪽에 둔다(2026-11-18, Stephen 지시) — 알림 버튼 줄과 같은 줄에서 CSS order 로만 위치 조정 -->
           <form
+            bind:this={lifecycleForm}
             method="POST"
             action={isMultiOrder ? '/cms/reservation?/updateOrderStatus' : '/cms/reservation?/updateStatus'}
-            style:order={row.status === 'shipped' ? 1 : null}
-            use:enhance={({ cancel }) => {
+            style:order={row.status === 'shipped' && actionPickupMethod !== 'visit' ? 1 : null}
+            use:enhance={async ({ cancel }) => {
+              if (siblingsPending || siblingsFailed) {
+                cancel()
+                if (siblingsFailed) { csToast.warning('함께 담긴 상품 정보를 다시 불러옵니다. 버튼을 확인한 뒤 다시 눌러 주세요.'); rentalSiblingsFetchedForId = null }
+                return
+              }
               const releaseMessage = releaseConfirmMessage({
                 status: row.status,
                 pickupMethod: row.pickup_method,
@@ -4597,11 +4860,16 @@
                 itemCount: isMultiOrder ? row.order_item_count : 1,
               })
               if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }
+              // 출고는 출고검수 등록확인에서만 시작된다 — 고객 채팅 전달이 끝나야 단계를 바꾼다
+              const movingId = row.status === 'confirmed' || (row.status === 'shipped' && actionPickupMethod === 'visit') ? row.reservation_id : null
+              if (row.status === 'confirmed' && !(await confirmRelease('release', true))) { cancel(); return }
+              const moveList = movingId !== null && !!onreleased
+              if (moveList) oncancelstate?.(true) // 실시간 새로고침이 먼저 와도 목록 이동 전까지 패널을 닫지 않는다
               isSubmitting = true
               return async ({ result, update }) => {
-                isSubmitting = false
+                if (!moveList) isSubmitting = false // 목록을 옮기는 출고는 이동이 끝날 때까지 다시 누를 수 없게 둔다
                 if (result.type === 'success') {
-                  const data = (result.data ?? {}) as { processed?: number[]; failed?: { id: number; message: string }[]; skipped?: number[]; dhero_book_failed?: string }
+                  const data = (result.data ?? {}) as { processed?: number[]; failed?: { id: number; message: string }[]; skipped?: number[]; waiting?: number[]; dhero_book_failed?: string }
                   if (isMultiOrder) {
                     const nameOf = (id: number) => lifecycleUnits.find((u) => u.reservationId === id)?.name ?? `#${id}`
                     const summary = summarizeOrderTransition(data, nameOf)
@@ -4613,22 +4881,34 @@
                   if (typeof data.dhero_book_failed === 'string') csToast.warning(data.dhero_book_failed + ' 운송장 정보를 확인해 주세요.')
                   // 처리 후 형제 목록(각 상품 상태)을 다시 조회해 화면에 남은 이전 상태를 없앤다
                   rentalSiblingsFetchedForId = null
-                  onrefresh()
+                  if (!moveList) onrefresh()
                 }
-                else csToast.error(actionErrorMessage(result))
-                await update()
+                else {
+                  csToast.error(actionErrorMessage(result))
+                  rentalSiblingsFetchedForId = null // 다른 직원이 먼저 처리해 거절됐을 수 있다 — 남은 상품을 다시 읽는다
+                  if (moveList) oncancelstate?.(false)
+                }
+                if (result.type !== 'error') await update(moveList ? { invalidateAll: false } : undefined) // 통신 오류는 안내만 — 오류 화면으로 넘어가지 않게
+                try {
+                  if (moveList && result.type === 'success' && movingId !== null) await onreleased?.(movingId)
+                } finally {
+                  // 출고 이동을 기다린 경우에만 여기서 푼다 — 그 밖에는 위에서 이미 풀었고, 다시 풀면 그 사이 누른 다른 버튼의 잠금까지 풀린다
+                  if (moveList) isSubmitting = false
+                }
               }
             }}
           >
             <input type="hidden" name="reservation_id" value={row.reservation_id} />
             <input type="hidden" name="status" value={nextStatus(row.status, row.pickup_method, row.return_method)} />
+            {#if shippedNeedsSiblings}<input type="hidden" name="pickup_group" value={actionPickupMethod === 'visit' ? 'visit' : 'delivery'} />{/if}
             <button
-              type="submit"
+              type={row.status === 'confirmed' ? 'button' : 'submit'}
               class="btn-action"
-              disabled={isSubmitting}
+              disabled={isSubmitting || relBusy || siblingsPending}
+              onclick={row.status === 'confirmed' ? openReleaseInspection : undefined}
               title={isMultiOrder ? `같은 주문의 ${row.order_item_count}개 상품이 함께 처리됩니다${row.status_mixed ? ' (이미 더 진행된 상품은 그대로 둡니다)' : ''}` : undefined}
             >
-              {@render tileText(nextLabel(row.status, row.pickup_method, row.return_method))}
+              {@render tileText(nextLabel(row.status, actionPickupMethod, row.return_method))}
             </button>
           </form>
         {/if}
@@ -4772,6 +5052,21 @@
     bind:open={qrOverlayOpen}
     onDetected={handleProductQrDetected}
     onClose={() => (qrOverlayOpen = false)}
+  />
+{/if}
+
+<!-- 취소사유 등록 창 — [예약취소] 3곳(신청대기 헤더·하단, 계약완료 헤더, 고객 취소 확인)이 함께 쓴다 -->
+<form method="POST" action="/cms/reservation?/updateStatus" use:enhance={cancelEnhance} bind:this={cancelFormEl} hidden>
+  <input type="hidden" name="reservation_id" value={row.reservation_id} />
+  <input type="hidden" name="status" value="cancelled" />
+</form>
+{#if cancelModalForId === row.reservation_id}
+  <CancelReasonModal
+    busy={isCancelling || isConfirmingCancel}
+    initialCode={row.status === 'cancelled' ? cancelReasonId : null}
+    initialNote={row.status === 'cancelled' ? cancelReasonNote : ''}
+    onclose={() => (cancelModalForId = null)}
+    onsubmit={submitCancelReason}
   />
 {/if}
 
@@ -5051,10 +5346,21 @@
   .ev-textarea { resize: vertical; min-height: 64px; }
   .ev-thumb { position: relative; }
   .ev-thumb img, .ev-thumb video { width: 100%; height: 100%; object-fit: cover; }
-  /* 출고·반납검수 등록확인 줄 — 체크 아이콘 + 글자(배경·테두리 없음) */
-  .rel-check { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; background: none; border: none; padding: 0; cursor: pointer; font: var(--text-pc-body-14); color: var(--cs-text); --check-w: 18px; }
-  .rel-check--ret { margin: 4px 0 12px; }
-  .rel-check:disabled { cursor: default; opacity: 0.6; }
+  /* 하단 출고 버튼으로 들어왔을 때 출고검수 카드를 아웃라인으로 강조(2026-12-23 Stephen 지시) */
+  .rel-card { scroll-margin-top: 72px; gap: 24px; } /* 72px = 카드 위 제목 줄까지 보이게 */
+  .rel-set { display: flex; flex-direction: column; gap: 8px; }
+  fieldset.rel-set { min-width: 0; margin: 0; padding: 0; border: none; }
+  .rel-set.is-locked { opacity: 0.5; }
+  .rel-set.is-locked :is(button, label, textarea) { cursor: default; }
+  .rel-card.is-focus { outline: 2px solid var(--cs-purple); }
+  /* 등록확인 — 표준 대형 버튼(.btn-primary, §0-10-G). 확인을 마치면 연보라 면 + 체크로 구분한다 */
+  .rel-check { display: inline-flex; align-items: center; justify-content: center; gap: 8px; align-self: flex-start; min-width: 120px; --check-w: 18px; }
+  .btn-primary.rel-check { background: var(--cs-purple); padding: 0 20px; } /* 전역 .cms-shell .btn-primary(네이비)보다 우선 */
+  .btn-primary.rel-check:disabled { background: var(--cs-disabled-button); }
+  @media (hover: hover) { .btn-primary.rel-check:hover:not(:disabled) { background: var(--cs-purple-hover); } }
+  .btn-primary.rel-check[aria-pressed='true'], .btn-primary.rel-check[aria-pressed='true']:disabled { background: var(--cs-lilac); color: var(--cs-purple); }
+  .btn-primary.rel-check[aria-pressed='true']:disabled { cursor: default; }
+  @media (hover: hover) { .btn-primary.rel-check[aria-pressed='true']:hover:not(:disabled) { background: var(--cs-purple-pale); } }
   .ev-thumb-add { cursor: pointer; color: var(--cs-purple); font: var(--text-pc-title-18); }
   .ev-thumb-add input { display: none; }
   .ev-thumb-remove { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(16, 11, 50, 0.6); color: #fff; font-size: 13px; line-height: 1; cursor: pointer; }
@@ -5341,7 +5647,8 @@
     font: var(--text-pc-title-16); line-height: 1; cursor: pointer;
     transition: background 0.15s, color 0.15s;
   }
-  .btn-add-square:hover, .btn-add-square.is-open { background: var(--cs-text-mid); color: var(--cs-white); }
+  .btn-add-square:hover:not(:disabled) { background: var(--cs-text-mid); color: var(--cs-white); }
+  .btn-add-square:disabled { opacity: 0.5; cursor: default; }
   .btn-add-unit-small {
     height: 28px;
     padding: 0 12px;

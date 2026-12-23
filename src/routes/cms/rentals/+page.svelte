@@ -33,7 +33,7 @@
     { label: '신청대기', value: 'hold', arrow: true },
     { label: '계약대기', value: 'hold', contractPending: true, arrow: true },
     { label: '계약완료', value: 'confirmed', arrow: true },
-    { label: '반출중',   value: 'shipped', arrow: true },
+    { label: '출고중',   value: 'shipped', arrow: true },
     { label: '대여중',   value: 'in_use', arrow: true },
     // 반납요청 + 반납완료(검수 대기)를 하나로 통합(2026-10-19) — 행 배지로 반납요청 예정/발송·반납등록을 구분
     { label: '반납중',   value: 'returning', arrow: true },
@@ -53,7 +53,7 @@
     hold:             '신청대기',
     expired:          '만료됨',
     confirmed:        '계약완료',
-    shipped:          '반출중',
+    shipped:          '출고중',
     in_use:           '대여중',
     return_requested: '반납중',
     returned:         '반납완료',
@@ -210,10 +210,11 @@
   // 관리자가 예약을 취소(환불)하면 그 예약이 있는 '취소·환불' 목록으로 전환해 같은 예약을 다시 연다
   async function openInCancelledList(id: number) {
     keepOpenId = id
+    userNavPending = true   // 취소 자체가 일으키는 실시간 새로고침이 이 이동을 끊어 '취소' 목록으로 넘어가지 못하던 문제(2026-12-23)
     try {
       await goto(`/cms/rentals?status=cancelled_refunded&selected=${id}`, { replaceState: true, invalidateAll: true })
       selectedId = id
-    } finally { keepOpenId = null }
+    } finally { userNavPending = false; keepOpenId = null }
     await scrollSelectedRowIntoView()
   }
 
@@ -251,6 +252,19 @@
       await goto(`/cms/rentals?status=${to}&selected=${id}`, { replaceState: true, invalidateAll: true })
       selectedId = id
     } finally { keepOpenId = null }
+    await scrollSelectedRowIntoView()
+  }
+
+  // 출고검수 등록확인(→'출고중')이나 방문 [수령완료](→'대여중')로 단계가 바뀌면 그 예약이 옮겨간 칩에서 같은 패널을 다시 연다 — 칩은 서버가 예약 상태로 정한다
+  async function openAfterRelease(id: number) {
+    // 처리하는 사이 패널을 닫았거나 다른 예약을 열었으면 화면을 옮기지 않고 목록만 새로 읽는다
+    if (selectedId !== id) { keepOpenId = null; await invalidateAll(); return }
+    keepOpenId = id
+    userNavPending = true
+    try {
+      await goto(`/cms/rentals?selected=${id}`, { replaceState: true, invalidateAll: true })
+      selectedId = id
+    } finally { userNavPending = false; keepOpenId = null }
     await scrollSelectedRowIntoView()
   }
 
@@ -628,6 +642,7 @@
             onrefresh={invalidateAll}
             oncancelled={openInCancelledList}
             oninspectionchange={openAfterInspection}
+            onreleased={openAfterRelease}
             onstatuschange={closePanel}
             oncontractsent={openInContractPending}
             oncancelstate={(pending) => { keepOpenId = pending ? selectedId : null }}
@@ -775,6 +790,8 @@
   /* 선택된 칩 이후 단계 — 비활성 BG(lilac)만 적용하고 글자는 활성 BG 컬러토큰(purple) */
   /* 파이프라인 밖 두 배지('임시예약'·'취소·환불·CS')는 크기 10% 축소(72px → 64.8px, 2026-10-22) — 글자 토큰은 그대로 */
   .chip-draft, .chip-refund { width: calc(var(--circle) * 0.9); height: calc(var(--circle) * 0.9); }
+  /* 선택하면 글자가 1.5배로 커지므로 원도 같은 배율로 키운다 — 안 키우면 글자가 원 밖으로 나간다 */
+  .chip-draft.chip-active, .chip-refund.chip-active { width: calc(var(--circle) * 0.9 * var(--k, 1)); height: calc(var(--circle) * 0.9 * var(--k, 1)); }
   /* '임시예약'(예약 신청 전 장바구니 건)은 파이프라인 밖 — 미선택 시 항상 옅은 회색 BG(2026-10-22) */
   .chip-draft:not(.chip-active) { background: var(--cs-purple-op10); color: var(--cs-purple); }
   .chip-draft:hover:not(.chip-active) { background: var(--cs-purple-hover); color: var(--cs-white); }

@@ -103,7 +103,7 @@ export const RENTAL_TAB_CONFIG: Record<RentalTabKey, RentalTabConfig> = {
     defaultSort: 'delay_pickup_asc',
     pinDelayed: true,
     sorts: [{ value: 'delay_pickup_asc', label: '지연 우선 · 수령 예정일순', rpc: 'delay_pickup_asc', column: 'period', dir: 'asc' }],
-    filter: { kind: 'pickup', label: '출고 옵션', multi: true, options: [CRAZY, QUICK] },
+    filter: { kind: 'pickup', label: '출고 옵션', multi: true, options: [CRAZY, VISIT, QUICK] },
   },
   in_use: {
     defaultSort: 'delay_return_asc',

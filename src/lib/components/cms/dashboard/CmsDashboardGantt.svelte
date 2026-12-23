@@ -213,7 +213,7 @@
   // 그대로 노출되고 있었음 — get_rental_list 제외목록(p_exclude_statuses)에 없어 실제로
   // 화면에 뜨는 상태값인데 매핑만 누락돼 있었음).
   const STATUS_LABEL: Record<string, string> = {
-    pending: '접수', hold: '신청대기', confirmed: '계약완료', shipped: '배송중',
+    pending: '접수', hold: '신청대기', confirmed: '계약완료', shipped: '출고중',
     in_use: '대여중', return_requested: '반납요청', returned: '반납완료',
     completed: '완료', cancelled: '취소', damage_claimed: '파손신고', expired: '만료됨',
   }

@@ -2107,7 +2107,7 @@
       {#if !isChildProduct && rentalStatusCounts && (rentalStatusCounts.holding + rentalStatusCounts.outgoing + rentalStatusCounts.renting + rentalStatusCounts.returning + rentalStatusCounts.returned) > 0}
         <div class="sb-rental-status-row">
           {#if rentalStatusCounts.holding > 0}<span class="sb-rs-chip">예약중 {rentalStatusCounts.holding}</span>{/if}
-          {#if rentalStatusCounts.outgoing > 0}<span class="sb-rs-chip">반출중 {rentalStatusCounts.outgoing}</span>{/if}
+          {#if rentalStatusCounts.outgoing > 0}<span class="sb-rs-chip">출고중 {rentalStatusCounts.outgoing}</span>{/if}
           {#if rentalStatusCounts.renting > 0}<span class="sb-rs-chip sb-rs-chip--active">대여중 {rentalStatusCounts.renting}</span>{/if}
           {#if rentalStatusCounts.returning > 0}<span class="sb-rs-chip">반납중 {rentalStatusCounts.returning}</span>{/if}
           {#if rentalStatusCounts.returned > 0}<span class="sb-rs-chip sb-rs-chip--done">반납완료 {rentalStatusCounts.returned}</span>{/if}

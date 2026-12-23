@@ -29,6 +29,10 @@ describe('buildJourneyStepDetails', () => {
     expect(d.shipped?.join(' ')).toContain('운송장이 등록되면')
     expect(d.shipped?.join(' ')).not.toContain('운송장 번호:')
   })
+  it('JS-4b 방문 수령 출고중: 운송장 안내를 하지 않는다', () => {
+    const d = buildJourneyStepDetails({ ...base, status: 'shipped', pickup_method: 'visit' })
+    expect(d.shipped).toEqual(['대여 장비를 준비·전달하고 있어요.'])
+  })
   it('JS-5 대여중: 반납 기한(시각 있으면 함께)', () => {
     expect(buildJourneyStepDetails({ ...base, status: 'in_use' }).in_use).toEqual(['대여 중이에요.', '반납 기한: 2026-10-31'])
     expect(buildJourneyStepDetails({ ...base, status: 'in_use', return_time: '18:00' }).in_use).toEqual(['대여 중이에요.', '반납 기한: 2026-10-31 18:00'])

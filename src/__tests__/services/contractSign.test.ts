@@ -44,7 +44,7 @@ async function deleteEphemeralUser(userId: string): Promise<void> {
   await admin.auth.admin.deleteUser(userId).catch(() => undefined);
 }
 
-async function createReservation(userId: string, status: string): Promise<number> {
+async function createReservation(userId: string, status: string, pickupMethod = 'visit'): Promise<number> {
   const { data, error } = await admin
     .from('rental_reservations')
     .insert({
@@ -58,7 +58,7 @@ async function createReservation(userId: string, status: string): Promise<number
       start_date:    '2099-09-01',
       end_date:      '2099-09-03',
       status,
-      pickup_method: 'visit',
+      pickup_method: pickupMethod,
       return_method: 'visit',
     })
     .select('id')
@@ -165,7 +165,49 @@ describe('BL-CHAT-C3: 계약서명 완료 처리 — RPC 경유 상태 변경', 
     expect(source).not.toMatch(/\.from\(['"]rental_reservations['"]\)[\s\S]{0,80}\.update\(\{\s*status:/);
   });
 
-  it('RED: shipped 상태 예약 + 서명 완료 → in_use로 전환된다', async () => {
+  it('RED: 배송 수령 shipped 예약 + 서명 완료 → in_use로 전환된다', async () => {
+    const userId = await createEphemeralUser();
+    cleanups.push(() => deleteEphemeralUser(userId));
+
+    const reservationId = await createReservation(userId, 'shipped', 'quick');
+    cleanups.push(async () => {
+      await admin.from('rental_reservations').delete().eq('id', reservationId);
+    });
+
+    const sessionId = await createChatSession(userId, 'open');
+    cleanups.push(async () => {
+      await admin.from('chat_messages').delete().eq('session_id', sessionId);
+      await admin.from('chat_sessions').delete().eq('id', sessionId);
+    });
+
+    const { contractId, signingId, token } = await createContractWithSigning(userId, reservationId);
+    cleanups.push(async () => {
+      await admin.from('contract_signings').delete().eq('id', signingId);
+      await admin.from('contracts').delete().eq('id', contractId);
+    });
+
+    const { status, body } = await callSign(token);
+
+    expect(status).toBe(200);
+    expect(body.ok).toBe(true);
+
+    const { data: reservation } = await admin
+      .from('rental_reservations')
+      .select('status')
+      .eq('id', reservationId)
+      .single();
+    expect(reservation?.status).toBe('in_use');
+
+    const { data: messages } = await admin
+      .from('chat_messages')
+      .select('id, action_payload')
+      .eq('session_id', sessionId);
+    expect(messages?.length).toBeGreaterThan(0);
+    const payload = messages?.[0]?.action_payload as { type?: string } | null;
+    expect(payload?.type).toBe('contract_signed');
+  });
+
+  it('방문 수령 shipped 예약은 서명 완료 후에도 출고중 그대로다([수령완료]로만 대여중)', async () => {
     const userId = await createEphemeralUser();
     cleanups.push(() => deleteEphemeralUser(userId));
 
@@ -196,7 +238,7 @@ describe('BL-CHAT-C3: 계약서명 완료 처리 — RPC 경유 상태 변경', 
       .select('status')
       .eq('id', reservationId)
       .single();
-    expect(reservation?.status).toBe('in_use');
+    expect(reservation?.status).toBe('shipped');
 
     const { data: messages } = await admin
       .from('chat_messages')

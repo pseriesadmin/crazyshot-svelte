@@ -101,6 +101,9 @@ vi.mock('$lib/server/isDheroIntegrationMethod', () => ({
   isDheroIntegrationMethod: (...args: unknown[]) => mockIsBulkDelivery(...args),
 }))
 
+// 환불 전 단계 재확인은 managerCancelLock.test.ts 에서 검증 — 여기서는 통과로 고정하고 두발히어로 호출만 본다
+vi.mock('$lib/server/cancelLockGuard', () => ({ checkOrderCancelLock: vi.fn(async () => ({ ok: true })) }))
+
 // push, notification 모킹
 vi.mock('$lib/server/push', () => ({
   sendReservationLifecyclePush: vi.fn().mockResolvedValue(undefined),
@@ -533,7 +536,7 @@ describe('triggerDheroForTransition cancelled 분기 — 412 처리 분리', () 
     expect(result).toMatchObject(expect.objectContaining({ dhero_cancel_failed: true }))
   })
 
-  it('EC-fail-soft: 네트워크 오류(412 아님) → fail-soft, dhero_cancel_failed 플래그 없음', async () => {
+  it('EC-fail-soft: 네트워크 오류(412 아님) → 예약 취소는 성공, 배송이 계속 나갈 수 있어 경고 플래그', async () => {
     setupCancelledScene()
     // DheroApiError가 아닌 일반 네트워크 오류
     mockCancelDelivery.mockRejectedValue(new Error('Network timeout'))
@@ -547,8 +550,49 @@ describe('triggerDheroForTransition cancelled 분기 — 412 처리 분리', () 
 
     // fail-soft: 예약 취소 자체는 성공
     expect(mockRpc).toHaveBeenCalledWith('cancel_reservation_payment', expect.anything())
-    // 경고 플래그 없음 (412 아닌 오류는 console.error만, 플래그 미설정)
-    expect(result).not.toMatchObject(expect.objectContaining({ dhero_cancel_failed: true }))
+    expect(result).toMatchObject(expect.objectContaining({ dhero_cancel_failed: true }))
+  })
+
+  describe('여러 상품 주문(2026-12-23 — 출고중 취소 허용)', () => {
+    const unit = (id: number, trackingNumber: string | null, courierCode: string | null = '두발히어로') => ({ reservationId: id, status: 'shipped', trackingNumber, courierCode })
+    async function cancelOrder(units: Record<number, unknown>) {
+      setupCancelledScene()
+      mockRpc.mockImplementation((fn: string) => Promise.resolve({ data: fn === 'cancel_reservation_payment' ? { success: true, cancelled_reservation_ids: Object.keys(units).map(Number) } : null, error: null }))
+      mockGetReservationForDhero.mockImplementation(async (_a: unknown, id: number) => units[id] ?? null)
+      const { actions } = await import('../../routes/cms/reservation/+page.server')
+      return actions.updateStatus({
+        request: { formData: async () => makeFormData({ reservation_id: '2001', status: 'cancelled' }) } as Request,
+        locals: makeLocals(),
+      } as unknown as Parameters<typeof actions.updateStatus>[0])
+    }
+    it('대표가 방문 상품이어도 함께 담긴 배송 상품의 접수를 취소한다', async () => {
+      mockCancelDelivery.mockResolvedValue(undefined)
+      const result = await cancelOrder({ 2001: unit(2001, null, null), 2002: unit(2002, 'BOOK-A') })
+      expect(mockCancelDelivery.mock.calls).toEqual([['BOOK-A']])
+      expect(result).not.toHaveProperty('dhero_cancel_failed')
+    })
+    it('같은 접수번호는 한 번만, 다른 접수번호는 각각 취소하고 타 택배사는 부르지 않는다', async () => {
+      mockCancelDelivery.mockResolvedValue(undefined)
+      await cancelOrder({ 2001: unit(2001, 'BOOK-A'), 2002: unit(2002, 'BOOK-A'), 2003: unit(2003, 'BOOK-B'), 2004: unit(2004, 'CJ-1', 'CJ대한통운') })
+      expect(mockCancelDelivery.mock.calls).toEqual([['BOOK-A'], ['BOOK-B']])
+    })
+    it('접수번호가 없는 주문은 배송 취소를 부르지 않고 경고도 없다', async () => {
+      const result = await cancelOrder({ 2001: unit(2001, null, null), 2002: unit(2002, null, null) })
+      expect(mockCancelDelivery).not.toHaveBeenCalled()
+      expect(result).toEqual({ ok: true })
+    })
+    it('한 접수가 취소되지 않아도 나머지는 취소하고 경고한다', async () => {
+      mockCancelDelivery.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(undefined)
+      const result = await cancelOrder({ 2001: unit(2001, 'BOOK-A'), 2002: unit(2002, 'BOOK-B') })
+      expect(mockCancelDelivery).toHaveBeenCalledTimes(2)
+      expect(result).toMatchObject({ ok: true, dhero_cancel_failed: true })
+    })
+    it.each([['대표', { 2001: null, 2002: unit(2002, 'BOOK-B') }], ['다른 상품', { 2001: unit(2001, 'BOOK-B'), 2002: null }]])('%s 정보를 못 읽으면 읽은 접수는 취소하고 경고한다', async (_n, units) => {
+      mockCancelDelivery.mockResolvedValue(undefined)
+      const result = await cancelOrder(units as Record<number, unknown>)
+      expect(mockCancelDelivery.mock.calls).toEqual([['BOOK-B']])
+      expect(result).toMatchObject({ ok: true, dhero_cancel_failed: true })
+    })
   })
 })
 

@@ -183,8 +183,8 @@
   const FLOW: Record<string, { cond: string; chat: 'card' | 'reply' | null; push?: false; sms?: true; manual?: string }> = {
     reservation_hold: { cond: '대여예약 신청접수 시', chat: 'card' },
     reservation_approval: { cond: '고객 서명·결제 완료 감지 시 (자동)', chat: 'card' },
-    shipment_notify: { cond: '[택배 출고 처리]로 배송중 전환 시', chat: 'card', manual: '[배송알림 발송] · 계약완료 단계' },
-    rental_confirm: { cond: '[방문 출고 처리]·[수령 확인]으로 대여중 전환 시', chat: 'card' },
+    shipment_notify: { cond: '[택배 출고 처리]로 출고중 전환 시', chat: 'card', manual: '[배송알림 발송] · 계약완료 단계' },
+    rental_confirm: { cond: '[수령완료]·[배송완료 확인]으로 대여중 전환 시', chat: 'card' },
     return_registration: { cond: '[반납 접수]로 반납접수 전환 시 (고객 직접 제출은 제외) · 방문·퀵·무인보관함·배송 반납은 아래에서 지정한 반납 일시 기준 시간만큼 전 (반납정보 미등록 건)', chat: 'card', manual: '[반납 정보 요청] · 반납접수 단계' },
     return_remind: { cond: '반납 일시 기준 아래에서 지정한 시간만큼 전(기본 03:00 전) · 방문·방식 미지정', chat: 'card', manual: '[반납 요청] · 대여중·반납접수 단계' },
     rental_complete: { cond: '현재 발송 안 함 (검수 통과 알림으로 대체)', chat: 'card' },
@@ -230,9 +230,9 @@
   // 예약 상세 하단 버튼별 실행 가이드(RentalDetailPanel 하단 버튼 · 서버 액션 기준, 2026-11-02).
   // notices = 그 버튼이 함께 내보내는 고객 알림(위 목록의 알림 유형). 알림이 없는 버튼은 비워 둔다.
   const BUTTON_GUIDE: ReadonlyArray<{ button: string; stage: string; result: string; notices: readonly string[] }> = [
-    { button: '방문 출고 처리', stage: '계약완료 · 수령 방식이 방문', result: '대여중으로 전환', notices: ['rental_confirm'] },
-    { button: '택배 출고 처리', stage: '계약완료 · 수령 방식이 방문 외', result: '배송중으로 전환 · 두발히어로 연동 방식은 배송 접수 자동 호출', notices: ['shipment_notify', 'tracking_notify', 'dhero_place_guide'] },
-    { button: '방문수령 확인 / 택배수령 확인', stage: '배송중', result: '대여중으로 전환', notices: ['rental_confirm'] },
+    { button: '방문 출고 처리', stage: '계약완료 · 수령 방식이 방문', result: '출고검수 등록확인 후 출고중으로 전환', notices: [] },
+    { button: '택배 출고 처리', stage: '계약완료 · 수령 방식이 방문 외', result: '출고중으로 전환 · 두발히어로 연동 방식은 배송 접수 자동 호출', notices: ['shipment_notify', 'tracking_notify', 'dhero_place_guide'] },
+    { button: '수령완료 / 배송완료 확인', stage: '출고중', result: '대여중으로 전환', notices: ['rental_confirm'] },
     { button: '반납 접수', stage: '대여중 · 반납 방식이 방문 외', result: '반납접수로 전환 · 두발히어로 연동 방식은 반품 접수 자동 호출', notices: ['return_registration'] },
     { button: '방문 반납 처리', stage: '대여중 · 반납 방식이 방문', result: '반납완료로 전환 · 정시 반납 포인트 적립', notices: [] },
     { button: '반납 처리 / 집하지 회수 확인 / 무인함 회수 확인', stage: '반납접수', result: '반납완료로 전환 · 정시 반납 포인트 적립', notices: [] },

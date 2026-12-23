@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getCancelKind, worstCancelKind, DELIVERY_CANCEL_RULE } from '$lib/utils/canCancelReservation'
+import { getCancelKind, isAdminCancelLocked, isAdminChangeLocked, worstCancelKind, DELIVERY_CANCEL_RULE } from '$lib/utils/canCancelReservation'
 
 /**
  * 배송형 취소 정책 (2026-10-26 Stephen 확정): 배송 당일 09:00(KST) 전 [취소신청](free), 이후 [취소문의](inquiry).
@@ -55,6 +55,28 @@ describe('비배송형은 기존 규칙 불변', () => {
     const { isDeliveryType: _omit, ...noFlag } = base
     void _omit
     expect(getCancelKind({ ...noFlag, nowMs: kst(2026, 10, 1, 18, 59) })).toBe('free')
+  })
+})
+
+describe('방문 수령 출고중 (2026-12-23 Stephen 확정)', () => {
+  const base = { status: 'shipped', trackingNumber: null as string | null, startDate: '2026-12-25', nowMs: kst(2026, 12, 24, 12, 0) }
+  it('DC-12 [수령완료] 전 방문 예약은 inquiry(취소문의), 대여중부터는 unavailable', () => {
+    expect(getCancelKind({ ...base, isVisitPickup: true })).toBe('inquiry')
+    expect(getCancelKind({ ...base, isVisitPickup: true, status: 'in_use' })).toBe('unavailable')
+  })
+  it('DC-13 퀵·무인함 등 방문이 아닌 비배송형 출고중은 기존대로 unavailable', () => {
+    expect(getCancelKind(base)).toBe('unavailable')
+  })
+  it('DC-14 관리자 취소 잠금: 출고중까지 열리고 대여중부터 잠긴다', () => {
+    for (const s of ['in_use', 'return_requested', 'returned', 'completed', 'damage_claimed']) expect(isAdminCancelLocked(s)).toBe(true)
+    for (const s of ['hold', 'confirmed', 'shipped', 'cancelled', 'expired']) expect(isAdminCancelLocked(s)).toBe(false)
+  })
+})
+
+describe('관리자 예약변경 잠금 (2026-12-23 Stephen 확정)', () => {
+  it('DC-15 출고중부터(방문 포함) 완료·파손신고까지 잠기고, 그 전과 이미 끝난 형제는 막지 않는다', () => {
+    for (const s of ['shipped', 'in_use', 'return_requested', 'returned', 'completed', 'damage_claimed']) expect(isAdminChangeLocked(s)).toBe(true)
+    for (const s of ['hold', 'confirmed', 'cancelled', 'expired']) expect(isAdminChangeLocked(s)).toBe(false)
   })
 })
 

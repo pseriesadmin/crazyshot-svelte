@@ -23,7 +23,7 @@
   const lifecycleBars = $derived(
     stats
       ? [
-          { label: '반출중', value: stats.rentals_out_count ?? 0, tone: 'info' as const },
+          { label: '출고중', value: stats.rentals_out_count ?? 0, tone: 'info' as const },
           { label: '반납예정', value: stats.returns_pending_count ?? 0, tone: 'warn' as const },
           { label: '반납완료(누적)', value: stats.returns_completed_total ?? 0, tone: 'neutral' as const },
         ]

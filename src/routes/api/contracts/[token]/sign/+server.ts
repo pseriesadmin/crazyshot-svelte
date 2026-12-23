@@ -274,7 +274,7 @@ export const POST: RequestHandler = async ({ params, request, getClientAddress }
       // RPC 호출 전 현재 상태를 먼저 조회해 shipped일 때만 in_use로 전환한다.
       const { data: currentReservation } = await admin
         .from('rental_reservations')
-        .select('status')
+        .select('status, pickup_method')
         .eq('id', signReservationId)
         .maybeSingle()
 
@@ -305,7 +305,7 @@ export const POST: RequestHandler = async ({ params, request, getClientAddress }
           const notifyPlan = await resolveApprovalNotifyPlan(admin, signReservationId)
           await sendApprovalNotifications(admin, signReservationId, notifyPlan)
         }
-      } else if (currentReservation?.status === 'shipped') {
+      } else if (currentReservation?.status === 'shipped' && currentReservation.pickup_method !== 'visit') { // 방문은 고객이 받을 때 [수령완료]로만
         await admin.rpc('update_reservation_status', {
           p_reservation_id: signReservationId,
           p_new_status:     'in_use',

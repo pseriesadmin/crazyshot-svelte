@@ -16,18 +16,19 @@ import { createDelivery, cancelDelivery, registerReturn, DheroApiError, DHERO_ST
 import { liveDheroBookings } from '$lib/utils/dheroLabels'
 import { hasMenuAccess, type CmsMenuPermissionOverride } from '$lib/constants/cmsMenus'
 import { isDheroIntegrationMethod } from '$lib/server/isDheroIntegrationMethod'
-import { getReservationForDhero } from '$lib/server/getReservationForDhero'
+import { getReservationForDhero, type DheroReservationInfo } from '$lib/server/getReservationForDhero'
 import { pickDeliveryMemo } from '$lib/server/dheroMemo'
 import { awardOnTimeReturnPoints } from '$lib/server/awardOnTimeReturnPoints'
 import { tossPaymentCancel } from '$lib/server/tossPaymentCancel'
 import { rpcRetryWithFailSoftLog } from '$lib/server/rpcRetryWithFailSoftLog'
 import { autoIssueContractOnApproval, hasAutoIssueTemplate, type AutoIssueResult } from '$lib/server/contractAutoIssue'
+import { checkOrderCancelLock, checkOrderChangeLock } from '$lib/server/cancelLockGuard'
 import { listOrderReservationIds, joinProductNames, isDheroBooking } from '$lib/server/dheroOrderUnits'
 import { isAlreadyCanceledError } from '$lib/server/dheroCancelErrors'
 import { planOrderTransition, ORDER_LIFECYCLE_TARGETS, type OrderUnit } from '$lib/utils/orderStatusTransition'
 import { revertTarget, normalizeRevertReason } from '$lib/utils/rentalRevert'
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
-import { sendOrderChangeNotice, sendOrderStageNotice, orderProductLabel } from '$lib/server/orderUnitNotice'
+import { sendOrderChangeNotice, sendOrderStageNotice, orderProductLabel, skipsShipmentNotice } from '$lib/server/orderUnitNotice'
 
 export interface RentalListRow {
   /** 고객이 취소했고 관리자 취소확인 전("예약취소" 배지·헤더 [예약취소]=취소확인) — /cms/rentals 로더가 부착 */
@@ -154,21 +155,37 @@ async function triggerDheroForTransition(
   const reservationId = reservationIds[0]
   try {
     // 예약 정보 JOIN 조회 — user_profiles/user_shipping_addresses/products 포함(공유 모듈 getReservationForDhero)
-    const res = await getReservationForDhero(admin, reservationId)
+    const shipping = newStatus === 'shipped'
+    // 출고·취소는 첫 상품을 못 읽어도 나머지 상품으로 계속한다
+    const tolerant = shipping || newStatus === 'cancelled'
+    const first = await getReservationForDhero(admin, reservationId).catch((e: unknown) => { if (tolerant) return null; throw e })
+    // 같은 주문의 나머지 상품 정보(상품명 합치기·반품 운송장 찾기) — 주문 단위 처리일 때만
+    const rest = reservationIds.length > 1 && (first || tolerant)
+      ? (await Promise.all(reservationIds.slice(1).map((id) => getReservationForDhero(admin, id).catch(() => null)))).filter((r): r is NonNullable<typeof r> => r != null)
+      : []
+    // 출고는 첫 상품을 못 읽어도 읽은 상품으로 접수한다 — 첫 상품 하나 때문에 배송 접수가 통째로 빠지지 않게
+    const res = first ?? rest[0] ?? null
+    const others = first ? rest : rest.slice(1)
+    if (shipping && !res) dheroBookFailedMsg = '상품 정보를 읽지 못해 두발히어로 배송 접수를 확인하지 못했습니다.'
+
+    // 취소: 정보를 읽지 못한 상품은 배송 접수가 남아 있는지 알 수 없다 — 관리자가 직접 확인하도록 알린다
+    if (newStatus === 'cancelled' && (first ? 1 : 0) + rest.length < reservationIds.length) dheroCancelFailed = true
 
     if (res) {
-      // 같은 주문의 나머지 상품 정보(상품명 합치기·반품 운송장 찾기) — 주문 단위 처리일 때만
-      const others = reservationIds.length > 1
-        ? (await Promise.all(reservationIds.slice(1).map((id) => getReservationForDhero(admin, id).catch(() => null)))).filter((r): r is NonNullable<typeof r> => r != null)
-        : []
 
       if (newStatus === 'shipped') {
-        const isDheroOn = await isDheroIntegrationMethod(admin, res.pickupMethod)
+        // 방문 수령도 출고중을 거치므로(#936) 한 주문에 방문·배송 상품이 함께 온다 — 연동 방식 상품만 접수하고 그 상품에만 접수번호를 저장한다
+        const units: DheroReservationInfo[] = []
+        for (const u of [res, ...others]) {
+          if (await isDheroIntegrationMethod(admin, u.pickupMethod)) units.push(u)
+        }
+        const primary = units[0]
+        const isDheroOn = primary !== undefined
         // 이미 운송장이 있는 주문은 다시 접수하지 않는다 — 중복 배송 접수 방지(2026-10-27).
         //  · 두발히어로 접수번호(관리자가 '두발히어로 배송접수'를 먼저 눌렀음) → 정상이라 조용히 건너뜀
         //  · 다른 택배사 운송장(직접 입력) → 건너뛰되 관리자에게 알림(접수가 안 된 것을 모르고 지나가지 않도록)
         //  · 두발히어로 쪽에서 이미 취소된 접수(dhero_meta.canceledAt — 동기화·상태 조회가 기록)는 '접수됨'으로 보지 않는다 → 새 번호(`예약코드-N`)로 재접수
-        const booked = liveDheroBookings([res, ...others])
+        const booked = liveDheroBookings(units)
         const alreadyBooked = booked.length > 0
         const foreignBooked = booked.find((u) => u.courierCode !== '두발히어로')
         if (isDheroOn && foreignBooked) {
@@ -178,24 +195,24 @@ async function triggerDheroForTransition(
           try {
             // 주소·우편번호가 없으면 두발히어로가 접수를 거절하므로 호출 전에 사유를 명확히 알린다
             // (실패가 조용히 삼켜져 운송장이 안 생기던 결함 — 2026-10-12)
-            if (!res.address || !res.postalCode) {
-              dheroBookFailedMsg = !res.address
+            if (!primary.address || !primary.postalCode) {
+              dheroBookFailedMsg = !primary.address
                 ? '배송지 주소가 없어 두발히어로 배송 접수를 하지 못했습니다.'
                 : '배송지 우편번호가 없어 두발히어로 배송 접수를 하지 못했습니다.'
               throw new Error(dheroBookFailedMsg)
             }
             const deliveryRes = await createDelivery({
-              receiverName:              res.customerName,
-              receiverMobile:            res.customerPhone,
-              receiverAddress:           res.address,
-              receiverAddressDetail:     res.addressDetail,
-              receiverAddressPostalCode: res.postalCode,
-              productName:               joinProductNames([res.productName, ...others.map((o) => o.productName)]),
-              orderIdFromCorp:           res.reservationCode ?? String(reservationId),
-              memoFromCustomer:          pickDeliveryMemo(res),
-              frontdoorPassword:         res.frontdoorPassword ?? undefined,
+              receiverName:              primary.customerName,
+              receiverMobile:            primary.customerPhone,
+              receiverAddress:           primary.address,
+              receiverAddressDetail:     primary.addressDetail,
+              receiverAddressPostalCode: primary.postalCode,
+              productName:               joinProductNames(units.map((u) => u.productName)),
+              orderIdFromCorp:           primary.reservationCode ?? String(primary.reservationId),
+              memoFromCustomer:          pickDeliveryMemo(primary),
+              frontdoorPassword:         primary.frontdoorPassword ?? undefined,
             })
-            for (const id of reservationIds) {
+            for (const { reservationId: id } of units) {
               await admin.rpc('update_reservation_dhero_shipment', {
                 p_reservation_id:  id,
                 p_tracking_number: deliveryRes.bookId,
@@ -208,18 +225,18 @@ async function triggerDheroForTransition(
               })
             }
             // 운송장(접수번호) 저장 직후 고객에게 택배사·운송장 번호 안내(주문당 1회, fail-soft, 2026-10-27)
-            await notifyTrackingRegistered(admin as never, reservationId)
+            await notifyTrackingRegistered(admin as never, primary.reservationId)
             // placePageUrl이 있으면 고객 채팅으로 수령위치 등록 안내 전달(주문당 1회, fail-soft)
             // service-operations.md §11: find_or_create_general_chat_session 경유는 RPC 내부에서 처리
             // service-operations.md §15: push.ts CUSTOMER_LIFECYCLE_PUSH_COPY에 dhero_place_guide 등록 완료
             if (deliveryRes.placePageUrl) {
               try {
                 await admin.rpc('send_rental_chat_notification', {
-                  p_reservation_id: reservationId,
+                  p_reservation_id: primary.reservationId,
                   p_notify_type:    'dhero_place_guide',
                   p_action_url:     deliveryRes.placePageUrl,
                 })
-                await sendReservationLifecyclePush(admin, reservationId, 'dhero_place_guide')
+                await sendReservationLifecyclePush(admin, primary.reservationId, 'dhero_place_guide')
               } catch (notifyErr) {
                 console.error('[dhero/place_guide notify] fail-soft:', notifyErr instanceof Error ? notifyErr.message : notifyErr)
               }
@@ -232,6 +249,10 @@ async function triggerDheroForTransition(
             }
             console.error('[dhero/shipped] fail-soft:', e instanceof Error ? e.message : e)
           }
+        }
+        // 정보를 읽지 못한 상품은 배송 대상인지 알 수 없어 접수에서 빠졌다 — 모르고 지나가지 않게 알린다
+        if (1 + others.length < reservationIds.length && !dheroBookFailedMsg) {
+          dheroBookFailedMsg = '일부 상품의 정보를 읽지 못해 두발히어로 배송 접수에 포함됐는지 확인하지 못했습니다.'
         }
       } else if (newStatus === 'return_requested') {
         const isDheroOn = await isDheroIntegrationMethod(admin, res.returnMethod)
@@ -266,8 +287,9 @@ async function triggerDheroForTransition(
           }
         }
       } else if (newStatus === 'cancelled') {
-        const trackingNumber = res.trackingNumber
-        if (trackingNumber && isDheroBooking(res.courierCode)) {  // P3-2: 두발히어로 접수번호만 취소 호출
+        // 주문 전체가 취소되므로 상품마다의 접수번호를 모아 각각 한 번씩 취소한다(대표가 방문 상품이어도 배송 상품의 접수가 남지 않게)
+        const bookIds = new Set([res, ...others].flatMap((u) => (u.trackingNumber && isDheroBooking(u.courierCode) ? [u.trackingNumber] : [])))  // P3-2: 두발히어로 접수번호만
+        for (const trackingNumber of bookIds) {
           try {
             await cancelDelivery(trackingNumber)
           } catch (e) {
@@ -280,6 +302,7 @@ async function triggerDheroForTransition(
                 dheroCancelFailed = true
               }
             } else {
+              dheroCancelFailed = true   // 통신·인증 오류 등 — 배송이 계속 나갈 수 있으므로 알린다
               console.error('[dhero/cancelled] fail-soft:', e instanceof Error ? e.message : e)
             }
           }
@@ -327,6 +350,10 @@ async function updateStatusCore(ctx: StatusCtx, reservationId: number, newStatus
       if (!hasMenuAccess(cmsRole, menuOverridesUS, 'rental.change_cancel')) {
         return fail(403, { message: '이 계정은 예약변경·취소 권한이 없습니다.' })
       }
+
+      // 환불 전에 주문 전체의 현재 단계를 다시 확인한다(출고중까지 취소 가능, 고객 수령 이후는 불가)
+      const lock = await checkOrderCancelLock(admin, reservationId)
+      if (!lock.ok) return fail(lock.status, { message: lock.message })
 
       // 1. payment_key 조회 (changeReservation 액션과 동일한 2단계 패턴)
       let paymentKey: string | null = null
@@ -519,7 +546,7 @@ async function updateStatusCore(ctx: StatusCtx, reservationId: number, newStatus
   // DB에 반영됐음에도 액션 응답 직렬화가 깨져 클라이언트 use:enhance 콜백이 끝내 호출되지
   // 않고 "거부"/"예약 취소" 등 버튼이 무한로딩에 빠지는 결함이 실사용 중 발견됨(reservation
   // id 139) — log_rental_action(위 173행)과 동일한 fail-soft 원칙을 적용해 해소.
-  const notifyType = opts.skipNotify ? undefined : AUTO_NOTIFY[newStatus]
+  const notifyType = opts.skipNotify || (await skipsShipmentNotice(admin, reservationId, newStatus)) ? undefined : AUTO_NOTIFY[newStatus]
   if (notifyType) {
     // cancelled + 형제 예약 2개 이상: send_rental_chat_notification_batch로 일괄 발송
     // 그 외: 단건 send_rental_chat_notification
@@ -551,7 +578,8 @@ async function updateStatusCore(ctx: StatusCtx, reservationId: number, newStatus
   let dheroCancelFailed = false
   let dheroBookFailedMsg: string | null = null
   if (!opts.skipDhero) {
-    const dh = await triggerDheroForTransition(admin, [reservationId], newStatus)
+    const dheroIds = newStatus === 'cancelled' ? [reservationId, ...cancelledSiblingIds.filter((id) => id !== reservationId)] : [reservationId]
+    const dh = await triggerDheroForTransition(admin, dheroIds, newStatus)
     dheroCancelFailed = dh.dheroCancelFailed
     dheroBookFailedMsg = dh.dheroBookFailedMsg
   }
@@ -728,6 +756,10 @@ export const actions: Actions = {
     const reservationId = Number(data.get('reservation_id'))
     if (!reservationId) return fail(400, { message: '예약 ID가 없습니다.' })
 
+    // 환불 전에 주문 전체의 현재 단계를 다시 확인한다(출고 이후는 예약변경 불가)
+    const lock = await checkOrderChangeLock(admin, reservationId)
+    if (!lock.ok) return fail(lock.status, { message: lock.message })
+
     // 1. payment_key 조회 — 형제 예약인 경우 order_items 경유
     let paymentKey: string | null = null
     const { data: ptDirect } = await admin
@@ -871,7 +903,9 @@ export const actions: Actions = {
       .in('id', ids)
     if (unitErr || !unitRows || unitRows.length === 0) return fail(404, { message: '예약을 찾을 수 없습니다.' })
 
-    const plan = planOrderTransition(unitRows as OrderUnit[], newStatus)
+    const groupParam = data.get('pickup_group')
+    const group = groupParam === 'visit' || groupParam === 'delivery' ? groupParam : undefined
+    const plan = planOrderTransition(unitRows as OrderUnit[], newStatus, group)
     if (plan.targetIds.length === 0) {
       return fail(400, { message: '처리할 수 있는 상품이 없습니다. 화면을 새로고침해 현재 단계를 확인해 주세요.' })
     }
@@ -902,11 +936,12 @@ export const actions: Actions = {
       processed,
       ...(failed.length > 0 ? { failed } : {}),
       ...(plan.skippedIds.length > 0 ? { skipped: plan.skippedIds } : {}),
+      ...(plan.waitingIds.length > 0 ? { waiting: plan.waitingIds } : {}),
       ...(dh.dheroBookFailedMsg ? { dhero_book_failed: dh.dheroBookFailedMsg } : {}),
     }
   },
 
-  // 단계 되돌리기(2026-11-08, Stephen 확정 A안) — 반납중→대여중 / 대여중→반출중(배송형)·계약완료(방문 수령). 반출중 되돌리기는 제외.
+  // 단계 되돌리기(2026-11-08, Stephen 확정 A안) — 반납중→대여중 / 대여중→출고중(수령 방식 무관, #936). 출고중 되돌리기는 제외.
   //  · 매니저 이상 + 사유 필수. 같은 주문에서 "화면이 보던 상태와 같은 상태"인 상품을 함께 되돌린다(주문 단위, 더 진행/덜 진행된 상품은 그대로).
   //  · 고객 알림·두발히어로 호출은 하지 않는다. 연체료·검수 이슈·반품 접수번호가 있는 예약은 DB 함수가 거절한다(Migration #799).
   //  · 일부 실패해도 성공한 상품은 유지하고 실패한 상품을 알린다(updateOrderStatus 와 같은 방식, 롤백 없음).

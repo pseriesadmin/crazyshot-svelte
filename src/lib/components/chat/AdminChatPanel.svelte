@@ -214,7 +214,7 @@
     reservation_closed: boolean
   }
   const AGENT_STAGE_LABEL: Record<string, string> = {
-    pending: '예약 접수', hold: '예약 신청', confirmed: '계약 완료', shipped: '반출 중', in_use: '대여 중',
+    pending: '예약 접수', hold: '예약 신청', confirmed: '계약 완료', shipped: '출고 중', in_use: '대여 중',
     return_requested: '반납 접수', returned: '반납 완료', completed: '대여 종료', cancelled: '취소', expired: '만료',
   }
   let agentRequests = $state<AgentRequestCard[]>([])

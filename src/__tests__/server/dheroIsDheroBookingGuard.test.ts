@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
  *   - PUT dhero/cancel: courier_code != DHero → ok:true, dhero_skipped:true, cancelDelivery 미호출
  */
 
+// 환불 전 단계 재확인은 managerCancelLock.test.ts 에서 검증 — 여기서는 통과로 고정
+vi.mock('$lib/server/cancelLockGuard', () => ({ checkOrderCancelLock: vi.fn(async () => ({ ok: true })), checkOrderChangeLock: vi.fn(async () => ({ ok: true })) }))
 vi.mock('$lib/server/requireMenuAccess', () => ({
   requireMenuAccessApi: vi.fn(async () => null),
   requireAnyMenuAccessApi: vi.fn(async () => null),

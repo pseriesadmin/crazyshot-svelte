@@ -82,6 +82,20 @@ describe('방문·배송이 섞인 예약', () => {
     const a = makeAdmin([{ id: 1, status: st, pickup_method: 'visit' }, { id: 2, status: 'shipped' }])
     expect((await planOrderStageNotice(a as never, 2, 'shipped')).send).toBe(true)
   })
+  it('방문 수령 장비가 출고중이어도 배송 장비의 반출 안내는 나간다', async () => {
+    const a = makeAdmin([{ id: 1, status: 'shipped', pickup_method: 'visit' }, { id: 2, status: 'shipped' }])
+    expect((await planOrderStageNotice(a as never, 2, 'shipped')).send).toBe(true)
+  })
+  it('방문 수령은 출고중이 돼도 "발송됐어요" 안내를 보내지 않는다(단건·여러 장비)', async () => {
+    const one = makeAdmin([{ id: 1, status: 'shipped', pickup_method: 'visit' }], { orderId: null })
+    expect((await planOrderStageNotice(one as never, 1, 'shipped')).send).toBe(false)
+    const many = makeAdmin([{ id: 1, status: 'shipped', pickup_method: 'visit' }, { id: 2, status: 'shipped', pickup_method: 'visit' }])
+    expect((await planOrderStageNotice(many as never, 1, 'shipped', [1, 2])).send).toBe(false)
+  })
+  it('방문 수령도 수령완료(대여중) 안내는 나간다', async () => {
+    const a = makeAdmin([{ id: 1, status: 'in_use', pickup_method: 'visit' }], { orderId: null })
+    expect((await planOrderStageNotice(a as never, 1, 'in_use')).send).toBe(true)
+  })
   it('방문 반납이 끝난 장비가 있어도 배송 반납 장비의 반납 안내는 나간다', async () => {
     const a = makeAdmin([{ id: 1, status: 'returned', return_method: 'visit' }, { id: 2, status: 'return_requested' }])
     expect((await planOrderStageNotice(a as never, 2, 'return_requested')).send).toBe(true)

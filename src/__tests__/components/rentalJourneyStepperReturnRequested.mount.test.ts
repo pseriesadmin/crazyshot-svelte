@@ -58,7 +58,7 @@ describe('RentalJourneyStepper return_requested — dhero 토글 표시', () => 
     const toggle = body.querySelector('[aria-expanded]') as HTMLElement | null
     expect(toggle).toBeTruthy()
     // shipped 토글은 '반출중' 텍스트
-    expect(toggle!.textContent?.replace(/\s/g, '')).toContain('반출')
+    expect(toggle!.textContent?.replace(/\s/g, '')).toContain('출고')
   })
 })
 

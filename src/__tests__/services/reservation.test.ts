@@ -103,7 +103,7 @@ describe('Reservation System (create_hold_reservation 기준)', () => {
   describe('대여 라이프사이클 상태 머신 (rental-lifecycle.md 기준)', () => {
     it('REFACTOR: 유효한 상태 전환 검증', () => {
       // rental-lifecycle.md 확정 상태 머신 + nextStatus()(RentalDetailPanel.svelte) 분기 반영:
-      //   confirmed → in_use는 방문수령(pickup_method='visit')일 때만 shipped를 건너뜀
+      //   confirmed → in_use는 방문수령(pickup_method='visit')만 DB가 받는다(화면은 shipped를 거침 — Migration #936)
       //   in_use → returned는 방문반납(return_method='visit')일 때만 return_requested를 건너뜀
       //   damage_claimed는 대여가 실제 진행 중인 단계(confirmed 이후)에서 어느 시점이든 가능
       const validTransitions: Record<string, string[]> = {
@@ -121,7 +121,7 @@ describe('Reservation System (create_hold_reservation 기준)', () => {
 
       expect(validTransitions.hold).toContain('confirmed');
       expect(validTransitions.confirmed).not.toContain('hold');
-      expect(validTransitions.confirmed).toContain('in_use'); // 방문수령 시 shipped 스킵
+      expect(validTransitions.confirmed).toContain('in_use'); // 방문수령 — 배포 전 화면 호환(#936)
       expect(validTransitions.in_use).toContain('returned');   // 방문반납 시 return_requested 스킵
       expect(validTransitions.returned).toEqual(['completed']);
       expect(validTransitions.completed).toEqual([]);

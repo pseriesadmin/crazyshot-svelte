@@ -64,7 +64,7 @@
 
   const rentalStats = $derived([
     { label: '대여중',    count: data.rentalStats.active },
-    { label: '배송중',    count: data.rentalStats.shipping },
+    { label: '출고중',    count: data.rentalStats.shipping },
     { label: '반납',      count: data.rentalStats.completed },
     { label: '취소',      count: data.rentalStats.cancelled },
   ])

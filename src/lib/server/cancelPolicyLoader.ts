@@ -59,6 +59,7 @@ function kindOf(row: CancelRow, methods: Map<string, MethodCancelInfo>, nowMs: n
     startDate: row.start_date,
     rule: method?.rule,
     isDeliveryType: method?.isDeliveryType === true,
+    isVisitPickup: row.pickup_method === 'visit',
     nowMs,
   })
 }

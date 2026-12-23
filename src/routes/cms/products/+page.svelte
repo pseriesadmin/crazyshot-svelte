@@ -556,7 +556,7 @@
                   {#if rsc && (rsc.holding + rsc.outgoing + rsc.renting + rsc.returning + rsc.returned) > 0}
                     <div class="rs-row">
                       {#if rsc.holding > 0}<span class="rs-chip">예약중 {rsc.holding}</span>{/if}
-                      {#if rsc.outgoing > 0}<span class="rs-chip">반출중 {rsc.outgoing}</span>{/if}
+                      {#if rsc.outgoing > 0}<span class="rs-chip">출고중 {rsc.outgoing}</span>{/if}
                       {#if rsc.renting > 0}<span class="rs-chip rs-chip--active">대여중 {rsc.renting}</span>{/if}
                       {#if rsc.returning > 0}<span class="rs-chip">반납중 {rsc.returning}</span>{/if}
                       {#if rsc.returned > 0}<span class="rs-chip rs-chip--done">반납완료 {rsc.returned}</span>{/if}
@@ -670,7 +670,7 @@
                 {#if rpsc && (rpsc.holding + rpsc.outgoing + rpsc.renting + rpsc.returning + rpsc.returned) > 0}
                   <div class="rs-row">
                     {#if rpsc.holding > 0}<span class="rs-chip">예약중 {rpsc.holding}</span>{/if}
-                    {#if rpsc.outgoing > 0}<span class="rs-chip">반출중 {rpsc.outgoing}</span>{/if}
+                    {#if rpsc.outgoing > 0}<span class="rs-chip">출고중 {rpsc.outgoing}</span>{/if}
                     {#if rpsc.renting > 0}<span class="rs-chip rs-chip--active">대여중 {rpsc.renting}</span>{/if}
                     {#if rpsc.returning > 0}<span class="rs-chip">반납중 {rpsc.returning}</span>{/if}
                     {#if rpsc.returned > 0}<span class="rs-chip rs-chip--done">반납완료 {rpsc.returned}</span>{/if}
