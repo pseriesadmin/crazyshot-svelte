@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImageLink from '$lib/components/common/ImageLink.svelte'
   import BottomTabBar from '$lib/components/common/BottomTabBar.svelte'
   import HelpHeroBgModal from '$lib/components/help/admin/HelpHeroBgModal.svelte'
   import { HELP_CATEGORIES } from '$lib/constants/helpCategories'
@@ -238,7 +239,7 @@
                       {:else if block.type === 'image'}
                         <div class="rc-images rc-images--{block.layout}" style={imageBlockStyle(block.width, block.align)}>
                           {#each block.images.filter((img) => !img.isHead) as img}
-                            <figure class="rc-fig"><img class="rc-img" src={img.url} alt={img.alt} loading="lazy" /></figure>
+                            <figure class="rc-fig"><ImageLink href={img.href} label={img.alt}><img class="rc-img" src={img.url} alt={img.alt} loading="lazy" /></ImageLink></figure>
                           {/each}
                         </div>
                       {:else if block.type === 'youtube'}

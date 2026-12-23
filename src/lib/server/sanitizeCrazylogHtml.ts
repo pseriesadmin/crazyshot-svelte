@@ -1,5 +1,5 @@
 import sanitizeHtml from 'sanitize-html'
-import { normalizeImageAlign, normalizeImageWidth } from '$lib/types/content-editor'
+import { normalizeImageAlign, normalizeImageWidth, safeLinkUrl } from '$lib/types/content-editor'
 
 /**
  * 크레이지로그 본문 HTML 정화 (서버 전용, 2026-10-05).
@@ -151,6 +151,14 @@ export function sanitizeCrazylogHtml(html: unknown, opts?: { rich?: boolean }): 
 	return sanitizeHtml(html, opts?.rich ? RICH_OPTIONS : OPTIONS)
 }
 
+/** 사진 링크 주소가 http(s)·mailto·tel 이 아니면 지운다. 링크가 없는 사진은 그대로 */
+function cleanImageLink(item: unknown): unknown {
+	if (!item || typeof item !== 'object' || !('href' in item)) return item
+	const { href, ...rest } = item as Record<string, unknown>
+	const safe = safeLinkUrl(href)
+	return safe ? { ...rest, href: safe } : rest
+}
+
 /**
  * content_blocks 배열에서 HTML을 담는 블록(text.html · html.content)만 정화하고 나머지(이미지·유튜브·구분선 등)는 그대로 둔다.
  * 원본 배열·객체는 바꾸지 않고 새 배열을 돌려준다. 배열이 아니면 그대로 반환.
@@ -162,11 +170,13 @@ export function sanitizeCrazylogBlocks(blocks: unknown, opts?: { rich?: boolean 
 		const b = block as Record<string, unknown>
 		if (b.type === 'text') return { ...b, html: sanitizeCrazylogHtml(b.html, opts) }
 		if (b.type === 'html') return { ...b, content: sanitizeCrazylogHtml(b.content, opts) }
-		// 이미지 묶음의 폭·정렬은 화면 스타일로 쓰이므로 허용 범위로 한정(없으면 그대로 둠)
-		if (b.type === 'image' && ('width' in b || 'align' in b)) {
+		// 이미지 묶음의 폭·정렬은 화면 스타일로, 사진 링크는 <a href>로 쓰이므로 허용 범위로 한정(없으면 그대로 둠)
+		const linked = Array.isArray(b.images) && b.images.some((i) => !!i && typeof i === 'object' && 'href' in i)
+		if (b.type === 'image' && ('width' in b || 'align' in b || linked)) {
 			const { width: _w, align: _a, ...rest } = b
 			return {
 				...rest,
+				...(linked ? { images: (b.images as unknown[]).map(cleanImageLink) } : {}),
 				...('width' in b ? { width: normalizeImageWidth(b.width) } : {}),
 				...('align' in b ? { align: normalizeImageAlign(b.align) } : {}),
 			}

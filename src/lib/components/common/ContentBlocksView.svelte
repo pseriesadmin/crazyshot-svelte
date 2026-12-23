@@ -5,6 +5,7 @@
    * ⛔ 텍스트·HTML 블록은 {@html}로 출력하므로 호출하는 쪽이 서버에서 정화한 값만 넘겨야 한다
    *    (팀 정책: GET /api/team-policy → prepareTeamPolicyForView). 유튜브 ID는 여기서도 한 번 더 확인한다.
    */
+  import ImageLink from '$lib/components/common/ImageLink.svelte'
   import { imageBlockBoxStyle, type ContentBlock } from '$lib/types/content-editor'
 
   interface Props {
@@ -23,7 +24,7 @@
     {:else if block.type === 'image'}
       <div class="cbv-images cbv-images--{block.layout}" style={imageBlockBoxStyle(block.width, block.align)}>
         {#each block.images.filter((img) => !img.isHead) as img, j (j)}
-          <img src={img.url} alt={img.alt} loading="lazy" class="cbv-img" />
+          <ImageLink href={img.href} label={img.alt}><img src={img.url} alt={img.alt} loading="lazy" class="cbv-img" /></ImageLink>
         {/each}
       </div>
     {:else if block.type === 'youtube'}

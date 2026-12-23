@@ -12,6 +12,14 @@ export interface ImageItem {
   url: string
   alt: string
   isHead?: boolean
+  /** 사진을 눌렀을 때 새 탭으로 여는 주소 — http(s)·mailto·tel 만(safeLinkUrl) */
+  href?: string
+}
+
+/** 링크로 써도 되는 주소(http(s)·mailto·tel)만 돌려주고, 그 밖(javascript:·상대경로 등)은 빈 문자열 */
+export function safeLinkUrl(v: unknown): string {
+  const s = typeof v === 'string' ? v.trim() : ''
+  return /^(?:https?:\/\/|mailto:|tel:)/i.test(s) ? s : ''
 }
 
 export type ImageAlign = 'left' | 'center' | 'right'

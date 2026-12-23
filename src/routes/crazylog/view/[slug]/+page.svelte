@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImageLink from '$lib/components/common/ImageLink.svelte'
   import { buildPageTitle, buildPostMetaDescription } from '$lib/utils/pageMeta'
   import JsonLd from '$lib/components/common/JsonLd.svelte'
   import { buildArticleJsonLd, buildBreadcrumbJsonLd } from '$lib/utils/jsonLd'
@@ -114,7 +115,7 @@
   }
 
   type TextBlock  = { type: 'text';  html: string }
-  type ImageItem  = { url: string;   alt: string; isHead?: boolean }
+  type ImageItem  = { url: string;   alt: string; isHead?: boolean; href?: string }
   type ImageBlock = { type: 'image'; layout: string; images: ImageItem[]; width?: number; align?: string }
   type YoutubeBlock = { type: 'youtube'; videoId: string; url?: string; width?: number; align?: string }
   type DividerBlock = { type: 'divider' }
@@ -503,7 +504,7 @@
             {:else if block.type === 'image'}
               <div class="d-content-images d-content-images--{block.layout}" style={imageBlockStyle(block.width, block.align)}>
                 {#each block.images.filter(img => !img.isHead && img.url !== post?.heroFromBody) as img}
-                  <img src={img.url} alt={img.alt} loading="lazy" class="d-content-img" />
+                  <ImageLink href={img.href} label={img.alt}><img src={img.url} alt={img.alt} loading="lazy" class="d-content-img" /></ImageLink>
                 {/each}
               </div>
             {:else if block.type === 'youtube' && safeYoutubeId(block.videoId)}
@@ -699,7 +700,7 @@
             {:else if block.type === 'image'}
               <div class="article-images article-images--{block.layout}" style={imageBlockStyle(block.width, block.align)}>
                 {#each block.images.filter(img => !img.isHead && img.url !== post?.heroFromBody) as img}
-                  <img src={img.url} alt={img.alt} loading="lazy" class="m-article-img" />
+                  <ImageLink href={img.href} label={img.alt}><img src={img.url} alt={img.alt} loading="lazy" class="m-article-img" /></ImageLink>
                 {/each}
               </div>
             {:else if block.type === 'youtube' && safeYoutubeId(block.videoId)}

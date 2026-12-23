@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImageLink from '$lib/components/common/ImageLink.svelte'
   import type { PageData } from './$types'
   import type { ContentBlock } from '$lib/types/content-editor'
   import { imageBlockBoxStyle } from '$lib/types/content-editor'
@@ -137,7 +138,7 @@
             {:else if block.type === 'image'}
               <div class="cb-images cb-images--{block.layout}" style={imageBlockBoxStyle(block.width, block.align)}>
                 {#each block.images.filter((img: { isHead?: boolean }) => !img.isHead) as img}
-                  <img src={img.url} alt={img.alt} loading="lazy" class="cb-img" />
+                  <ImageLink href={img.href} label={img.alt}><img src={img.url} alt={img.alt} loading="lazy" class="cb-img" /></ImageLink>
                 {/each}
               </div>
             {:else if block.type === 'youtube'}

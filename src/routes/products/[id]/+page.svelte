@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ImageLink from '$lib/components/common/ImageLink.svelte'
   import { resolveWished } from '$lib/stores/wishState.svelte'
   import CardKeywordChips from '$lib/components/products/CardKeywordChips.svelte'
   import { createDeleteSafetyToast } from '$lib/utils/deleteSafetyToast.svelte'
@@ -1292,7 +1293,7 @@
                 {:else if block.type === 'image'}
                   <div class="cb-images cb-images--{block.layout}" style={imageBlockBoxStyle(block.width, block.align)}>
                     {#each block.images.filter(img => !img.isHead) as img}
-                      <img src={img.url} alt={img.alt} loading="lazy" class="cb-img" />
+                      <ImageLink href={img.href} label={img.alt}><img src={img.url} alt={img.alt} loading="lazy" class="cb-img" /></ImageLink>
                     {/each}
                   </div>
                 {:else if block.type === 'youtube'}
