@@ -357,6 +357,33 @@ test.describe('상품설명 편집기(RichContentEditor)', () => {
     expect(se2.x).toBeGreaterThan(0)
   })
 
+  test('요소 위·아래 이동 버튼: 요소 오른쪽 바깥에 있고, 옮긴 요소를 따라 화면이 움직여 같은 자리를 다시 누를 수 있다', async ({ page }) => {
+    await open(page, URL_RICH + '&n=1', '.rc-host .ProseMirror')
+    // 사진 앞에 글 여러 줄을 넣어 화면이 스크롤되게 한다
+    await page.evaluate(() => {
+      const ed = (document.querySelector('.ProseMirror') as unknown as { editor: import('@tiptap/core').Editor }).editor
+      const lines = (k: string) => Array.from({ length: 30 }, (_, i) => `<p>${k} ${i}</p>`).join('')
+      ed.commands.insertContentAt(0, lines('앞'))
+      ed.commands.insertContentAt(ed.state.doc.content.size, lines('뒤'))
+    })
+    const fig = page.locator('.rc-host .ProseMirror .rc-images').first()
+    await fig.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 250))
+    const up = page.getByRole('button', { name: '위로 이동' })
+    await expect(up).toHaveCount(1)
+    const indexOf = () => fig.evaluate((el) => Array.from(el.parentElement!.children).indexOf(el))
+    const start = await indexOf()
+    const f = (await fig.boundingBox())!
+    const b = (await up.boundingBox())!
+    expect(b.x).toBeGreaterThanOrEqual(f.x + f.width) // 사진을 가리지 않는다
+    const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+    for (let i = 0; i < 3; i++) {
+      await page.mouse.click(at.x, at.y)
+      await expect.poll(async () => Math.abs((await fig.boundingBox())!.y - f.y)).toBeLessThanOrEqual(2)
+    }
+    // 세 번 올라갔다
+    expect(await indexOf()).toBe(start - 3)
+  })
+
   test('이미지 더블클릭 → 공통 뷰어 열림, 편집 모드 진입, 닫기', async ({ page }) => {
     await open(page, URL_RICH, '.rc-host .ProseMirror')
     const c = await center(page, IMG)
@@ -422,6 +449,39 @@ test.describe('계약서 문서 편집기(DocEditor)', () => {
     await expect(page.locator('[data-de-resize]:visible')).toHaveCount(0)
     await toggle.click()
     await expect(page.locator('[data-de-resize]:visible')).toHaveCount(4)
+  })
+
+  test('요소 위·아래 이동 버튼: 사진 오른쪽 바깥에 있고, 옮긴 사진을 따라 화면이 움직인다(확대 상태 포함)', async ({ page }) => {
+    await open(page, URL_DOC, '.ProseMirror')
+    await page.evaluate(() => {
+      const ed = (document.querySelector('.ProseMirror') as unknown as { editor: import('@tiptap/core').Editor }).editor
+      const lines = (k: string) => Array.from({ length: 30 }, (_, i) => `<p>${k} ${i}</p>`).join('')
+      ed.commands.insertContentAt(0, lines('앞'))
+      ed.commands.insertContentAt(ed.state.doc.content.size, lines('뒤'))
+    })
+    const img = page.locator(IMG).first()
+    const up = page.locator('.de-move').first().getByRole('button', { name: '위로 이동' })
+    const indexOf = () =>
+      img.evaluate((el) => {
+        let block: Element = el
+        while (!block.parentElement!.classList.contains('ProseMirror')) block = block.parentElement!
+        return Array.from(block.parentElement!.children).indexOf(block)
+      })
+    for (const zoomIn of [false, true]) {
+      if (zoomIn) await page.getByRole('button', { name: '캔버스 확대' }).click()
+      await img.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+      const start = await indexOf()
+      const f = (await img.boundingBox())!
+      await expect.poll(async () => (await up.boundingBox())!.x - (f.x + f.width)).toBeGreaterThanOrEqual(0) // 사진을 가리지 않는다
+      const b = (await up.boundingBox())!
+      expect(b.x - (f.x + f.width)).toBeLessThanOrEqual(12)
+      const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+      for (let i = 0; i < 3; i++) {
+        await page.mouse.click(at.x, at.y)
+        await expect.poll(async () => Math.abs((await img.boundingBox())!.y - f.y)).toBeLessThanOrEqual(2)
+      }
+      expect(await indexOf()).toBe(start - 3)
+    }
   })
 
   test('더블클릭 → 뷰어 편집(회전) 저장이 문서 이미지에 반영된다', async ({ page }) => {

@@ -3779,12 +3779,13 @@
     gap: 8px;
   }
 
+  /* overflow:clip — hidden 은 상품설명 편집기 도구줄이 스크롤을 따라오지 못하게 한다(모서리 자르기는 동일) */
   .detail-panel {
     display: flex;
     flex-direction: column;
     background: var(--cs-white);
     border-radius: var(--cms-radius-lg);
-    overflow: hidden;
+    overflow: clip;
   }
 
   /* 상품코드 행 */

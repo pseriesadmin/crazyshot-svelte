@@ -10,7 +10,7 @@
    */
   import { onMount } from 'svelte'
   import type { Editor as TiptapEditor, JSONContent } from '@tiptap/core'
-  import { NodeSelection } from '@tiptap/pm/state'
+  import { NodeSelection, Selection } from '@tiptap/pm/state'
   import { CellSelection, TableMap } from '@tiptap/pm/tables'
   import type { ContentBlock, ImageAlign, ImageItem, ImageLayout } from '$lib/types/content-editor'
   import { normalizeTableHeight, TABLE_HEIGHT_MIN, extractYoutubeId, IMAGE_WIDTH_MAX, IMAGE_WIDTH_MIN, normalizeImageAlign, normalizeImageWidth } from '$lib/types/content-editor'
@@ -1794,6 +1794,87 @@
     ctxStyle = `top: ${Math.round(top)}px; left: ${Math.round(left)}px`
   })
 
+  // ── 요소 위·아래 이동 ───────────────────────────────
+  /** 오른쪽에 이동 버튼을 붙이는 요소 — 글(문단·제목·목록)에는 붙이지 않는다 */
+  const MOVABLE = new Set(['imageGroup', 'youtubeEmbed', 'table', 'horizontalRule', 'legacyHtml'])
+  const MOVE_BTN = 24
+  const MOVE_H = MOVE_BTN * 2 + 2
+  let moveRails = $state<{ pos: number; top: number; left: number; up: boolean; down: boolean }[]>([])
+
+  $effect(() => {
+    void tick
+    if (readonly || htmlMode || resizing || !editor || !canvasWrap) {
+      moveRails = []
+      return
+    }
+    const w = canvasWrap.getBoundingClientRect()
+    const { visTop, visBottom } = visibleBand()
+    const doc = editor.state.doc
+    // 맨 끝의 빈 줄들은 건너뛴다 — 그 뒤로 옮겨 봐야 달라지는 것이 없다
+    let lastIdx = doc.childCount - 1
+    while (lastIdx >= 0 && doc.child(lastIdx).type.name === 'paragraph' && doc.child(lastIdx).childCount === 0) lastIdx -= 1
+    const next: typeof moveRails = []
+    let floor = 0
+    doc.forEach((node, pos, index) => {
+      if (!MOVABLE.has(node.type.name)) return
+      const dom = editor!.view.nodeDOM(pos)
+      if (!(dom instanceof HTMLElement)) return
+      const r = (node.type.name === 'table' ? (dom.querySelector('table') ?? dom) : dom).getBoundingClientRect()
+      // 긴 요소는 화면에 보이는 부분의 가운데에 둔다(위에 뜨는 선택 도구줄에 가리지 않는다)
+      const vt = Math.max(r.top, visTop)
+      const vb = Math.min(r.bottom, visBottom)
+      const mid = vt < vb ? (vt + vb) / 2 : (r.top + r.bottom) / 2
+      const top = Math.max(mid - MOVE_H / 2 - w.top, floor)
+      floor = top + MOVE_H + 2
+      const left = Math.max(0, Math.min(r.right - w.left + 8, w.width - MOVE_BTN - 4))
+      next.push({ pos, top: Math.round(top), left: Math.round(left), up: index > 0, down: index < lastIdx })
+    })
+    moveRails = next
+  })
+
+  /** pos 의 최상위 요소를 바로 옆 블록과 자리 바꾼다(dir -1 위 · 1 아래). 실행취소 한 번으로 돌아온다 */
+  function moveBlock(pos: number, dir: -1 | 1) {
+    if (!editor || readonly) return
+    const { doc } = editor.state
+    const index = doc.resolve(pos).index(0)
+    if (index + dir < 0 || index + dir >= doc.childCount) return
+    const node = doc.child(index)
+    const sibling = doc.child(index + dir)
+    const at = dir < 0 ? pos - sibling.nodeSize : pos + sibling.nodeSize
+    const before = blockTop(pos)
+    const tr = editor.state.tr.delete(pos, pos + node.nodeSize).insert(at, node)
+    // 무엇이 옮겨졌는지 보이게 그 요소를 선택해 둔다(표는 첫 칸에 커서)
+    tr.setSelection(node.type.name === 'table' ? Selection.near(tr.doc.resolve(at + 1)) : NodeSelection.create(tr.doc, at))
+    editor.view.dispatch(tr)
+    if (before !== null) followBlock(at, before)
+  }
+
+  function blockTop(pos: number): number | null {
+    const dom = editor?.view.nodeDOM(pos)
+    return dom instanceof HTMLElement ? dom.getBoundingClientRect().top : null
+  }
+
+  /** 옮긴 요소가 화면의 같은 자리에 남도록 스크롤을 따라 움직인다 — 버튼이 마우스 밑에 남아 이어서 누를 수 있다 */
+  function followBlock(pos: number, top: number) {
+    const dom = editor?.view.nodeDOM(pos)
+    if (!(dom instanceof HTMLElement)) return
+    const follow = () => {
+      if (!dom.isConnected) return
+      let delta = dom.getBoundingClientRect().top - top
+      // 안쪽 스크롤 상자부터 움직이고, 모자라면 창을 움직인다
+      for (let box = dom.parentElement; box && box !== document.body && Math.abs(delta) >= 1; box = box.parentElement) {
+        if (box.scrollHeight <= box.clientHeight || !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) continue
+        const from = box.scrollTop
+        box.scrollTop = from + delta
+        delta -= box.scrollTop - from
+      }
+      if (Math.abs(delta) >= 1) window.scrollBy(0, delta)
+    }
+    follow()
+    // 옮긴 사진은 새로 그려지므로 높이가 잡힌 뒤 한 번 더 맞춘다(문서가 잠깐 짧아져 덜 움직인 경우)
+    for (const img of dom.querySelectorAll('img')) if (!img.complete) img.addEventListener('load', follow, { once: true })
+  }
+
   // ── 생명주기 ────────────────────────────────────────
   onMount(() => {
     showResizeHandles = handlePref.read()
@@ -2115,6 +2196,12 @@
     {#if htmlMode}
       <textarea class="rc-source" bind:value={htmlSource} oninput={onHtmlSourceInput} onpaste={onHtmlSourcePaste} aria-label="본문 HTML 코드" spellcheck="false" autocomplete="off"></textarea>
     {/if}
+  {#each moveRails as rail (rail.pos)}
+    <div class="rc-move" role="group" aria-label="요소 위치 이동" style={`left:${rail.left}px;top:${rail.top}px;`}>
+      <button type="button" class="rc-move-btn" aria-label="위로 이동" title="위로 이동" disabled={!rail.up} onmousedown={(e) => e.preventDefault()} onclick={() => moveBlock(rail.pos, -1)}><ChevronIcon size={6} direction="up" color="currentColor" /></button>
+      <button type="button" class="rc-move-btn" aria-label="아래로 이동" title="아래로 이동" disabled={!rail.down} onmousedown={(e) => e.preventDefault()} onclick={() => moveBlock(rail.pos, 1)}><ChevronIcon size={6} direction="down" color="currentColor" /></button>
+    </div>
+  {/each}
   {#if handleBox && sizeAttrs && !readonly && showResizeHandles && !htmlMode}
     {@const showL = allowedHandleSide('l', sizeAttrs.align)}
     {@const showR = allowedHandleSide('r', sizeAttrs.align)}
@@ -2746,6 +2833,25 @@
 
   /* ── 캔버스 ── */
   .rc-canvas-wrap { position: relative; min-height: var(--rc-min-h, 320px); }
+  /* 요소 위·아래 이동 — 작은 면(fill) 버튼, 호버는 배경색 변경만. 선택 도구줄(z 8)보다 아래 */
+  .rc-move { position: absolute; z-index: 6; display: flex; flex-direction: column; gap: 2px; }
+  .rc-move-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: var(--cs-lilac);
+    color: var(--cs-purple);
+    cursor: pointer;
+  }
+  .rc-move-btn:hover:not(:disabled) { background: var(--cs-purple); color: var(--cs-white); }
+  .rc-move-btn:disabled { opacity: 0.35; cursor: default; }
   .rc-host { min-height: var(--rc-min-h, 320px); }
   /* 편집 영역 높이 조절 손잡이 — 면(fill)만 쓴다(윤곽선·그림자 없음), 호버는 배경색 변경만 */
   .rc-grow {
@@ -2775,7 +2881,8 @@
   }
   .rc-host :global(.rc-canvas) {
     min-height: var(--rc-min-h, 320px);
-    padding: 16px 20px 40px;
+    /* 오른쪽 40px 은 요소 이동 버튼 자리 */
+    padding: 16px 40px 40px 20px;
     outline: none;
     background: var(--cs-white);
     font: var(--text-m-body-16L);
@@ -3094,11 +3201,17 @@
   .rc-mobile .rc-chipbtn { min-height: 44px; padding: 0 14px; }
   .rc-mobile .rc-seg-btn { min-height: 44px; }
   .rc-mobile .rc-ib { min-width: 44px; height: 44px; }
+  /* 이동 버튼은 작게 보이되 손가락으로 누르는 영역은 더 넓게 */
+  .rc-mobile .rc-move-btn { position: relative; }
+  .rc-mobile .rc-move-btn::after { content: ''; position: absolute; inset: 0 -8px; }
+  .rc-mobile .rc-move-btn:first-child::after { top: -10px; }
+  .rc-mobile .rc-move-btn:last-child::after { bottom: -10px; }
   .rc-mobile .rc-canvas-wrap,
   .rc-mobile .rc-host { min-height: 50dvh; }
   .rc-mobile .rc-host :global(.rc-canvas) {
     min-height: 50dvh;
-    padding: 16px 25px 120px;
+    /* 오른쪽 40px 은 요소 이동 버튼 자리 */
+    padding: 16px 40px 120px 25px;
     font-size: 16px; /* iOS 입력 확대 방지 */
     line-height: 2;
     gap: 0;

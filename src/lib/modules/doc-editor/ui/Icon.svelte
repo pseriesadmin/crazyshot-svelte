@@ -11,7 +11,11 @@
   let { name }: Props = $props()
 </script>
 
-{#if name === 'alignLeft'}
+{#if name === 'moveUp'}
+  <svg width="11" height="6" viewBox="0 0 14 8" fill="none" aria-hidden="true"><path d="M1 7l6-6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+{:else if name === 'moveDown'}
+  <svg width="11" height="6" viewBox="0 0 14 8" fill="none" aria-hidden="true"><path d="M1 1l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+{:else if name === 'alignLeft'}
   <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M2 4h14M2 8h9M2 12h14M2 16h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
 {:else if name === 'alignCenter'}
   <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M2 4h14M4.5 8h9M2 12h14M4.5 16h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
