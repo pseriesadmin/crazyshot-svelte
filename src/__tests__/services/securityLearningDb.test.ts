@@ -21,7 +21,7 @@ const TEST_DAY = '2026-11-30'
 const bucket = new Date(Math.floor(Date.now() / 300_000) * 300_000).toISOString()
 const visit = (o: Record<string, unknown>) => ({
   visitor: HASH, bucket, requests: 0, pages: 0, data_reqs: 0, api_reqs: 0, not_found: 0, errors: 0, searches: 0, search_variety: 0,
-  seq_hits: 0, ua_changes: 0, gap_count: 0, gap_sum_ms: 0, gap_sq_sum: 0, transitions: {}, flagged: false, automated: false, ...o,
+  seq_hits: 0, ua_changes: 0, gap_count: 0, gap_sum_ms: 0, gap_sq_sum: 0, transitions: {}, flagged: false, automated: false, staff: false, ...o,
 })
 
 afterAll(async () => {
@@ -46,6 +46,11 @@ describe('보안 학습 저장소 (#926)', () => {
     expect(await mergeVisits(admin, [visit({ requests: 1 })])).toBe(1)
     const { data: auto } = await admin.from('security_visit_summaries').select('requests,automated').eq('visitor_hash', HASH)
     expect(auto).toEqual([{ requests: 6, automated: true }])
+    // 직원 접속 표시(#933) — 요청이 없는 '표시만 있는 줄'도 받고, 한 번이라도 참이면 참으로 남는다
+    expect(await mergeVisits(admin, [visit({ staff: true })])).toBe(1)
+    expect(await mergeVisits(admin, [visit({ requests: 1 })])).toBe(1)
+    const { data: staff } = await admin.from('security_visit_summaries').select('requests,automated,staff').eq('visitor_hash', HASH)
+    expect(staff).toEqual([{ requests: 7, automated: true, staff: true }])
   })
 
   it('해시 모양이 아니거나 시각이 오래된 줄은 저장하지 않는다', async () => {

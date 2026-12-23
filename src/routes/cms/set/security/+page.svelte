@@ -194,22 +194,24 @@
     { label: '위험', value: riskHigh, color: 'var(--cs-red-badge)' },
   ])
   const riskCount = $derived(warnOpen + riskHigh)
-  // 전체 트래픽 카드 — 탐지와 무관한 정상 방문까지 포함한 요청 수(방문 요약 합계)
+  // 전체 트래픽 카드 — 가운데 숫자는 실제 고객 수(자동 프로그램·직원이 아니고 화면을 열어 그 화면이 동작한 접속지), 구역은 요청 건수.
+  // 직원 접속지의 요청은 구역에서 뺀다. 고객 수를 셀 수 없는 DB(표시 칸 없음)에서는 예전처럼 요청 건수를 보여 준다.
   const traffic = $derived(view.summary.traffic)
-  // 자동 프로그램(검색 로봇·수집 프로그램·탐지 징후가 잡힌 묶음) 제외 보기 — 구분 정보가 있을 때만 버튼이 나온다
-  let humanOnly = $state(false)
-  const trafficShown = $derived(traffic && humanOnly && traffic.human ? traffic.human : traffic)
+  const trafficGuest = $derived(traffic?.human ?? traffic)
+  const trafficByCustomer = $derived(traffic !== null && traffic.customers !== null)
+  const trafficCenter = $derived(traffic?.customers ?? traffic?.requests ?? 0)
   const trafficSegments = $derived.by(() => {
-    const t = trafficShown
+    const t = trafficGuest
     if (!t) return []
     return [
       { label: '화면 열람', value: t.pages, color: 'var(--cs-purple)' },
       { label: '화면 데이터', value: t.data, color: 'var(--cs-purple-light)' },
       { label: '기능 호출', value: t.api, color: 'var(--cs-info)' },
       { label: '기타', value: Math.max(0, t.requests - t.pages - t.data - t.api), color: 'var(--cs-text-light)' },
+      { label: '자동 프로그램', value: traffic?.automatedPart?.requests ?? 0, color: 'var(--cs-purple-dark)' },
     ].filter((s) => s.value > 0)
   })
-  const trafficSub = $derived(traffic && trafficShown ? (traffic.capped ? `최근 기록 일부만 집계 · 방문자 ${trafficShown.visitors.toLocaleString()}곳 이상` : `방문자 ${trafficShown.visitors.toLocaleString()}곳`) : '집계 정보 없음')
+  const trafficSub = $derived(traffic ? (traffic.capped ? `최근 기록 일부만 집계 · 방문자 ${traffic.visitors.toLocaleString()}곳 이상` : `방문자 ${traffic.visitors.toLocaleString()}곳`) : '집계 정보 없음')
   const ratioPct = (part: number, whole: number): number => (whole > 0 ? Math.min(100, Math.round((part / whole) * 100)) : 0)
 
   const kst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
@@ -586,9 +588,6 @@
             <button type="button" role="tab" aria-selected={data.hours === p.hours} class="filter-tab" class:active={data.hours === p.hours} onclick={() => selectPeriod(p.hours)}>{p.label}</button>
           {/each}
         </div>
-        {#if traffic?.human}
-          <button type="button" aria-pressed={humanOnly} class="filter-tab auto-filter" class:active={humanOnly} onclick={() => (humanOnly = !humanOnly)}>자동 프로그램 제외</button>
-        {/if}
         <div class="view-tabs" role="tablist" aria-label="그래프 보기">
           <button type="button" role="tab" aria-selected={chartView === 'ring'} class="filter-tab" class:active={chartView === 'ring'} onclick={() => selectChartView('ring')}>원형</button>
           <button type="button" role="tab" aria-selected={chartView === 'bars'} class="filter-tab" class:active={chartView === 'bars'} onclick={() => selectChartView('bars')}>막대</button>
@@ -601,12 +600,12 @@
 
       <div class="ring-grid">
         {#if chartView === 'bars'}
-          <CmsStatBars3D label="전체 트래픽" unit="건" centerValue={trafficShown?.requests ?? 0} segments={trafficSegments} sub={trafficSub} />
+          <CmsStatBars3D label="전체 트래픽" unit={trafficByCustomer ? '명' : '건'} segmentUnit="건" centerValue={trafficCenter} segments={trafficSegments} sub={trafficSub} />
           <CmsStatBars3D label="탐지된 징후" unit="건" centerValue={view.summary.total} segments={detectSegments} sub={`접속지 ${view.summary.unique_ips.toLocaleString()}곳`} />
           <CmsStatBars3D label="위험 등급" unit="건" centerValue={riskCount} segments={riskSegments} max={view.summary.total} alert={riskHigh > 0} sub={`주의 ${warnOpen.toLocaleString()}건 · 위험 ${riskHigh.toLocaleString()}건`} note={`전체 탐지의 ${ratioPct(riskCount, view.summary.total)}%`} />
           <CmsStatBars3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-red-badge)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
         {:else}
-          <CmsStatRing3D label="전체 트래픽" unit="건" centerValue={trafficShown?.requests ?? 0} segments={trafficSegments} sub={trafficSub} />
+          <CmsStatRing3D label="전체 트래픽" unit={trafficByCustomer ? '명' : '건'} segmentUnit="건" centerValue={trafficCenter} segments={trafficSegments} sub={trafficSub} />
           <CmsStatRing3D label="탐지된 징후" unit="건" centerValue={view.summary.total} segments={detectSegments} sub={`접속지 ${view.summary.unique_ips.toLocaleString()}곳`} />
           <CmsStatRing3D label="위험 등급" unit="건" centerValue={riskCount} segments={riskSegments} max={view.summary.total} alert={riskHigh > 0} sub={`주의 ${warnOpen.toLocaleString()}건 · 위험 ${riskHigh.toLocaleString()}건`} note={`전체 탐지의 ${ratioPct(riskCount, view.summary.total)}%`} />
           <CmsStatRing3D label="자동 차단" unit="건" centerValue={view.summary.auto_blocks} segments={[{ label: '자동 차단', value: view.summary.auto_blocks, color: 'var(--cs-red-badge)' }]} max={view.summary.unique_ips} sub={`현재 차단 중 ${view.summary.active_blocks.toLocaleString()}곳`} note={`접속지 중 ${ratioPct(view.summary.auto_blocks, view.summary.unique_ips)}%`} />
@@ -983,7 +982,6 @@
   .no-data { text-align: center; padding: 32px 20px; font: var(--text-m-script-14); color: var(--cs-text-light); margin: 0; }
   .view-tabs { display: flex; margin-left: auto; }
   .period-tabs { display: flex; }
-  .filter-tab.auto-filter { margin-left: 24px; width: auto; padding: 0 12px; white-space: nowrap; }
   .filter-row { display: flex; gap: 0; margin: 0 0 20px; border-bottom: 1px solid #ECEBF4; }
   .filter-tab {
     width: 96px; height: 40px; background: transparent; border: none; border-bottom: 2px solid transparent;

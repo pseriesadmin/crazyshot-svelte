@@ -10,6 +10,8 @@
     max?: number
     centerValue: number
     unit?: string
+    /** 막대 수량의 단위 — 큰 숫자와 단위가 다를 때만 준다(없으면 unit) */
+    segmentUnit?: string
     label: string
     sub?: string
     note?: string
@@ -19,7 +21,8 @@
     compact?: boolean
   }
 
-  let { segments, max = 0, centerValue, unit = '', label, sub = '', note = '', alert = false, compact = false }: Props = $props()
+  let { segments, max = 0, centerValue, unit = '', segmentUnit, label, sub = '', note = '', alert = false, compact = false }: Props = $props()
+  const segUnit = $derived(segmentUnit ?? unit)
 
   let ready = $state(false)
   let reduce = $state(false)
@@ -157,7 +160,7 @@
       {#if alert}<div class="glow" aria-hidden="true"></div>{/if}
       <div class="head">
         <span class="h-label" class:show={over}>{hotItem ? hotItem.label : label}</span>
-        <span class="h-num" style:font-size="{numSize(hotItem ? hotItem.value : centerValue)}px">{(hotItem ? hotItem.value : Math.round(displayed)).toLocaleString('ko-KR')}<small>{unit}</small></span>
+        <span class="h-num" style:font-size="{numSize(hotItem ? hotItem.value : centerValue)}px">{(hotItem ? hotItem.value : Math.round(displayed)).toLocaleString('ko-KR')}<small>{hotItem ? segUnit : unit}</small></span>
       </div>
       <div class="rows">
         {#each items as b (b.i)}

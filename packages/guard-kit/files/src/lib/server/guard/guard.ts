@@ -57,6 +57,10 @@ export interface GuardDeps {
    * 이 주소들은 평소 행동으로 배우지도 않고, 의심 접속지여도 속도 제한·학습 차단을 걸지 않는다(규칙 탐지·기존 차단은 그대로).
    */
   learnedExemptPrefixes?: string[]
+  /** 직원만 여는 주소(기본 ['/cms', '/api/cms']) — 여기가 실제로 열린 접속지는 방문 집계에서 직원으로 표시한다 */
+  staffPathPrefixes?: string[]
+  /** 위 주소 가운데 로그인 없이 열리는 곳(기본 ['/cms/login']) — 직원 표시를 만들지 않는다 */
+  staffPublicPrefixes?: string[]
   /** 모인 방문 요약을 저장소로 넘긴다(응답 뒤 실행은 호스트 몫) — 없으면 수집하지 않는다 */
   onVisitFlush?: (rows: VisitRow[]) => void
 }
@@ -124,6 +128,15 @@ export function createGuard(deps: GuardDeps) {
   let behaviorDay = 0
   const learnedExempt = (deps.learnedExemptPrefixes ?? ['/cms', '/api/cms']).map((p) => p.toLowerCase().replace(/\/+$/, '')).filter((p) => p.startsWith('/') && p.length > 1)
   /** 행동 판별이 보지 않는 요청 — 정한 주소, 정적 파일류, 다른 사이트가 불러온 요청(남이 유도할 수 있어 손님 행동으로 치지 않는다) */
+  /**
+   * 직원 접속인가 — 관리 화면·관리 기능이 실제로 열린(2xx) 요청. 로그인 전에는 돌려보내거나(3xx) 거절(401·403)하므로 열렸다는 것은 로그인한 직원이라는 뜻이다.
+   * 로그인 화면과, 로그인 전에도 200 으로 '돌려보냄' 내용이 오는 화면 데이터 요청(__data.json)은 뺀다. 방문 집계에서 직원을 가려내는 데만 쓴다 — 표시돼도 세기·행동 채점·대응은 손님과 똑같다.
+   */
+  const staffPrefixes = (deps.staffPathPrefixes ?? ['/cms', '/api/cms']).map((p) => p.toLowerCase().replace(/\/+$/, '')).filter((p) => p.startsWith('/') && p.length > 1)
+  const staffPublic = (deps.staffPublicPrefixes ?? ['/cms/login']).map((p) => p.toLowerCase().replace(/\/+$/, '')).filter((p) => p.startsWith('/') && p.length > 1)
+  const under = (list: string[], lowerPath: string): boolean => list.some((p) => lowerPath === p || lowerPath.startsWith(`${p}/`))
+  const isStaffHit = (lowerPath: string, status: number): boolean =>
+    status >= 200 && status < 300 && !lowerPath.endsWith('/__data.json') && under(staffPrefixes, lowerPath) && !under(staffPublic, lowerPath)
   const learnedSkips = (info: RequestInfo, lowerPath: string): boolean =>
     info.secFetchSite === 'cross-site' || isExemptPath(lowerPath) || learnedExempt.some((p) => lowerPath === p || lowerPath.startsWith(`${p}/`))
   /** 속도 제한 — 의심 접속지도 10초에 이만큼은 그대로 통과한다(사람이 화면을 넘기는 속도는 걸리지 않는다) */
@@ -528,7 +541,8 @@ export function createGuard(deps: GuardDeps) {
 
     /**
      * 학습 재료 수집 — hooks 가 응답을 만든 뒤 호출한다(차단된 요청은 부르지 않는다). 숫자만 메모리에 더하고 기다리지 않는다.
-     * 관리자 화면·기능과 호스트가 정한 주소(결제·서명·인증 등)·서버 간 호출·정적 파일·다른 사이트가 불러온 요청·예외 접속지·직원 접속지는 세지 않는다(손님이 스스로 한 평소 행동만 배운다).
+     * 관리자 화면·기능과 호스트가 정한 주소(결제·서명·인증 등)·서버 간 호출·정적 파일·다른 사이트가 불러온 요청·예외 접속지·보호 접속지(getProtectedIps 가 돌려준 직원 접속지)는 세지 않는다(손님이 스스로 한 평소 행동만 배운다).
+     * 그 밖에 관리 화면을 실제로 연 접속지는 세되 '직원' 표시만 붙인다(isStaffHit — 관제 화면이 집계에서 뺀다).
      */
     observe(info: RequestInfo, status: number, flagged: boolean): void {
       try {
@@ -537,6 +551,7 @@ export function createGuard(deps: GuardDeps) {
         if (!ip || isAllowed(ip) || protectedIps.has(ip)) return
         const path = info.path.split('?')[0]
         const lower = path.toLowerCase()
+        if (isStaffHit(lower, status)) collector.markStaff(ip)
         if (learnedSkips(info, lower)) return
         collector.note(ip, { path, search: info.search, userAgent: info.userAgent, status, flagged })
         const rows = collector.takeDue()
