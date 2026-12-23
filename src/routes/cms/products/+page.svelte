@@ -1236,11 +1236,12 @@
   }
 
   /* 대표 상품정보 섹션 */
+  /* ⚠️ 상세 패널을 감싸는 상자(.rep-section·.rep-body)는 overflow:clip — hidden 이면 편집기 도구줄이 고정되지 않는다 */
   .rep-section {
     position: relative;
     background: var(--cs-white);
     border-radius: var(--cms-radius-md);
-    overflow: hidden;
+    overflow: clip;
     flex-shrink: 0;
   }
   .rep-close-btn {
@@ -1344,7 +1345,7 @@
     transform: rotate(180deg);
     color: var(--cs-purple);
   }
-  .rep-body { overflow: hidden; }
+  .rep-body { overflow: clip; }
   /* 다른 상품을 선택해 상세를 불러오는 동안 이전 상품 본문은 흐리게·조작 불가 — 헤더(새 선택)와 본문(이전 상품) 불일치 구간 표시 */
   .rep-body--stale { opacity: 0.5; pointer-events: none; }
 

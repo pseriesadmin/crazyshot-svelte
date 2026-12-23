@@ -30,6 +30,7 @@
   import { DEFAULT_FEATURES, type DocEditorFeatures } from './features'
   import DocToolbar from './DocToolbar.svelte'
   import TableContextBar from './TableContextBar.svelte'
+  import BlockMoveControls from './BlockMoveControls.svelte'
 
 
   // --------------------------------------------------------------------------
@@ -695,6 +696,7 @@
   let showHtmlModal = $state(false)
   let htmlSource    = $state('')
   let imgInput: HTMLInputElement | null = $state(null)
+  let editorArea: HTMLDivElement | null = $state(null)
 
   // --------------------------------------------------------------------------
   // 캔버스 확대/축소 (2026-08-15 실사용 요청 — Word/Sheets류 줌 컨트롤)
@@ -903,8 +905,11 @@
   {/if}
 
   <!-- TipTap 에디터 영역 (P1-3) — --de-zoom CSS 변수로 확대/축소 전달(zoomPercent) -->
-  <div class="de-editor-area" class:readonly style="--de-zoom: {zoomPercent}%">
+  <div class="de-editor-area" class:readonly style="--de-zoom: {zoomPercent}%" bind:this={editorArea}>
     <EditorContent editor={$editorStore} class="de-editor-content" />
+    {#if !readonly}
+      <BlockMoveControls editor={$editorStore} area={editorArea} {zoomPercent} />
+    {/if}
   </div>
 
 </div>
@@ -949,6 +954,7 @@
 
   /* 에디터 영역 — A4 용지 배경 */
   .de-editor-area {
+    position: relative; /* 요소 이동 버튼 배치 기준점 */
     flex: 1;
     min-height: 360px;
     /* min-width:0 필수 — .de-wrap(column-flex)의 아이템이라 없으면 넓은 임포트 표의
