@@ -14,6 +14,9 @@ const state = vi.hoisted(() => ({
   blockUpdates: [] as Array<{ row: Record<string, unknown>; filters: string[] }>,
   blockUpdated: [{ ip_address: '5.5.5.5' }] as unknown[],
   testCalls: [] as string[],
+  chipCalls: [] as unknown[][],
+  chipError: null as string | null,
+  chipSwitches: { enabled: true, auto: true } as { enabled: boolean; auto: boolean } | 'error',
   botCalls: [] as string[],
   filters: [] as string[],
   columns: {} as Record<string, string>,
@@ -65,6 +68,14 @@ vi.mock('$lib/server/guard', () => ({
   releaseIpControl: async (_a: unknown, ip: string, by: string) => { state.controlCalls.push(['release', ip, by]); return 1 },
   setEmergency: async (_a: unknown, minutes: number, by: string) => { state.controlCalls.push(['emergency', minutes, by]); return minutes === 0 ? 0 : 1_900_000_000_000 },
   rollbackLearning: async (_a: unknown, by: string) => { state.controlCalls.push(['rollback', by]); return state.rollback },
+  fetchChipSwitches: async () => { if (state.chipSwitches === 'error') throw new Error('column does not exist'); return state.chipSwitches },
+  fetchChipRecords: async () => [
+    { id: 'c-off', status: 'off', action: 'throttle', score: 0, category: 'probe', cond: { pathPrefix: '/old' }, source: 'auto', note: null, createdAt: '2026-12-20T00:00:00Z', statusChangedAt: '2026-12-21T00:00:00Z' },
+    { id: 'c-live', status: 'active', action: 'score', score: 10, category: 'scanner', cond: { uaIncludes: 'zgrabber', method: 'GET' }, source: 'manual', note: '메모', createdAt: '2026-12-22T00:00:00Z', statusChangedAt: '2026-12-22T00:00:00Z' },
+  ],
+  fetchChipScores: async () => new Map([['c-live', { hits: 12, guarded: 1, recentGuarded: 0, lastDay: '2026-12-23', visitors: ['a'.repeat(32), 'b'.repeat(32)], visitorCount: 2 }]]),
+  setChipStatus: async (_a: unknown, id: string, status: string, by: string) => { if (state.chipError) throw new Error(state.chipError); state.chipCalls.push(['status', id, status, by]); return status },
+  setChipAuto: async (_a: unknown, on: boolean) => { state.chipCalls.push(['auto', on]) },
   fetchActiveBlocks: async () => state.active,
   fetchSettings: async () => state.settings,
   normalizeIp: (v: string) => v.trim(),
@@ -78,6 +89,7 @@ vi.mock('$lib/server/cmsAdminAuditLog', () => ({ insertCmsAdminAuditLog: async (
 const { actions, load, _loadLiveBlock } = await import('../../../routes/cms/set/security/+page.server')
 const { GET: liveGet } = await import('../../../routes/cms/set/security/live/+server')
 
+const CHIP_ID = '11111111-2222-4333-8444-555555555555'
 const locals = { safeGetSession: async () => ({ session: { user: { id: 'u1' } } }) }
 const ev = (fields: Record<string, string>, myIp = '1.1.1.1') => {
   const fd = new FormData()
@@ -88,9 +100,9 @@ vi.mock('$lib/server/securityBot/run', () => ({ fetchBotSettings: async () => ({
 vi.mock('$lib/server/securityBot/actions', () => ({ approveFinding: async (_a: unknown, x: { id: number }) => { state.botCalls.push(`approve:${x.id}`); return { ok: true, title: 't' } }, dismissFinding: async (_a: unknown, x: { id: number }) => { state.botCalls.push(`dismiss:${x.id}`); return { ok: true, title: 't' } } }))
 
 type ActionResult = { status?: number; data?: { error?: string; ok?: boolean } } | { ok: boolean }
-const run = (name: 'ipControl' | 'ipControlRelease' | 'emergency' | 'learnRollback' | 'ipDetail' | 'block' | 'changeBlock' | 'unblock' | 'saveSettings' | 'saveAlertSettings' | 'testAlert' | 'botRun' | 'botApprove' | 'botDismiss' | 'saveBotSettings', e: unknown) => (actions[name] as (e: unknown) => Promise<ActionResult>)(e)
+const run = (name: 'chipStatus' | 'chipAuto' | 'ipControl' | 'ipControlRelease' | 'emergency' | 'learnRollback' | 'ipDetail' | 'block' | 'changeBlock' | 'unblock' | 'saveSettings' | 'saveAlertSettings' | 'testAlert' | 'botRun' | 'botApprove' | 'botDismiss' | 'saveBotSettings', e: unknown) => (actions[name] as (e: unknown) => Promise<ActionResult>)(e)
 
-beforeEach(() => { state.controlCalls = []; state.rollback = { day: '2026-12-21' }; state.controlsFail = false; state.denied = null; state.rpcCalls = []; state.blockCalls = []; state.updates = []; state.tableUpdates = []; state.audits = []; state.learningRow = null; state.learningUpdateError = null; state.blockUpdates = []; state.blockUpdated = [{ ip_address: '5.5.5.5' }]; state.testCalls = []; state.botCalls = []; state.testOutcome = { sent: true } })
+beforeEach(() => { state.chipCalls = []; state.chipError = null; state.chipSwitches = { enabled: true, auto: true }; state.controlCalls = []; state.rollback = { day: '2026-12-21' }; state.controlsFail = false; state.denied = null; state.rpcCalls = []; state.blockCalls = []; state.updates = []; state.tableUpdates = []; state.audits = []; state.learningRow = null; state.learningUpdateError = null; state.blockUpdates = []; state.blockUpdated = [{ ip_address: '5.5.5.5' }]; state.testCalls = []; state.botCalls = []; state.testOutcome = { sent: true } })
 
 describe('보안 관제 대시보드 — 권한·입력 검증', () => {
   it('열람은 manager 이상 — partner 는 리다이렉트, 로그인 전은 로그인으로', async () => {
@@ -255,6 +267,53 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
     }
     expect(state.controlCalls).toHaveLength(0)
     expect(state.audits).toHaveLength(0)
+  })
+  it('필터 칩 상태 변경·자동 스위치도 마스터만 — 아니면 아무것도 실행하지 않는다', async () => {
+    state.denied = '이 작업은 마스터(superadmin) 계정만 실행할 수 있습니다.'
+    for (const name of ['chipStatus', 'chipAuto'] as const) {
+      const r = (await run(name, ev({ id: CHIP_ID, status: 'active', on: '1' }))) as { status: number }
+      expect(r.status).toBe(403)
+    }
+    expect(state.chipCalls).toHaveLength(0)
+    expect(state.audits).toHaveLength(0)
+  })
+  it('필터 칩 상태 변경 — 누가 했는지 함께 넘기고 변경 기록을 남긴다. 잘못된 값은 거절한다', async () => {
+    expect(((await run('chipStatus', ev({ id: CHIP_ID, status: 'active' }))) as { ok: boolean }).ok).toBe(true)
+    expect(state.chipCalls).toEqual([['status', CHIP_ID, 'active', 'u1']])
+    expect(state.audits.map((a) => a.afterValue)).toEqual([{ action: 'chip_status', chip: CHIP_ID, status: 'active' }])
+    for (const bad of [{ id: 'not-a-uuid', status: 'active' }, { id: CHIP_ID, status: 'block' }, { id: CHIP_ID }]) {
+      expect(((await run('chipStatus', ev(bad as Record<string, string>))) as { status: number }).status).toBe(400)
+    }
+    expect(state.chipCalls).toHaveLength(1)
+  })
+  it('필터 칩 적용을 DB 가 거절하면 까닭을 쉬운 말로 알리고 변경 기록은 남기지 않는다', async () => {
+    for (const [code, text] of [['GUARDED_HITS', '보호 대상'], ['CHIP_TOO_BROAD', '30%'], ['ACTIVE_LIMIT', '50개']] as const) {
+      state.chipError = code
+      const r = (await run('chipStatus', ev({ id: CHIP_ID, status: 'active' }))) as { status: number; data: { error: string } }
+      expect(r.status).toBe(409)
+      expect(r.data.error).toContain(text)
+      expect(r.data.error).not.toContain(code)
+    }
+    expect(state.audits).toHaveLength(0)
+  })
+  it('필터 칩 자동 스위치 — 켜기·끄기와 변경 기록', async () => {
+    await run('chipAuto', ev({ on: '0' }))
+    await run('chipAuto', ev({ on: '1' }))
+    expect(state.chipCalls).toEqual([['auto', false], ['auto', true]])
+    expect(state.audits.map((a) => a.afterValue)).toEqual([{ action: 'chip_auto', on: false }, { action: 'chip_auto', on: true }])
+  })
+  it('화면은 칩을 적용·시험·꺼짐 순으로, 조건은 쉬운 말로, 걸린 방문자는 수만 받는다 — 못 읽거나 칩 스위치가 꺼져 있으면 구역을 숨긴다', async () => {
+    const view = (await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)) as { chips: { auto: boolean; rows: Array<Record<string, unknown>> } | null }
+    expect(view.chips?.auto).toBe(true)
+    expect(view.chips?.rows).toEqual([
+      { id: 'c-live', status: 'active', action: 'score', score: 10, source: 'manual', label: '기기 정보에 zgrabber · GET', note: '메모', createdAt: '2026-12-22T00:00:00Z', hits: 12, visitors: 2, guarded: 1 },
+      { id: 'c-off', status: 'off', action: 'throttle', score: 0, source: 'auto', label: '/old 로 시작하는 주소', note: null, createdAt: '2026-12-20T00:00:00Z', hits: 0, visitors: 0, guarded: 0 },
+    ])
+    expect(JSON.stringify(view.chips)).not.toContain('a'.repeat(32))
+    for (const sw of ['error', { enabled: false, auto: true }] as const) {
+      state.chipSwitches = sw
+      expect(((await load({ parent: async () => ({ cmsRole: 'manager' }), url: new URL('http://x/') } as never)) as { chips: unknown }).chips).toBeNull()
+    }
   })
   it('속도 제한은 1시간, 정상으로 표시는 30일 — 서버가 기간을 정하고 변경 기록을 남긴다', async () => {
     expect(((await run('ipControl', ev({ ip: '5.5.5.5', kind: 'throttle', minutes: '99999' }))) as { ok: boolean }).ok).toBe(true)

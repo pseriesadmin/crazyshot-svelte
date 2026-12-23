@@ -185,6 +185,28 @@ SELECT day, label, events, score_sum, shadow_score FROM public.security_learn_da
 
 되돌리기: `sql-tools/rollback.sql` 의 006 블록(함수 삭제 — 칸은 남겨도 코드가 무시한다).
 
+## 011 — 필터 칩 자가 고도화 (1.10.0)
+
+- `security_learning_settings.chips_auto boolean NOT NULL DEFAULT false` — 자동 적용 스위치(기본 꺼짐). 꺼져 있어도 칩 자동 생성(시험 상태)·나쁜 자동 칩 끄기·안전 차단기는 계속된다.
+- `security_chip_log` — 칩의 등록(`create`)·상태 변경(`status`)·자동 적용(`auto_apply`)·자동 끄기(`auto_off`) 기록. 누가(`by_user`)·왜(`reason`)·근거(`detail`). service_role 도 SELECT 만(쓰기는 함수만). 칩을 지우면 함께 지워진다. 180일 보관.
+- `security_probe_paths (day, path_key)` · `security_probe_visitors (day, path_key, visitor_hash)` — 없는 주소(404)를 두드린 기록의 요약. `path_key` 는 소문자 주소의 앞 두 구간까지(번호·긴 값·영문 밖 글자 구간은 담지 않는다), `depth` 1|2, `miss`(없는 주소 횟수)·`ok`(첫 구간의 정상 응답 횟수). 날짜별 새 주소 2000개·주소별 방문자 300곳 상한, 14일 보관. service_role 은 SELECT·DELETE 만(더하기는 함수만).
+- 새 함수(모두 service_role 전용): `security_probe_merge(rows) → integer` · `security_chip_too_broad(id) → boolean`(최근 이틀 그 칩에 걸린 방문자가 전체 방문자의 30% 초과, 전체 20곳 미만이면 판단하지 않음) · `security_chip_auto_apply(id, evidence) → text`(`chips_auto` 가 켜져 있을 때만 · 자동 생성 속도 제한 칩만 · 마지막으로 시험이 된 지 24시간 이상 · 7일 10회·3곳 이상 · 보호 대상 0회 · 너무 넓지 않음 · 자동 적용 칩 동시 20개) · `security_chip_auto_off(id, reason) → text`(`breaker` 는 모든 칩, `guarded`·`customers`·`stale` 은 자동 생성 칩만).
+- 읽기 전용 요약 함수(service_role 전용, STABLE) — 서버가 표를 줄 단위로 읽지 않게 한다(PostgREST 는 한 번에 돌려주는 줄 수에 상한이 있어, 줄 단위로 읽으면 잘린 자료로 판정하게 된다): `security_visitor_facts(hashes text[], since) → 방문자마다 정확히 한 줄`(요청·화면·없는 주소 수, 표시 3종, 주의 등급 이상 탐지 여부 · 한 번에 500개 · 자료가 없으면 0·false — 서버는 돌아온 줄 수가 물은 수와 같은지 확인한다) · `security_chip_scores(since, recent, cap) → 칩마다 한 줄`(걸린 횟수·보호 대상 횟수·전체 방문자 수 `visitor_count`·방문자 목록 `cap` 명까지) · `security_probe_candidates(since, min_miss, min_visitors, limit) → 후보 주소`(방문자 수 조건을 먼저 본 뒤 방문자 많은 순 · `parent_ok` = 첫 구간의 정상 응답 수 · 방문자 목록 600명까지와 전체 수).
+- `security_chip_log_id_seq` 는 anon·authenticated·service_role 권한을 걷는다(쓰기는 소유자 권한 함수만).
+- 010 의 함수 4개를 같은 인자로 다시 정의: `security_chip_create`(기기 정보 낱말 4자·주소 구간 3자 이상, 흔한 낱말 목록 확대, 같은 조건·같은 대응의 살아 있는 칩 거절, 자동 생성 동시 40개·하루 20개, 등록 기록) · `security_chip_set_status`(적용 전 보호 대상 7일 0회·너무 넓지 않음 확인, 변경 기록) · `security_chip_stats_merge`(방문자 줄 칩·날짜별 2000개 상한) · `security_chip_cleanup`(새 표 정리 포함).
+- 자동 적용 조건은 두 곳이다 — DB 함수 `security_chip_auto_apply` 와 서버 코드 `learner/chipCycle.ts` 의 `judgeChip`(서버 쪽은 여기에 '걸린 방문자를 모두 읽어 갈랐다 · 손님 0명 · 절반 이상이 나쁨 또는 자동 프로그램'을 더 본다). 성적 기간(7일)·시험 기간(24시간)·횟수(10회·3곳)는 두 곳이 같다. 함께 바꾼다.
+- 011 없이 코드만 올리면: 칩 주기(자동 생성·적용·끄기)와 대시보드의 칩 구역이 쉰다(오류 없음). 사람이 넣은 칩은 그대로 일한다.
+
+## 010 — 필터 칩 저장소 (1.9.0)
+
+- `security_filter_chips` — 칩 한 줄 = 작은 규칙 하나. `cond`(jsonb)는 `pathExact`·`pathPrefix`·`pathSegment`·`uaIncludes`·`method`·`browserMarks`·`rate{count,windowSec}` 만 담는다(정규식 없음, 주소나 기기 정보 조건이 하나는 있어야 한다). `status` shadow·active·off, `action` score(0~30)·throttle, `source` manual·auto.
+- `security_chip_stats (chip_id, day)` — 걸린 횟수 `hits` · 보호 대상이 걸린 횟수 `guarded_hits`. `security_chip_visitors (chip_id, day, visitor_hash)` — 걸린 방문자(접속지 해시, 원문 없음). 칩을 지우면 함께 지워진다.
+- `security_learning_settings.chips_enabled boolean NOT NULL DEFAULT true` — 끄면 서버가 칩을 싣지 않는다(최대 30초 뒤 반영).
+- 함수(모두 service_role 전용): `security_chip_create(cond, action, score, category, source, note, by) → uuid`(항상 shadow 로 등록, 수동 등록은 by 필수, 살아 있는 칩 100개까지) · `security_chip_set_status(id, status, by) → text`(active 는 by 필수·동시 50개) · `security_chip_stats_merge(rows) → integer`(없는 칩·오늘 ±1일 밖의 날짜·모양이 틀린 줄은 건너뜀) · `security_chip_cleanup(days) → integer`(성적 7~180일, 꺼진 지 180일 넘은 칩 삭제).
+- 형식 검증은 두 곳이다 — DB 함수 `security_chip_create` 와 서버 코드 `chips.ts` 의 `parseChip`. 함께 바꾼다(서버 쪽이 더 엄격해도 된다 — 틀린 칩은 건너뛸 뿐).
+- 쓰임: `guard.ts` 가 설정과 같은 주기(30초)로 살아 있는 칩을 읽어 요청마다 대조한다. 칩만으로는 차단되지 않는다 — 칩 징후는 점수 0 으로 기록되고, 칩 점수(`score`)는 서버 메모리의 가산점으로만 쓰인다(TECHNICAL_REFERENCE §20).
+- 010 없이 코드만 올리면: 칩 없이 돈다(오류 없음). 매일 학습 크론의 칩 정리도 조용히 건너뛴다.
+
 ## 009 — 방문 요약의 직원 접속 표시 (1.8.0)
 
 - `security_visit_summaries.staff boolean NOT NULL DEFAULT false` — 그 묶음 동안 관리 화면·관리 기능을 실제로 연(2xx) 접속지인가. 서버(`guard.ts` 의 `isStaffHit` → `learner/features.ts` 의 `markStaff`)가 판별한다.

@@ -57,7 +57,8 @@ service_role 키가 없으면 관제는 조용히 꺼진다(요청은 모두 통
 ```json
 { "crons": [
   { "path": "/api/cron/security-cleanup", "schedule": "40 2 * * *" },
-  { "path": "/api/cron/security-learn", "schedule": "20 18 * * *" }
+  { "path": "/api/cron/security-learn", "schedule": "20 18 * * *" },
+  { "path": "/api/cron/security-chips", "schedule": "*/10 * * * *" }
 ] }
 ```
 
@@ -89,6 +90,20 @@ npx vitest run src/__tests__/server/guard
 
 **운영 DB 먼저 → 코드 배포.** (005 는 코드보다 늦게 적용해도 오류는 없다 — 그동안 수집·학습만 꺼져 있다.) 배포 직후 `security_events` 의 접속지가 여러 값으로 찍히는지 확인한다(모두 같은 값이면 프록시 주소가 찍히는 것 — `auto_block` 을 끄고 INTEGRATION_GUIDE §7-7).
 끄기: `UPDATE public.security_guard_settings SET enabled = false WHERE id = 1;`(최대 30초 뒤 반영). 제거: INTEGRATION_GUIDE §15.
+
+## 1.10.0 에서 더할 일 (1.9.0 에서 올리는 경우)
+
+1. `sql/011_chip_auto.sql`(스테이징 먼저, 010 뒤). 코드와 순서 무관 — 011 이 없으면 칩 주기(자동 생성·적용·끄기)와 화면의 칩 구역이 조용히 쉬고, 사람이 넣은 칩은 그대로 일한다.
+2. `instance.ts` 에 `onProbeFlush`(없는 주소 기록 저장)를 연결한다 — `templates/…/instance.ts` 참고. 연결하지 않으면 주소 칩이 자동으로 만들어지지 않는다.
+3. 크론 `/api/cron/security-chips` 를 10분 주기로 등록한다(`CRON_SECRET` 필요 — 다른 관제 크론과 같다).
+4. **자동 적용은 기본이 꺼짐이다.** 011 을 올리고 코드를 배포하면 칩이 스스로 만들어져 시험 성적을 쌓기 시작하지만(시험 칩은 아무 대응도 하지 않는다), 스스로 적용되지는 않는다. 성적을 지켜본 뒤 대시보드 '필터 칩' 구역의 '자동 적용 켜기'로 켠다(또는 `UPDATE public.security_learning_settings SET chips_auto = true WHERE id = 1;`). 켜도 스스로 적용되는 것은 자동 생성된 **속도 제한** 칩뿐이다(시험 24시간·7일 10회·3곳 이상·보호 대상 0회·걸린 방문자를 모두 확인했고 손님 0명·절반 이상이 나쁨 또는 자동 프로그램). 가산점 칩의 적용과 차단은 사람이 한다.
+5. 형식이 강화됐다 — 기기 정보 낱말은 4자 이상, 주소 구간은 3자 이상. 1.9.0 에서 그보다 짧게 넣은 칩은 서버가 건너뛴다(다시 등록).
+
+## 1.9.0 에서 더할 일 (1.8.0 에서 올리는 경우)
+
+1. `sql/010_filter_chips.sql`(스테이징 먼저, 005 뒤). 코드와 순서 무관 — 010 이 없으면 칩 없이 돈다. 적용 직후 칩은 0개라 동작은 달라지지 않는다.
+2. `instance.ts` 에 `onChipFlush`(칩 성적 저장)를 연결한다 — `templates/…/instance.ts` 참고. 연결하지 않으면 칩 판정은 하되 성적(걸린 횟수)이 저장되지 않는다.
+3. 칩을 넣는 화면은 아직 없다 — 서버 코드에서 `createChip`·`setChipStatus`(`chipStore.ts`)로 등록한다. 형식·한계는 TECHNICAL_REFERENCE §20.
 
 ## 1.8.0 에서 더할 일 (1.7.0 에서 올리는 경우)
 

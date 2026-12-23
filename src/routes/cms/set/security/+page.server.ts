@@ -3,7 +3,7 @@
 // 데이터는 서버 전용 표·함수(service_role)로만 읽고 쓴다(브라우저 직접 조회 없음).
 import { fail, redirect } from '@sveltejs/kit'
 import { getGuardAdmin, guard, guardAlerter } from '$lib/server/guard/instance'
-import { blockIp, fetchActiveBlocks, fetchActiveControls, fetchEmergencyUntil, fetchSettings, isPrivateIp, normalizeIp, parseIpList, releaseIpControl, rollbackLearning, setEmergency, setIpControl, unblockIp, type AlertSettings, type AlertStatus, type BlockedEntry, type GuardSettings, type IpControl } from '$lib/server/guard'
+import { blockIp, fetchChipRecords, fetchChipScores, fetchChipSwitches, setChipAuto, setChipStatus, fetchActiveBlocks, fetchActiveControls, fetchEmergencyUntil, fetchSettings, isPrivateIp, normalizeIp, parseIpList, releaseIpControl, rollbackLearning, setEmergency, setIpControl, unblockIp, type AlertSettings, type AlertStatus, type BlockedEntry, type ChipCondition, type GuardSettings, type IpControl } from '$lib/server/guard'
 import { insertCmsAdminAuditLog } from '$lib/server/cmsAdminAuditLog'
 import { getCmsRoleForAction } from '$lib/server/getCmsRoleForAction'
 import { requireTrueSuperadmin } from '$lib/server/requireTrueSuperadmin'
@@ -204,6 +204,56 @@ export type EventSortKey = (typeof EVENT_SORT_KEYS)[number]
 export interface ListSort<K extends string> { key: K; desc: boolean }
 
 /** 주소의 정렬 값('기준-asc' | '기준-desc') — 허용 목록 밖이면 첫 기준 내림차순 */
+/** 필터 칩 한 줄 — 조건은 읽기 쉬운 말로 풀어 보낸다. 걸린 방문자는 수만 보낸다(해시는 보내지 않는다) */
+export interface ChipPanelRow { id: string; status: 'shadow' | 'active' | 'off'; action: 'score' | 'throttle'; score: number; source: 'manual' | 'auto'; label: string; note: string | null; createdAt: string; hits: number; visitors: number; guarded: number }
+export interface ChipPanel { auto: boolean; rows: ChipPanelRow[] }
+
+const CHIP_ORDER = { active: 0, shadow: 1, off: 2 } as const
+function chipLabel(c: ChipCondition): string {
+  const parts: string[] = []
+  if (c.pathExact) parts.push(`주소 ${c.pathExact}`)
+  if (c.pathPrefix) parts.push(`${c.pathPrefix} 로 시작하는 주소`)
+  if (c.pathSegment) parts.push(`주소에 ${c.pathSegment} 구간`)
+  if (c.uaIncludes) parts.push(`기기 정보에 ${c.uaIncludes}`)
+  if (c.method) parts.push(c.method)
+  if (c.browserMarks) parts.push(c.browserMarks === 'absent' ? '브라우저 표식 없음' : '브라우저 표식 있음')
+  if (c.rate) parts.push(`${c.rate.windowSec}초에 ${c.rate.count}회 이상`)
+  return parts.join(' · ')
+}
+
+/** 필터 칩 현황(Migration #935·#938) — 살아 있는 칩 + 최근 30일 안에 꺼진 칩, 성적은 최근 14일. 못 읽으면(#938 전 DB 포함) null → 화면에서 그 구역만 숨는다 */
+async function loadChipPanel(admin: GuardAdmin): Promise<ChipPanel | null> {
+  try {
+    const now = Date.now()
+    const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
+    const [switches, chips, scores] = await Promise.all([
+      fetchChipSwitches(admin),
+      fetchChipRecords(admin, new Date(now - 30 * 86_400_000).toISOString()),
+      fetchChipScores(admin, day(now - 13 * 86_400_000), day(now - 86_400_000)),
+    ])
+    if (!switches.enabled) return null
+    const rows = chips.map((c): ChipPanelRow => {
+      const s = scores.get(c.id)
+      return { id: c.id, status: c.status, action: c.action, score: c.score, source: c.source, label: chipLabel(c.cond), note: c.note, createdAt: c.createdAt, hits: s?.hits ?? 0, visitors: s?.visitorCount ?? 0, guarded: s?.guarded ?? 0 }
+    })
+    rows.sort((a, b) => CHIP_ORDER[a.status] - CHIP_ORDER[b.status] || b.hits - a.hits || b.createdAt.localeCompare(a.createdAt))
+    return { auto: switches.auto, rows }
+  } catch {
+    return null
+  }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** 칩 상태를 바꾸지 못한 까닭을 화면 말로 */
+function chipErrorMessage(message: string): string {
+  if (message.includes('GUARDED_HITS')) return '최근 7일 안에 직원·결제·서명 같은 보호 대상 요청이 이 칩에 걸려 적용할 수 없습니다.'
+  if (message.includes('CHIP_TOO_BROAD')) return '방문자의 30% 넘게 걸리는 칩이라 적용할 수 없습니다.'
+  if (message.includes('ACTIVE_LIMIT')) return '적용 중인 칩이 50개라 더 적용할 수 없습니다. 쓰지 않는 칩을 먼저 꺼 주세요.'
+  if (message.includes('CHIP_LIMIT')) return '시험·적용 중인 칩이 100개라 다시 켤 수 없습니다.'
+  if (message.includes('CHIP_NOT_FOUND')) return '칩을 찾지 못했습니다.'
+  return '칩 상태를 바꾸지 못했습니다.'
+}
+
 function parseSort<K extends string>(raw: string | null, keys: readonly K[]): ListSort<K> {
   const [name, dir] = (raw ?? '').split('-')
   const key = keys.find((k) => k === name)
@@ -288,7 +338,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const canManage = getRoleLevel(cmsRole) === ROLE_LEVEL.superadmin
   const ipSort = parseSort(url.searchParams.get('ipSort'), IP_SORT_KEYS)
   const evSort = parseSort(url.searchParams.get('evSort'), EVENT_SORT_KEYS)
-  const empty = { hours, canManage, ipSort, evSort, summary: EMPTY_SUMMARY, blocks: [] as BlockRow[], topIps: toPaged<TopIpRow>([], 0, 1), events: toPaged<RecentEvent>([], 0, 1), settings: null as GuardSettings | null, rateLimitEnabled: true, respondEnabled: null as boolean | null, alert: null as AlertPanel | null, console: null as ConsolePanel | null, bot: null as BotPanel | null, loadError: null as string | null }
+  const empty = { hours, canManage, ipSort, evSort, summary: EMPTY_SUMMARY, blocks: [] as BlockRow[], topIps: toPaged<TopIpRow>([], 0, 1), events: toPaged<RecentEvent>([], 0, 1), settings: null as GuardSettings | null, rateLimitEnabled: true, respondEnabled: null as boolean | null, alert: null as AlertPanel | null, console: null as ConsolePanel | null, bot: null as BotPanel | null, chips: null as ChipPanel | null, loadError: null as string | null }
 
   const admin = getGuardAdmin()
   if (!admin) return { ...empty, loadError: '서버 설정 오류입니다.' }
@@ -296,6 +346,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     const alertPromise = loadAlertPanel(admin)
     const botPromise = loadBotPanel(admin)
     const consolePromise = loadConsolePanel(admin)
+    const chipPromise = loadChipPanel(admin)
     const [summaryRes, blocks, settings, events, rateRes, topIps, respondRes] = await Promise.all([
       admin.rpc('cms_security_summary', { p_hours: hours }),
       loadBlocks(admin),
@@ -323,6 +374,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
       alert: await alertPromise,
       bot: await botPromise,
       console: await consolePromise,
+      chips: await chipPromise,
     }
   } catch (err) {
     console.error('[cms/set/security] 조회 실패:', err instanceof Error ? err.message : 'unknown')
@@ -668,6 +720,40 @@ export const actions: Actions = {
     guard.invalidateState()
     await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'learn_rollback', day: result.day } })
     return { ok: true, message: '이전 학습 결과로 되돌렸습니다. 대응 단계는 관찰만으로 내려갑니다.' }
+  },
+
+  // 필터 칩 상태 바꾸기 — 시험 ↔ 적용 ↔ 끔. 적용 조건(보호 대상 0회·너무 넓지 않음·동시 50개)은 DB 가 확인한다.
+  chipStatus: async ({ request, locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const form = await request.formData()
+    const id = String(form.get('id') ?? '')
+    const status = String(form.get('status') ?? '')
+    if (!UUID_RE.test(id) || (status !== 'shadow' && status !== 'active' && status !== 'off')) return fail(400, { error: '요청이 올바르지 않습니다.' })
+    try {
+      await setChipStatus(g.admin, id, status, g.actorId)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'unknown'
+      console.error('[cms/set/security] 칩 상태 변경 실패:', message)
+      return fail(message.includes('CHIP_NOT_FOUND') ? 404 : 409, { error: chipErrorMessage(message) })
+    }
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'chip_status', chip: id, status } })
+    return { ok: true, message: status === 'active' ? '칩을 적용했습니다. 30초 안에 반영됩니다.' : status === 'off' ? '칩을 껐습니다. 30초 안에 반영됩니다.' : '칩을 시험 상태로 되돌렸습니다.' }
+  },
+
+  // 칩 자동 적용 스위치 — 꺼도 시험 칩을 만드는 일과 나쁜 칩을 끄는 일은 계속된다.
+  chipAuto: async ({ request, locals }) => {
+    const g = await gate(locals)
+    if ('error' in g) return fail(403, { error: g.error })
+    const on = String((await request.formData()).get('on') ?? '') === '1'
+    try {
+      await setChipAuto(g.admin, on)
+    } catch (err) {
+      console.error('[cms/set/security] 칩 자동 스위치 변경 실패:', err instanceof Error ? err.message : 'unknown')
+      return fail(500, { error: '바꾸지 못했습니다.' })
+    }
+    await insertCmsAdminAuditLog(g.admin, { actorId: g.actorId, actionType: 'security_guard_change', targetUserId: null, afterValue: { action: 'chip_auto', on } })
+    return { ok: true, message: on ? '칩 자동 적용을 켰습니다.' : '칩 자동 적용을 껐습니다. 시험 칩 만들기와 나쁜 칩 끄기는 계속됩니다.' }
   },
 
   unblock: async ({ request, locals }) => {

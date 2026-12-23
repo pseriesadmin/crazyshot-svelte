@@ -1,4 +1,4 @@
-# 호스트 접점 목록 — 받는 쪽이 고칠 곳 (guard-kit 1.8.0)
+# 호스트 접점 목록 — 받는 쪽이 고칠 곳 (guard-kit 1.10.0)
 
 `node doctor.mjs <호스트 루트>` 가 아래 대부분을 자동으로 찾아 준다. 절차는 `docs/INTEGRATION_GUIDE.md`.
 
@@ -57,6 +57,7 @@
 |---|---|
 | `static/robots.txt` 의 `User-agent: *` 묶음에 `Disallow: /backup-admin`·`/admin-export`·`/internal-api`(끝에 `/` 없이 — 주소 자체도 금지되게) | 규칙을 지키는 검색 로봇이 우연히 들어오면 60분 차단될 수 있다(링크가 없어 가능성은 낮다) |
 | 위 3개 주소로 실제 화면·파일이 있는지 확인. 있으면 `instance.ts` 의 `createGuard({ …, decoyPaths: ['/다른-주소', …] })` 로 바꾸고 robots.txt·`decoy.test.ts` 도 맞춘다 | **그 화면에 온 정상 방문자가 즉시 차단된다** — doctor 가 실패로 알려 준다 |
+| `vercel.json` 에 `/api/cron/security-chips`(10분마다) 등록 | 필터 칩이 스스로 만들어지거나 적용·꺼지지 않는다(사람이 등록·적용한 칩은 그대로 일한다) |
 | `vercel.json` 에 `/api/cron/security-learn`(매일 1회) 등록 | 보관 기간이 지난 요약이 지워지지 않고 탐지 기록 학습이 돌지 않는다 |
 | (권장) `GUARD_HASH_KEY` 환경변수 — 32자 이상 임의 값 | `CRON_SECRET` 에서 파생한 열쇠를 쓴다(동작은 같다. `CRON_SECRET` 을 바꾸면 그 전 요약과 이어지지 않는다) |
 | 연결 틀을 고쳐 쓴 호스트: `handle.ts` 에 응답 뒤 `guard.observe(info, response.status, flagged)`, `instance.ts` 에 `visitHash`·`onVisitFlush` | 함정·기존 관제는 그대로 돌고 방문 요약만 쌓이지 않는다 |

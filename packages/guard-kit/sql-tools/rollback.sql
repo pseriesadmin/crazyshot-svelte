@@ -4,6 +4,7 @@
 --                 ② 정리 크론(/api/cron/security-cleanup) 등록을 지운다  ③ 그 다음 이 파일을 실행한다.
 --    코드가 살아 있는 채로 표를 먼저 지우면: 요청은 통과하지만(fail-open) 3분 뒤 '관제 작동 이상' 알림이 나가고 정리 크론이 매일 오류를 낸다.
 -- 일부만 되돌리려면 해당 블록만 실행한다(아래에서 위로: 007 → 006 → 005 → 004 → 003 → 002 → 001).
+--    010(필터 칩)만 되돌리려면 맨 아래 주석의 010 블록을 따로 실행한다(다른 블록과 무관 — 표를 지워도 관제는 칩 없이 돈다).
 --    008(automated 칸)·009(staff 칸)만 되돌리는 방법은 각 sql 파일 머리말에 있다(009 를 먼저 되돌린다). 005 블록으로 표를 지우면 008 의 칸도 함께 사라진다.
 --    ②에는 학습 크론(/api/cron/security-learn)도 포함된다. 005 만 지우면 관제는 그대로 돌고 방문 요약 수집·학습만 멈춘다(함정 주소는 코드 기본값으로 계속 켜짐).
 
@@ -57,3 +58,21 @@ DROP TABLE IF EXISTS public.security_blocked_ips;
 DROP TABLE IF EXISTS public.security_events;
 
 COMMIT;
+
+-- 011 (필터 칩 자가 고도화 — 따로 실행한다. 실행한 뒤 sql/010_filter_chips.sql 을 다시 실행해 함수 4개를 옛 정의로 되돌린다) ----------
+-- BEGIN;
+-- DROP FUNCTION IF EXISTS public.security_probe_candidates(date, integer, integer, integer), public.security_chip_scores(date, date, integer),
+--   public.security_visitor_facts(text[], timestamptz);
+-- DROP FUNCTION IF EXISTS public.security_chip_auto_off(uuid, text), public.security_chip_auto_apply(uuid, jsonb),
+--   public.security_chip_too_broad(uuid), public.security_probe_merge(jsonb);
+-- DROP TABLE IF EXISTS public.security_probe_visitors, public.security_probe_paths, public.security_chip_log;
+-- ALTER TABLE IF EXISTS public.security_learning_settings DROP COLUMN IF EXISTS chips_auto;
+-- COMMIT;
+
+-- 010 (필터 칩 — 따로 실행한다. 칩과 성적이 모두 지워진다. 011 을 올렸다면 011 블록을 먼저 실행한다) ------------------------------
+-- BEGIN;
+-- DROP FUNCTION IF EXISTS public.security_chip_cleanup(integer), public.security_chip_stats_merge(jsonb),
+--   public.security_chip_set_status(uuid, text, uuid), public.security_chip_create(jsonb, text, integer, text, text, text, uuid);
+-- DROP TABLE IF EXISTS public.security_chip_visitors, public.security_chip_stats, public.security_filter_chips;
+-- ALTER TABLE IF EXISTS public.security_learning_settings DROP COLUMN IF EXISTS chips_enabled;
+-- COMMIT;

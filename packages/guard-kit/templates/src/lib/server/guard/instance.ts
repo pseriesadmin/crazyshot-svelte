@@ -17,6 +17,7 @@ import { createAlerter, type AlertPushPayload } from './alert'
 import { runInBackground } from './background'
 import { createGuard } from './guard'
 import { mergeVisits } from './learner/store'
+import { mergeChipStats, mergeProbes } from './chipStore'
 
 // ── 환경변수 ─────────────────────────────────────────────────────────────────────────────────────────────
 // GUARD_KIT_TODO(4): 호스트가 다른 이름을 쓰면 여기만 고친다. 값은 코드·문서·로그 어디에도 적지 않는다.
@@ -139,5 +140,15 @@ export const guard = createGuard({
     const admin = getGuardAdmin()
     const usable = rows.filter((r) => r.visitor !== '')
     if (admin && usable.length > 0) runInBackground(() => mergeVisits(admin, usable))
+  },
+  // 필터 칩 성적(걸린 횟수) — 1분마다 늘어난 만큼을 DB 에 더한다. 실패하면 그 몫은 버린다(칩 판정에는 영향 없음).
+  onChipFlush: (rows) => {
+    const admin = getGuardAdmin()
+    if (admin) runInBackground(() => mergeChipStats(admin, rows))
+  },
+  // 없는 주소 기록(칩 자동 생성 재료) — 1분마다. 저장소(sql/011)가 아직 없으면 조용히 버린다.
+  onProbeFlush: (rows) => {
+    const admin = getGuardAdmin()
+    if (admin) runInBackground(() => mergeProbes(admin, rows).catch(() => 0))
   },
 })

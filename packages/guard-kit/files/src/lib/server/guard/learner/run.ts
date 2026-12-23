@@ -1,13 +1,14 @@
 // guard/learner/run.ts — 매일 1회: 탐지 기록 요약 → 징후별 비중 학습(그림자) → 행동 판별 범위 학습 → 대응 단계 조정(차단 단계는 승인 요청만) → 오래된 학습 자료 정리
-// 보관: 방문 요약 14일 · 탐지 기록 요약 90일 · 학습 결과 180일. 어느 단계가 실패해도 차단·탐지에는 영향이 없다.
+// 보관: 방문 요약 14일 · 탐지 기록 요약 90일 · 학습 결과 180일 · 필터 칩 성적 30일. 어느 단계가 실패해도 차단·탐지에는 영향이 없다.
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { summarizeEvents, trainSignatureModel, type TrainOptions } from './eventLearning'
 import { evaluateBehavior, trainBehaviorModel, type BehaviorTrainOptions } from './behavior'
+import { cleanupChips } from '../chipStore'
 import { fetchNormalMarks } from '../controls'
 import { decideResponse, type ReadinessPolicy, type ResponseMode } from './response'
 import { cleanupLearning, fetchBlocksSince, fetchDailyRows, fetchEventsSince, fetchLatestBehavior, fetchLatestModel, fetchLearningSettings, fetchVisitRows, VISIT_ROWS_MAX, saveBehavior, saveModel, setResponseMode, upsertDailyRows } from './store'
 
-export const LEARN_RETENTION = { visitDays: 14, dailyDays: 90, modelDays: 180 } as const
+export const LEARN_RETENTION = { visitDays: 14, dailyDays: 90, modelDays: 180, chipDays: 30 } as const
 /** 탐지 기록이 남아 있는 기간 — 이 안의 날짜는 매번 다시 요약해 정답(차단 유지·해제)을 최신으로 맞춘다 */
 const EVENT_DAYS = 14
 
@@ -52,6 +53,8 @@ export async function runDailyLearning(admin: SupabaseClient, deps: DailyLearnin
   }
   // 스위치가 꺼져 있어도 정리는 한다(끈 뒤에 자료가 무기한 남지 않게)
   const cleaned = await cleanupLearning(admin, LEARN_RETENTION.visitDays, LEARN_RETENTION.dailyDays, LEARN_RETENTION.modelDays)
+  // 필터 칩 성적 정리 — 칩 저장소가 아직 없으면(#935 전) 조용히 건너뛴다
+  await cleanupChips(admin, LEARN_RETENTION.chipDays).catch(() => 0)
   if (!settings.learn) return { ran: false, skipped: 'off', cleaned }
   if (!deps.hash) return { ran: false, skipped: 'no_hash_key', cleaned }
 
