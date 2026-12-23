@@ -19,6 +19,7 @@
  *   ⑧ 006: #927(행동 판별 결과·대응 단계·차단 단계 승인) 본문 그대로(1.5.0).
  *   ⑨ 007: #928(콘솔 조치 — 접속지 조치·비상 방어·이전 학습으로 되돌리기) 본문 그대로(1.6.0).
  *   ⑩ 008: #932(방문 요약의 '자동 프로그램' 표시 칸 — 전체 트래픽에서 가려 보기) 본문 그대로(1.7.0).
+ *   ⑪ 009: #933(방문 요약의 '직원 접속' 표시 칸 — 전체 트래픽에서 직원을 빼고 실제 고객 수 세기) 본문 그대로(1.8.0).
  *   ⑦ 005: #926(함정 주소·방문 요약 수집·탐지 기록 학습) 본문 그대로 — 크레이지샷 전용 표를 읽지 않아 바꾸는 곳이 없다(1.4.0).
  */
 import fs from 'node:fs'
@@ -29,7 +30,7 @@ import { execSync } from 'node:child_process'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KIT = path.join(ROOT, 'packages', 'guard-kit')
-const KIT_VERSION = '1.7.0'
+const KIT_VERSION = '1.8.0'
 const CHECK = process.argv.includes('--check')
 const SQL_SRC = 'supabase/migrations/20261110160000_807_security_guard.sql'
 const SQL_CUT_ANCHOR = '-- 감사로그 이벤트에 보안 관제 조작'
@@ -43,6 +44,7 @@ const SQL_LEARNING_SRC = 'supabase/migrations/20261221130000_926_security_learni
 const SQL_RESPONSE_SRC = 'supabase/migrations/20261221160000_927_security_learned_response.sql'
 const SQL_CONTROLS_SRC = 'supabase/migrations/20261222100000_928_security_console_controls.sql'
 const SQL_AUTOMATED_SRC = 'supabase/migrations/20261222160000_932_security_visit_automated.sql'
+const SQL_STAFF_SRC = 'supabase/migrations/20261223100000_933_security_visit_staff.sql'
 
 /**
  * [원본 경로, 그룹] — 그룹:
@@ -366,6 +368,29 @@ for (const [rel, group] of FILE_LIST) out.set(rel, { group, content: rel in BOT_
     '',
   ].join('\n')
   out.set('008_visit_automated.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_AUTOMATED_SRC, target: 'sql' })
+}
+
+// ⑪ 009 — 방문 요약의 '직원 접속' 표시 칸(#933 본문 그대로)
+{
+  const staff = slice(read(SQL_STAFF_SRC), 'ALTER TABLE public.security_visit_summaries\n  ADD COLUMN IF NOT EXISTS staff', null, '933 본문').trimEnd()
+  for (const must of ['EXCLUDED.staff', 'bool_or(COALESCE(r.staff, false))', 'GRANT EXECUTE ON FUNCTION public.security_visit_merge(jsonb) TO service_role']) {
+    if (!staff.includes(must)) throw new Error(`933 본문에 ${must} 가 없습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+  }
+  if (/user_profiles|cms_/.test(staff)) throw new Error('933 본문에 크레이지샷 표 조회가 있습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 009: 방문 요약의 직원 접속 표시 — 키트 생성기가 원본 #933 에서 옮긴 파일(본문 그대로).',
+    '--',
+    '--   1) security_visit_summaries.staff — 그 묶음 동안 관리 화면·관리 기능을 실제로 연(로그인한) 접속지인가. 관제 화면 집계 전용(표시돼도 세기·행동 채점·대응은 그대로).',
+    '--   2) security_visit_merge 가 staff 를 받아 저장한다(008 의 정의에 네 곳만 덧붙인다 — 정의가 다르면 멈춘다).',
+    '--   서버(service_role) 전용.',
+    '--',
+    '-- 적용 순서: 008 다음(스테이징 먼저). 009 없이 코드만 올려도 오류는 나지 않는다(직원 구분 없이 집계한다).',
+    '-- 롤백: security_visit_merge 를 008 본문으로 되돌린 뒤 ALTER TABLE public.security_visit_summaries DROP COLUMN staff;',
+    '',
+    staff,
+    '',
+  ].join('\n')
+  out.set('009_visit_staff.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_STAFF_SRC, target: 'sql' })
 }
 
 // ④ templates/ — 키트에서 직접 관리(생성하지 않고 해시만 싣는다)

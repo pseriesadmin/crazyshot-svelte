@@ -1,4 +1,4 @@
-# 호스트 접점 목록 — 받는 쪽이 고칠 곳 (guard-kit 1.7.0)
+# 호스트 접점 목록 — 받는 쪽이 고칠 곳 (guard-kit 1.8.0)
 
 `node doctor.mjs <호스트 루트>` 가 아래 대부분을 자동으로 찾아 준다. 절차는 `docs/INTEGRATION_GUIDE.md`.
 
@@ -69,6 +69,7 @@
 | 할 일 | 안 하면 |
 |---|---|
 | `instance.ts` 의 `learnedExemptPrefixes` 를 서비스의 실제 주소로 — 관리자 화면·기능, 결제(복귀 화면 포함)·서명·인증처럼 "잠시 후 다시"가 뜨면 안 되는 흐름 | 기본값(`/cms`, `/api/cms`)만 빠진다. 관리자 기능 호출이 손님 행동으로 섞여 배워지고, 의심 접속지의 결제 복귀 화면이 속도 제한에 걸릴 수 있다 |
+| 관리 화면 주소가 기본값과 다르면 `instance.ts` 에 `staffPathPrefixes`(직원만 여는 주소)·`staffPublicPrefixes`(그 가운데 로그인 없이 열리는 곳)를 준다(1.8.0) | 기본값(`/cms`·`/api/cms`, 로그인 화면 `/cms/login`)으로 판별한다. 주소가 다르면 직원이 손님으로 세어지고, 로그인 없이 열리는 관리 주소가 더 있으면 그곳을 연 손님이 직원으로 빠진다 |
 | 연결 틀을 고쳐 쓴 호스트: `handle.ts` 에 `verdict.throttled` → 429 + `retry-after` 분기(차단 분기 뒤, `guardSeen` 앞) | 속도 제한 단계가 되어도 아무 일도 일어나지 않는다(기록만 남는다) |
 | 차단 단계 승인 화면(또는 운영 절차) — 승인자 확인 뒤 `setResponseMode(admin, { mode: 'block', reason: 'approved', by: <관리자 id> })`. 승인 전에 `fetchLatestReadiness` 로 최근 판단을 다시 확인 | 차단 단계로 올라가지 않는다(속도 제한까지만). 승인 요청은 `security_learning_settings.block_requested_at` 에 서 있다 |
 | 속도 제한이 손님에게 문제를 일으킬 때 끄는 방법을 운영 문서에 — `respond_enabled = false` | 보안 관제 화면 '방어 설정'의 "학습 자동 대응 사용" 체크를 끄고 저장한다(마스터만). 화면을 설치하지 않았다면 SQL 을 직접 실행 |

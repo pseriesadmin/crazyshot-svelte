@@ -185,11 +185,19 @@ SELECT day, label, events, score_sum, shadow_score FROM public.security_learn_da
 
 되돌리기: `sql-tools/rollback.sql` 의 006 블록(함수 삭제 — 칸은 남겨도 코드가 무시한다).
 
+## 009 — 방문 요약의 직원 접속 표시 (1.8.0)
+
+- `security_visit_summaries.staff boolean NOT NULL DEFAULT false` — 그 묶음 동안 관리 화면·관리 기능을 실제로 연(2xx) 접속지인가. 서버(`guard.ts` 의 `isStaffHit` → `learner/features.ts` 의 `markStaff`)가 판별한다.
+- 표시는 12시간 이어지며, 그동안에도 요청은 손님과 똑같이 세고 행동 채점·대응도 그대로다. 관리 화면만 열고 다른 요청이 없는 묶음은 요청 수 0 + `staff = true` 인 '표시만 있는 줄'이 된다.
+- `security_visit_merge` 가 `staff` 를 받아 저장한다(같은 묶음은 한 번이라도 참이면 참). 권한은 그대로 service_role 전용.
+- 쓰임: 관제 화면 '전체 트래픽'뿐이다(`sumVisitTraffic` — 한 묶음이라도 직원 표시가 있는 접속지의 요청을 손님 몫과 실제 고객 수에서 뺀다). 학습·차단·경보에는 쓰지 않는다.
+- 한계: 표시는 서버마다 따로 기억한다 — 조회 기간 안에 직원 표시 줄이 하나도 없는 접속지(009 적용 전 기록만 있거나, 짧은 조회 기간에 표시한 서버가 움직이지 않은 경우)는 손님으로 세어진다. 직원과 접속지를 함께 쓰는 손님(사무실·통신사 공용 주소)은 고객 수에서 빠진다. 직원 접속지의 자동 프로그램·징후 묶음은 '자동 프로그램' 구역에 남는다.
+
 ## 008 — 방문 요약의 자동 프로그램 표시 (1.7.0)
 
 - `security_visit_summaries.automated boolean NOT NULL DEFAULT false` — 그 묶음(방문자 × 5분)에 자동 프로그램의 요청이 섞였는가. 서버(`learner/features.ts` 의 `isAutomatedUa`)가 기기 정보로 판별한다.
 - `security_visit_merge` 가 `automated` 를 받아 저장한다(같은 묶음은 한 번이라도 참이면 참). 권한은 그대로 service_role 전용.
-- 쓰임: 관제 화면 '전체 트래픽'의 '자동 프로그램 제외' 집계뿐이다(`automated` 또는 `flagged` 인 묶음을 뺀다). 학습·차단·경보에는 쓰지 않는다.
+- 쓰임: 관제 화면 '전체 트래픽'뿐이다(`automated` 또는 `flagged` 인 묶음을 '자동 프로그램' 구역으로 떼고, 그런 접속지는 실제 고객 수에서 뺀다 — 1.8.0). 학습·차단·경보에는 쓰지 않는다.
 - 한계: 기기 정보는 보내는 쪽이 적는 값이라 사람인 척하는 프로그램은 걸러지지 않는다. 008 적용 전 기록은 구분되지 않는다.
 
 ## 007 — 콘솔 조치 (1.6.0)

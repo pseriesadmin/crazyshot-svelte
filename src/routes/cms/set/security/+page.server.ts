@@ -370,14 +370,20 @@ async function countBlockedEventsSince(admin: GuardAdmin, hours: number): Promis
 
 const TRAFFIC_PAGE = 1000
 const TRAFFIC_MAX_PAGES = 10
+/** 읽는 칸 — 직원(#933)·자동 프로그램(#932) 칸이 아직 없는 DB 에서는 칸을 줄여 다시 읽는다 */
+const TRAFFIC_SELECT = {
+  staff: 'visitor_hash,requests,pages,data_reqs,api_reqs,flagged,automated,staff',
+  automated: 'visitor_hash,requests,pages,data_reqs,api_reqs,flagged,automated',
+  base: 'visitor_hash,requests,pages,data_reqs,api_reqs,flagged',
+} as const
 
 /** 조회 기간의 전체 트래픽 — 방문 요약(security_visit_summaries, 14일 보관)의 요청 수 합계와 서로 다른 방문자 수. 읽기 전용, 못 읽으면 null. 합산 규칙은 sumVisitTraffic */
 async function sumTrafficSince(admin: GuardAdmin, hours: number): Promise<TrafficTotals | null> {
   const since = new Date(Date.now() - hours * 3600_000).toISOString()
-  return sumVisitTraffic(async (withAutomated, page) => {
+  return sumVisitTraffic(async (cols, page) => {
     const { data, error } = await admin
       .from('security_visit_summaries')
-      .select(withAutomated ? 'visitor_hash,requests,pages,data_reqs,api_reqs,flagged,automated' : 'visitor_hash,requests,pages,data_reqs,api_reqs,flagged')
+      .select(TRAFFIC_SELECT[cols])
       .gte('bucket_start', since)
       .order('bucket_start', { ascending: false })
       .order('visitor_hash', { ascending: true })

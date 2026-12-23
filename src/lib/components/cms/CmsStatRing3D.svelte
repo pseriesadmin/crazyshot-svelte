@@ -19,6 +19,8 @@
     /** 가운데 큰 숫자(카운트업) */
     centerValue: number
     unit?: string
+    /** 구간 수량의 단위 — 가운데 숫자와 단위가 다를 때만 준다(없으면 unit) */
+    segmentUnit?: string
     label: string
     sub?: string
     note?: string
@@ -27,7 +29,8 @@
     size?: number
   }
 
-  let { segments, max = 0, centerValue, unit = '', label, sub = '', note = '', alert = false, size = 236 }: Props = $props()
+  let { segments, max = 0, centerValue, unit = '', segmentUnit, label, sub = '', note = '', alert = false, size = 236 }: Props = $props()
+  const segUnit = $derived(segmentUnit ?? unit)
   const uid = $props.id()
 
   // 기준 크기(236px)에서 줄이거나 키워도 같은 모양이 되도록 링 굵기·숫자·튀어나오는 거리를 크기 비율(k)로 맞춘다 — 236px 에서는 k=1 이라 기존과 완전히 같다
@@ -242,7 +245,7 @@
             {@const dash = `${a.len} ${circ}`}
             {@const off = `${-a.start}`}
             <g class="seg" class:dim={hot !== null && hot !== a.i} class:lift={hot === a.i} class:bump={bump[a.i]} style:--i={a.i} style:transform-origin="{mid}px {mid}px" style:--dx="{(Math.cos(a.ang) * 11 * k).toFixed(2)}px" style:--dy="{(Math.sin(a.ang) * 11 * k).toFixed(2)}px" data-seg={a.i}>
-              <title>{a.label} {a.value.toLocaleString('ko-KR')}{unit}</title>
+              <title>{a.label} {a.value.toLocaleString('ko-KR')}{segUnit}</title>
               <!-- 조각의 두께: 같은 조각을 깊이별로 여러 겹 겹쳐 실제 단면처럼 보이게 한다(방향은 마우스를 따라감, 올리면 두 배 이상 깊어짐) -->
               {#each LAYERS as k (k)}
                 <g class="layer" style:--k={k} pointer-events="none">
@@ -263,7 +266,7 @@
       <div class="center">
         {#if hotArc}
           <span class="c-label">{hotArc.label}</span>
-          <span class="c-num" style:font-size="{numSize(hotArc.value)}px">{hotArc.value.toLocaleString('ko-KR')}<small>{unit}</small></span>
+          <span class="c-num" style:font-size="{numSize(hotArc.value)}px">{hotArc.value.toLocaleString('ko-KR')}<small>{segUnit}</small></span>
         {:else if over}
           <span class="c-label">{label}</span>
           <span class="c-num" style:font-size="{numSize(centerValue)}px">{Math.round(displayed).toLocaleString('ko-KR')}<small>{unit}</small></span>

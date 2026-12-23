@@ -90,6 +90,12 @@ npx vitest run src/__tests__/server/guard
 **운영 DB 먼저 → 코드 배포.** (005 는 코드보다 늦게 적용해도 오류는 없다 — 그동안 수집·학습만 꺼져 있다.) 배포 직후 `security_events` 의 접속지가 여러 값으로 찍히는지 확인한다(모두 같은 값이면 프록시 주소가 찍히는 것 — `auto_block` 을 끄고 INTEGRATION_GUIDE §7-7).
 끄기: `UPDATE public.security_guard_settings SET enabled = false WHERE id = 1;`(최대 30초 뒤 반영). 제거: INTEGRATION_GUIDE §15.
 
+## 1.8.0 에서 더할 일 (1.7.0 에서 올리는 경우)
+
+1. `sql/009_visit_staff.sql`(스테이징 먼저, 008 뒤). 코드와 순서 무관 — 009 가 없으면 직원 구분 없이 집계한다.
+2. 관리 화면 주소가 `/cms`·`/api/cms`, 로그인 화면이 `/cms/login` 이 아니면 `instance.ts` 에 `staffPathPrefixes`·`staffPublicPrefixes` 를 실제 주소로 준다(HOST_TODO).
+3. 코드 교체 후 관제 화면 '전체 트래픽' 카드 확인 — 가운데 숫자는 실제 고객 수(명), 구역은 요청 건수('자동 프로그램' 구역 포함). '자동 프로그램 제외' 버튼은 없어졌다.
+
 ## 1.7.0 에서 더할 일 (1.6.0 에서 올리는 경우)
 
 1. `sql/008_visit_automated.sql`(스테이징 먼저, 006 뒤). 코드와 순서 무관 — 008 이 없으면 관제 화면의 '자동 프로그램 제외' 버튼만 숨는다.

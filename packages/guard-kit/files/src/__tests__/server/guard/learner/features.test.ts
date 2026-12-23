@@ -114,6 +114,13 @@ describe('방문 요약 수집 — 실시간 행동 판별', () => {
     crawl('1.1.1.1', 300)
     expect(c.suspect('1.1.1.1')).toBeNull()
   })
+  it('직원으로 표시된 접속지도 자동화 행동은 의심으로 본다(표시가 감시를 끄지 않는다)', () => {
+    const { c, crawl } = setup()
+    c.setModel(MODEL)
+    c.markStaff('1.1.1.1')
+    crawl('1.1.1.1', 200)
+    expect(c.suspect('1.1.1.1')?.score).toBeGreaterThanOrEqual(70)
+  })
   it('자동화 행동은 의심으로 보고, 정한 시간이 지나면 풀린다', () => {
     const { c, crawl, tick } = setup()
     c.setModel(MODEL)
@@ -219,18 +226,18 @@ describe('전체 트래픽 합계', () => {
     expect(t?.human).toMatchObject({ requests: 6, visitors: 1 })
   })
   it('표시 칸을 못 읽으면 칸 없이 한 번만 다시 읽고 사람 합계는 비운다', async () => {
-    const calls: Array<[boolean, number]> = []
-    const t = await sumVisitTraffic(async (withAutomated, page) => {
-      calls.push([withAutomated, page])
-      return withAutomated ? null : [row({ requests: 4 })]
+    const calls: Array<[string, number]> = []
+    const t = await sumVisitTraffic(async (cols, page) => {
+      calls.push([cols, page])
+      return cols === 'base' ? [row({ requests: 4 })] : null
     }, opts)
-    expect(calls).toEqual([[true, 0], [false, 0]])
-    expect(t).toMatchObject({ requests: 4, visitors: 1, human: null })
+    expect(calls).toEqual([['staff', 0], ['automated', 0], ['base', 0]])
+    expect(t).toMatchObject({ requests: 4, visitors: 1, human: null, automatedPart: null, customers: null })
   })
   it('다시 읽어도 못 읽거나 읽다가 던지면 null', async () => {
     let n = 0
     expect(await sumVisitTraffic(async () => { n++; return null }, opts)).toBeNull()
-    expect(n).toBe(2)
+    expect(n).toBe(3)
     expect(await sumVisitTraffic(async () => { throw new Error('x') }, opts)).toBeNull()
   })
   it('쪽을 이어 읽고, 상한에 닿으면 capped', async () => {
@@ -242,10 +249,113 @@ describe('전체 트래픽 합계', () => {
     expect(short).toMatchObject({ requests: 3, capped: false })
   })
   it('둘째 쪽에서 못 읽으면 다시 읽지 않고 null', async () => {
-    const calls: Array<[boolean, number]> = []
+    const calls: Array<[string, number]> = []
     const t = await sumVisitTraffic(async (w, page) => { calls.push([w, page]); return page === 0 ? [row({ requests: 1 }), row({ requests: 1 })] : null }, { pageSize: 2, maxPages: 3 })
     expect(t).toBeNull()
-    expect(calls).toEqual([[true, 0], [true, 1]])
+    expect(calls).toEqual([['staff', 0], ['staff', 1]])
   })
 })
 
+describe('직원 접속 표시', () => {
+  it('직원으로 표시한 접속지의 묶음에는 표시가 붙고, 요청은 그대로 센다', () => {
+    const { c, tick } = make()
+    c.note('1.1.1.1', note())
+    c.markStaff('1.1.1.1')
+    c.note('1.1.1.1', note({ path: '/api/chat/sessions' }))
+    c.note('2.2.2.2', note())
+    tick(60_000)
+    const rows = c.takeDue() ?? []
+    expect(rows.find((r) => r.visitor === 'h:1.1.1.1')).toMatchObject({ requests: 2, pages: 1, api_reqs: 1, staff: true })
+    expect(rows.find((r) => r.visitor === 'h:2.2.2.2')).toMatchObject({ requests: 1, staff: false })
+  })
+  it('요청이 한 건도 없어도 직원 표시는 나간다', () => {
+    const { c, tick } = make()
+    c.markStaff('5.5.5.5')
+    tick(60_000)
+    expect(c.takeDue()).toEqual([expect.objectContaining({ visitor: 'h:5.5.5.5', requests: 0, staff: true })])
+    tick(60_000)
+    expect(c.takeDue()).toBeNull() // 그 뒤 움직임이 없으면 더 내보내지 않는다
+  })
+  it('다음 묶음에서도 표시가 이어지고, 12시간이 지나면 표시가 사라진다', () => {
+    const { c, tick } = make()
+    c.markStaff('6.6.6.6')
+    tick(300_000)
+    c.note('6.6.6.6', note())
+    tick(60_000)
+    const later = (c.takeDue() ?? []).filter((r) => r.visitor === 'h:6.6.6.6').sort((a, b) => a.bucket.localeCompare(b.bucket))
+    expect(later.map((r) => [r.requests, r.staff])).toEqual([[0, true], [1, true]])
+    tick(12 * 3600_000)
+    c.note('6.6.6.6', note())
+    tick(60_000)
+    expect(c.takeDue()).toEqual([expect.objectContaining({ visitor: 'h:6.6.6.6', requests: 1, staff: false })])
+  })
+  it('직원 표시를 사이사이에 해도 같은 요청의 줄은 staff 칸만 다르고 나머지 숫자가 같다', () => {
+    const run = (mark: boolean) => {
+      const { c, tick } = make()
+      if (mark) c.markStaff('9.9.9.9')
+      tick(2_000)
+      c.note('9.9.9.9', note({ path: '/api/chat/sessions' }))
+      tick(20_000)
+      if (mark) c.markStaff('9.9.9.9')
+      tick(1_000)
+      c.note('9.9.9.9', note({ path: '/api/chat/sessions' }))
+      tick(60_000)
+      return c.takeDue() ?? []
+    }
+    const marked = run(true)
+    const plain = run(false)
+    expect(marked).toHaveLength(1)
+    expect(marked[0]).toMatchObject({ gap_count: 1, gap_sum_ms: 21_000, ua_changes: 0, staff: true })
+    expect(marked.map(({ staff: _s, ...rest }) => rest)).toEqual(plain.map(({ staff: _s, ...rest }) => rest))
+  })
+  it('직원 표시가 없는 접속지의 줄은 staff 가 false 다', () => {
+    const { c, tick } = make()
+    c.note('7.7.7.7', note())
+    tick(60_000)
+    expect(c.takeDue()?.[0]?.staff).toBe(false)
+  })
+})
+
+describe('실제 고객 수', () => {
+  const row = (o: Record<string, unknown>) => ({ visitor_hash: 'a', requests: 0, pages: 0, data_reqs: 0, api_reqs: 0, flagged: false, automated: false, staff: false, ...o })
+  const opts = { pageSize: 1000, maxPages: 10 }
+  it('화면을 열고 그 화면이 동작한 접속지만 고객으로 센다', async () => {
+    const t = await sumVisitTraffic(async () => [
+      row({ visitor_hash: 'cust', requests: 3, pages: 1, api_reqs: 2 }),
+      row({ visitor_hash: 'nav', requests: 2, pages: 1, data_reqs: 1 }),
+      row({ visitor_hash: 'pageonly', requests: 5, pages: 5 }),
+      row({ visitor_hash: 'apionly', requests: 9, api_reqs: 9 }),
+    ], opts)
+    expect(t?.customers).toBe(2)
+  })
+  it('여러 묶음에 나뉜 화면 열람과 기능 호출은 접속지 단위로 합쳐서 본다', async () => {
+    const t = await sumVisitTraffic(async () => [row({ visitor_hash: 'a', requests: 1, pages: 1 }), row({ visitor_hash: 'a', requests: 1, api_reqs: 1 })], opts)
+    expect(t?.customers).toBe(1)
+  })
+  it('자동 프로그램·징후가 한 번이라도 잡힌 접속지는 고객이 아니다', async () => {
+    const t = await sumVisitTraffic(async () => [
+      row({ visitor_hash: 'a', requests: 3, pages: 1, api_reqs: 2 }),
+      row({ visitor_hash: 'a', requests: 1, pages: 1, automated: true }),
+      row({ visitor_hash: 'b', requests: 3, pages: 1, api_reqs: 2 }),
+      row({ visitor_hash: 'b', requests: 1, flagged: true }),
+    ], opts)
+    expect(t?.customers).toBe(0)
+    expect(t?.automatedPart).toMatchObject({ requests: 2, visitors: 2 })
+  })
+  it('직원 표시가 한 묶음에라도 있으면 그 접속지의 모든 요청이 사람 합계·고객에서 빠진다', async () => {
+    const t = await sumVisitTraffic(async () => [
+      row({ visitor_hash: 'staff', requests: 40, pages: 2, api_reqs: 38 }),
+      row({ visitor_hash: 'staff', requests: 0, staff: true }),
+      row({ visitor_hash: 'cust', requests: 4, pages: 2, api_reqs: 2 }),
+    ], opts)
+    expect(t).toMatchObject({ requests: 44, visitors: 2, customers: 1 })
+    expect(t?.human).toEqual({ requests: 4, pages: 2, data: 0, api: 2, visitors: 1 })
+    expect(t?.staff).toMatchObject({ requests: 40, visitors: 1 })
+  })
+  it('직원 칸만 못 읽으면 자동 프로그램 구분과 고객 수는 그대로 내고 직원 합계만 비운다', async () => {
+    const t = await sumVisitTraffic(async (cols) => (cols === 'staff' ? null : [row({ visitor_hash: 'a', requests: 3, pages: 1, api_reqs: 2 }), row({ visitor_hash: 'b', requests: 2, pages: 2, automated: true })]), opts)
+    expect(t).toMatchObject({ requests: 5, customers: 1, staff: null })
+    expect(t?.human).toMatchObject({ requests: 3, visitors: 1 })
+    expect(t?.automatedPart).toMatchObject({ requests: 2 })
+  })
+})

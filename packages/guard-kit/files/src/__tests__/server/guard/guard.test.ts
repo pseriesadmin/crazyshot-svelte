@@ -418,7 +418,7 @@ describe('createGuard — 관제 작동 이상 알림(onHealthAlert)', () => {
       const { g, flushed, tick } = setup()
       await g.check(req({}))
       g.observe(req({ path: '/products' }), 200, false)
-      g.observe(req({ path: '/cms/set/security' }), 200, false) // 관리자 화면
+      g.observe(req({ path: '/cms/set/security' }), 303, false) // 관리자 화면(로그인 전 — 로그인 화면으로 돌려보냄)
       g.observe(req({ path: '/_app/immutable/x.js' }), 200, false) // 정적 파일
       g.observe(req({ path: '/api/webhooks/toss' }), 200, false) // 서버 간 호출
       g.observe(req({ ip: '127.0.0.1', path: '/products' }), 200, false) // 사설 주소
@@ -428,6 +428,36 @@ describe('createGuard — 관제 작동 이상 알림(onHealthAlert)', () => {
       expect(flushed).toHaveLength(1)
       expect(flushed[0]).toHaveLength(1)
       expect(flushed[0][0]).toMatchObject({ visitor: 'h:8.8.4.4', requests: 2 })
+    })
+    it('관리 화면·관리 기능을 실제로 연 접속지는 직원으로 표시한다(요청은 그대로 센다)', async () => {
+      const { g, flushed, tick } = setup()
+      await g.check(req({}))
+      g.observe(req({ path: '/products' }), 200, false)
+      g.observe(req({ path: '/cms/rental' }), 200, false)
+      g.observe(req({ path: '/api/chat/sessions' }), 200, false) // 관리 화면이 부르는 일반 기능 — 세되 직원 표시가 붙는다
+      g.observe(req({ ip: '8.8.8.8', path: '/api/cms/customers' }), 200, false)
+      g.observe(req({ ip: '9.9.9.9', path: '/products' }), 200, false)
+      tick(61_000)
+      g.observe(req({ ip: '9.9.9.9', path: '/cart' }), 200, false)
+      const rows = flushed.flat() as Array<{ visitor: string; requests: number; staff?: boolean }>
+      expect(rows.find((r) => r.visitor === 'h:8.8.4.4')).toMatchObject({ requests: 2, staff: true })
+      expect(rows.find((r) => r.visitor === 'h:8.8.8.8')).toMatchObject({ requests: 0, staff: true })
+      expect(rows.find((r) => r.visitor === 'h:9.9.9.9')).toMatchObject({ requests: 2, staff: false })
+    })
+    it('로그인 화면·로그인 전 돌려보냄·거절 응답·화면 데이터 요청은 직원 표시를 만들지 않는다', async () => {
+      const { g, flushed, tick } = setup()
+      await g.check(req({}))
+      g.observe(req({ path: '/cms/login' }), 200, false)
+      g.observe(req({ path: '/cms' }), 303, false)
+      g.observe(req({ path: '/api/cms/customers' }), 401, false)
+      g.observe(req({ path: '/api/cms/customers' }), 403, false)
+      g.observe(req({ path: '/cms/rental/__data.json' }), 200, false) // 로그인 전에도 200 으로 '돌려보냄' 내용이 온다
+      g.observe(req({ path: '/cmsx' }), 200, false) // 이름만 비슷한 일반 주소
+      tick(61_000)
+      g.observe(req({ path: '/cart' }), 200, false)
+      const rows = flushed.flat() as Array<{ visitor: string; requests: number; staff?: boolean }>
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ visitor: 'h:8.8.4.4', requests: 2, staff: false })
     })
     it('수집 스위치가 꺼져 있거나(표 없음 포함) 해시가 없으면 세지 않는다', async () => {
       const off = setup(false)
