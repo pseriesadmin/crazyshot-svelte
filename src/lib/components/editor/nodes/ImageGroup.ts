@@ -4,7 +4,7 @@
  */
 import { Node, mergeAttributes } from '@tiptap/core'
 import type { DOMOutputSpec } from '@tiptap/pm/model'
-import { imageBlockStyle, normalizeImageAlign, normalizeImageWidth, type ImageAlign, type ImageItem, type ImageLayout } from '$lib/types/content-editor'
+import { imageBlockStyle, normalizeImageAlign, normalizeImageWidth, safeLinkUrl, type ImageAlign, type ImageItem, type ImageLayout } from '$lib/types/content-editor'
 
 export interface ImageGroupAttrs {
   layout: ImageLayout
@@ -36,6 +36,7 @@ function parseImages(v: string | null): ImageItem[] {
         url: typeof x.url === 'string' ? x.url : '',
         alt: typeof x.alt === 'string' ? x.alt : '',
         ...(x.isHead ? { isHead: true } : {}),
+        ...(safeLinkUrl(x.href) ? { href: safeLinkUrl(x.href) } : {}),
       }))
   } catch {
     return []
@@ -94,13 +95,16 @@ export const ImageGroup = Node.create({
         class: `rc-images rc-images--${layout}`,
         contenteditable: 'false',
       }),
-      ...images.map(
-        (img, i): DOMOutputSpec => [
+      ...images.map((img, i): DOMOutputSpec => {
+        const pic: DOMOutputSpec = ['img', { src: img.url, alt: img.alt ?? '', class: 'rc-img', draggable: 'false', loading: 'lazy' }]
+        const href = safeLinkUrl(img.href)
+        // 표 칸·목록 안의 사진은 이 HTML 그대로 저장되므로 링크도 여기서 함께 내보낸다
+        return [
           'figure',
           { class: 'rc-fig', 'data-idx': String(i), ...(img.isHead ? { 'data-head': '1' } : {}) },
-          ['img', { src: img.url, alt: img.alt ?? '', class: 'rc-img', draggable: 'false', loading: 'lazy' }],
-        ],
-      ),
+          href ? ['a', { href, target: '_blank', rel: 'noopener noreferrer nofollow ugc', draggable: 'false' }, pic] : pic,
+        ]
+      }),
     ]
   },
 

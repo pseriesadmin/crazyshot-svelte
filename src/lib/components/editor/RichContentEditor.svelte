@@ -1291,6 +1291,11 @@
     endImgDrag(false)
   }
 
+  /** 편집 중에는 링크 걸린 사진을 눌러도 이동하지 않는다(선택만) */
+  function onHostClick(e: MouseEvent) {
+    if ((e.target as HTMLElement | null)?.closest('figure.rc-fig a')) e.preventDefault()
+  }
+
   function onHostPointerDown(e: PointerEvent) {
     if (readonly || !editor || e.button !== 0 || imgDrag) return // 읽기 전용에서는 묶음 안 사진 순서 끌기도 막는다
     const fig = (e.target as HTMLElement | null)?.closest<HTMLElement>('figure.rc-fig')
@@ -1550,11 +1555,27 @@
     sheet = null
   }
 
+  /**
+   * 입력한 주소를 저장할 링크로 바꾼다. 알아볼 수 없는 값은 null — 앞에 https:// 만 붙여
+   * 엉뚱한 곳으로 가는 링크(/products/abc → https://products/abc)가 저장되지 않게 한다.
+   */
   function normalizeUrl(raw: string): string | null {
     const v = raw.trim()
-    if (!v) return null
-    const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(v) ? v : `https://${v}`
-    return /^(https?:|mailto:|tel:)/i.test(withScheme) ? withScheme : null
+    if (!v || /\s/.test(v) || v.startsWith('/')) return null
+    if (/^mailto:[^@]+@[^@]+$/i.test(v) || /^tel:\+?[\d-]+$/i.test(v)) return v
+    if (/^[^@/:?#]+@[^@/:?#]+\.[^@/:?#]+$/.test(v)) return `mailto:${v}`
+    if (/^\+?\d[\d-]{5,}\d$/.test(v)) return `tel:${v}`
+    const hostPort = /^[^/:?#@]+\.[^/:?#@]+:\d+([/?#]|$)/.test(v)
+    const hasScheme = !hostPort && /^[a-z][a-z0-9+.-]*:/i.test(v)
+    if (hasScheme && !/^https?:\/\/[^/]/i.test(v)) return null
+    const href = hasScheme ? v : `https://${v}`
+    try {
+      const url = new URL(href)
+      if (url.username || url.password) return null
+      return /[^.]\.[^.]/.test(url.hostname) || url.hostname === 'localhost' ? href : null
+    } catch {
+      return null
+    }
   }
 
   function applyLink() {
@@ -1564,19 +1585,90 @@
       csToast.warning('http://, https://, mailto:, tel: 형식의 주소를 입력해주세요.')
       return
     }
-    const empty = editor.state.selection.empty
-    if (empty && !editor.isActive('link')) {
+    // 사진은 글자가 아니라 링크 서식을 입힐 수 없다 — 사진 정보에 주소를 넣는다
+    if (groupAttrs) {
+      setImageHref(href)
+    } else if (editor.state.selection.empty && !editor.isActive('link')) {
       editor.chain().focus().insertContent({ type: 'text', text: href, marks: [{ type: 'link', attrs: { href } }] }).run()
     } else {
-      editor.chain().focus().extendMarkRange('link').setLink({ href }).run()
+      linkChain().setLink({ href }).run()
+      setRangeImageHref(href)
     }
     sheet = null
   }
 
   function removeLink() {
-    editor?.chain().focus().extendMarkRange('link').unsetLink().run()
+    if (groupAttrs) setImageHref('')
+    else {
+      linkChain()?.unsetLink().run()
+      setRangeImageHref('')
+    }
     sheet = null
   }
+
+  /** 커서만 둔 링크는 링크 전체로 넓힌다. 표 칸 여러 개를 고른 상태는 넓히면 한 칸만 남으므로 그대로 둔다 */
+  function linkChain() {
+    const chain = editor!.chain().focus()
+    return editor!.state.selection.ranges.length > 1 ? chain : chain.extendMarkRange('link')
+  }
+
+  function withHref(img: ImageItem, href: string): ImageItem {
+    const rest = { ...img }
+    delete rest.href
+    return href ? { ...rest, href } : rest
+  }
+
+  /** 선택한 묶음의 현재 사진 한 장에 링크를 걸거나(href) 푼다(빈 문자열) */
+  function setImageHref(href: string) {
+    if (!groupAttrs) return
+    const i = curIdx()
+    updateGroup({ images: groupAttrs.images.map((img, k) => (k === i ? withHref(img, href) : img)) })
+  }
+
+  /** 선택 범위에 통째로 든 사진 묶음 — 표 칸 여러 개를 고르면 범위도 칸마다 하나씩 생긴다 */
+  function rangeImageGroups() {
+    const found: { pos: number; attrs: Record<string, unknown>; images: ImageItem[] }[] = []
+    if (!editor) return found
+    const { selection, doc } = editor.state
+    for (const range of selection.ranges) {
+      const from = range.$from.pos
+      const to = range.$to.pos
+      if (from === to) continue
+      doc.nodesBetween(from, to, (node, pos) => {
+        if (node.type.name !== 'imageGroup' || pos < from || pos + node.nodeSize > to) return true
+        found.push({ pos, attrs: node.attrs, images: node.attrs.images as ImageItem[] })
+        return false
+      })
+    }
+    return found
+  }
+
+  /** 글자와 함께(또는 사진만) 끌어 선택한 범위의 사진에도 같은 링크를 걸거나 푼다 */
+  function setRangeImageHref(href: string) {
+    if (!editor) return
+    const tr = editor.state.tr
+    for (const { pos, attrs, images } of rangeImageGroups()) {
+      tr.setNodeMarkup(pos, undefined, { ...attrs, images: images.map((img) => withHref(img, href)) })
+    }
+    if (tr.docChanged) editor.view.dispatch(tr)
+  }
+
+  function rangeImageHref(): string {
+    return rangeImageGroups().flatMap((g) => g.images).find((img) => img.href)?.href ?? ''
+  }
+
+  /** 링크 버튼·주소칸에 보여줄 현재 선택의 주소 */
+  function currentLinkHref(): string {
+    if (groupAttrs) return groupAttrs.images[curIdx()]?.href ?? ''
+    void tick
+    return (editor?.getAttributes('link').href as string | undefined) || rangeImageHref()
+  }
+
+  const linkOn = $derived.by(() => {
+    if (groupAttrs) return !!groupAttrs.images[curIdx()]?.href
+    void tick
+    return act('link') || !!rangeImageHref()
+  })
 
   function applyVideo() {
     if (!editor) return
@@ -1602,7 +1694,15 @@
       sheet = null
       return
     }
-    if (name === 'link' && editor) linkUrl = (editor.getAttributes('link').href as string | undefined) ?? ''
+    if (name === 'link' && editor) {
+      // 동영상·원본 보존 블록에는 링크를 담을 곳이 없다 — 말없이 버리지 않고 알려준다
+      if (ctxKind === 'youtube' || ctxKind === 'legacy') {
+        sheet = null
+        csToast.warning(ctxKind === 'youtube' ? '동영상에는 링크를 넣을 수 없어요.' : "원본 보존 영역은 '원본 HTML 편집'에서 링크를 넣어주세요.")
+        return
+      }
+      linkUrl = currentLinkHref()
+    }
     if (name === 'alt' && groupAttrs) altText = groupAttrs.images[curIdx()]?.alt ?? ''
     if (e) {
       // 눌린 버튼 바로 아래(공간이 없으면 위)에 띄운다 — 툴바가 2줄이어도 첫 줄을 덮지 않는다
@@ -1785,6 +1885,7 @@
       tick += 1
       host.addEventListener('pointerdown', onHostPointerDown)
       host.addEventListener('dblclick', onHostDblClick)
+      host.addEventListener('click', onHostClick)
     })()
 
     return () => {
@@ -1810,6 +1911,7 @@
       clearTimeout(blurTimer)
       host?.removeEventListener('pointerdown', onHostPointerDown)
       host?.removeEventListener('dblclick', onHostDblClick)
+      host?.removeEventListener('click', onHostClick)
       endImgDrag(false)
       mq.removeEventListener('change', onMq)
       vv?.removeEventListener('resize', updateKb)
@@ -1982,7 +2084,7 @@
         <span class="rc-sep"></span>
 
         <button type="button" class="rc-btn rc-btn-wide rc-drop" data-sheet-btn aria-label="문단 유형" disabled={!editor} onclick={(e) => openSheet('para', e)}>{curParaLabel()}<ChevronIcon size={5} direction="down" color="var(--cs-text-dark)" /></button>
-        <button type="button" class="rc-btn" data-sheet-btn aria-label="링크" title="링크" aria-pressed={act('link')} class:rc-btn-active={act('link')} disabled={!editor} onclick={(e) => openSheet('link', e)}>{@render icon('link')}</button>
+        <button type="button" class="rc-btn" data-sheet-btn aria-label="링크" title="링크" aria-pressed={linkOn} class:rc-btn-active={linkOn} disabled={!editor} onclick={(e) => openSheet('link', e)}>{@render icon('link')}</button>
         <button type="button" class="rc-btn rc-btn-wide" aria-label="서식 지우기" title="서식 지우기" disabled={!editor} onclick={clearFormat}>서식 지우기</button>
       </div>
 
@@ -2284,10 +2386,10 @@
         </div>
       {:else if sheet === 'link'}
         <form class="rc-form" onsubmit={(e) => { e.preventDefault(); applyLink() }}>
-          <input class="rc-input" type="url" inputmode="url" placeholder="https://..." bind:value={linkUrl} aria-label="링크 주소" />
+          <input class="rc-input" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://..." bind:value={linkUrl} aria-label="링크 주소" />
           <div class="rc-form-row">
             <button type="submit" class="rc-chipbtn rc-chipbtn-on">적용</button>
-            {#if act('link')}<button type="button" class="rc-chipbtn" onclick={removeLink}>링크 해제</button>{/if}
+            {#if linkOn}<button type="button" class="rc-chipbtn" onclick={removeLink}>링크 해제</button>{/if}
           </div>
         </form>
       {:else if sheet === 'alt'}
@@ -2336,7 +2438,7 @@
           <button type="button" class="rc-more-item" onclick={() => { indent(1); sheet = null }}><span class="rc-more-ic">{@render icon('indent')}</span><span>들여쓰기</span></button>
           <button type="button" class="rc-more-item" onclick={() => { indent(-1); sheet = null }}><span class="rc-more-ic">{@render icon('outdent')}</span><span>내어쓰기</span></button>
           <button type="button" class="rc-more-item" onclick={(e) => openSheet('para', e)}><span class="rc-more-ic">{@render icon('para')}</span><span>문단 유형</span></button>
-          <button type="button" class="rc-more-item" class:rc-more-on={act('link')} onclick={(e) => openSheet('link', e)}><span class="rc-more-ic">{@render icon('link')}</span><span>링크</span></button>
+          <button type="button" class="rc-more-item" class:rc-more-on={linkOn} onclick={(e) => openSheet('link', e)}><span class="rc-more-ic">{@render icon('link')}</span><span>링크</span></button>
           <button type="button" class="rc-more-item" onclick={(e) => openSheet('table', e)}><span class="rc-more-ic">{@render icon('table')}</span><span>표</span></button>
           <button type="button" class="rc-more-item" onclick={(e) => openSheet('video', e)}><span class="rc-more-ic">{@render icon('video')}</span><span>동영상</span></button>
           <button type="button" class="rc-more-item" onclick={(e) => openSheet('emoji', e)}><span class="rc-more-ic">{@render icon('emoji')}</span><span>이모지</span></button>

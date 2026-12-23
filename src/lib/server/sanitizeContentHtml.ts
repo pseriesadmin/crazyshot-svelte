@@ -2,6 +2,7 @@ import sanitizeHtml from 'sanitize-html'
 import {
   normalizeImageAlign,
   normalizeImageWidth,
+  safeLinkUrl,
   type ContentBlock,
   type ImageItem,
 } from '$lib/types/content-editor'
@@ -127,6 +128,7 @@ function sanitizeImageItems(items: unknown): ImageItem[] {
       url: it.url.trim(),
       alt: typeof it.alt === 'string' ? it.alt : '',
       ...(it.isHead ? { isHead: true } : {}),
+      ...(safeLinkUrl(it.href) ? { href: safeLinkUrl(it.href) } : {}),
     })
   }
   return out
