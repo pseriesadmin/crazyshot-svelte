@@ -20,7 +20,7 @@ const labels = (body: HTMLElement) => Array.from(body.querySelectorAll('.step-ci
 describe('RentalJourneyStepper — 장바구니 배지', () => {
   it('draft: 맨 앞에 장바구니 배지가 있고 그 배지만 현재 단계(활성)이며 예약대기는 아직 지나지 않은 단계다', () => {
     const body = render('draft')
-    expect(labels(body)).toEqual(['장바구니', '예약대기', '계약완료', '반출중', '대여중', '반납중', '반납완료'])
+    expect(labels(body)).toEqual(['장바구니', '예약대기', '계약완료', '출고중', '대여중', '반납중', '반납완료'])
     const items = Array.from(body.querySelectorAll('.step-item'))
     expect(items[0].classList.contains('active')).toBe(true)
     expect(items.filter((i) => i.classList.contains('active')).length).toBe(1)
@@ -31,7 +31,7 @@ describe('RentalJourneyStepper — 장바구니 배지', () => {
   })
   it('hold(예약신청 이후)에는 장바구니 배지가 없고 기존 단계 흐름 그대로', () => {
     const body = render('hold')
-    expect(labels(body)).toEqual(['예약신청', '계약완료', '반출중', '대여중', '반납중', '반납완료'])
+    expect(labels(body)).toEqual(['예약신청', '계약완료', '출고중', '대여중', '반납중', '반납완료'])
     expect(body.querySelector('.step-item.active .step-circle')?.getAttribute('aria-label')).toBe('예약신청')
   })
 })

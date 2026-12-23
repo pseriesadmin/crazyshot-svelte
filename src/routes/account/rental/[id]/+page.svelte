@@ -20,7 +20,7 @@
   const STATUS_LABEL: Record<string, string> = {
     hold:             '신청대기',
     confirmed:        '계약완료',
-    shipped:          '반출중',
+    shipped:          '출고중',
     in_use:           '대여중',
     return_requested: '반납중',
     returned:         '반납완료',

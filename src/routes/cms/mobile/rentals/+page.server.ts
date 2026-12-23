@@ -1,5 +1,5 @@
 import { requireMenuAccessAction } from '$lib/server/requireMenuAccess'
-import { createClient } from '@supabase/supabase-js'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { SUPABASE_SERVICE_ROLE_KEY } from '$env/static/private'
 import { PUBLIC_SUPABASE_URL } from '$env/static/public'
 import { redirect, fail } from '@sveltejs/kit'
@@ -26,6 +26,26 @@ const DUE_VIEWS = {
 const PAGE_SIZE = 30
 const MAX_COUNT = 600
 
+// 고객을 기다리는 방문 상품(출고중)이 있는 주문 — 목록의 수령 방식 필터는 대표 상품만 보므로, 배송 상품이 대표인 섞인 주문까지 잡으려고 예약에서 직접 찾는다
+async function loadVisitReady(admin: SupabaseClient, listArgs: Record<string, unknown>): Promise<{ rows: RentalListRow[]; error: { message: string } | null }> {
+  const { data: visits, error: visitError } = await admin.from('rental_reservations').select('id').eq('status', 'shipped').eq('pickup_method', 'visit')
+  if (visitError) return { rows: [], error: visitError }
+  const visitIds = (visits ?? []).map((v) => v.id as number)
+  if (visitIds.length === 0) return { rows: [], error: null }
+
+  const { data: own, error: ownError } = await admin.from('order_items').select('order_id').in('reservation_id', visitIds)
+  if (ownError) return { rows: [], error: ownError }
+  const orderIds = [...new Set((own ?? []).map((o) => o.order_id as string | number))]
+  const { data: items, error: itemsError } = orderIds.length > 0
+    ? await admin.from('order_items').select('reservation_id').in('order_id', orderIds)
+    : { data: [], error: null }
+  if (itemsError) return { rows: [], error: itemsError }
+
+  const wanted = new Set([...visitIds, ...(items ?? []).map((i) => i.reservation_id as number)])
+  const { data, error } = await admin.rpc('get_rental_list', { ...listArgs, p_include_statuses: ['shipped'], p_per_page: MAX_COUNT })
+  return { rows: ((data ?? []) as RentalListRow[]).filter((r) => wanted.has(r.reservation_id)), error }
+}
+
 export const load: PageServerLoad = async ({ parent, url }) => {
   const { cmsRole } = await parent()
   if (!cmsRole) throw redirect(303, '/cms/login')
@@ -39,7 +59,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
   const viewParam = url.searchParams.get('view')
   const view = viewParam === 'pickup' || viewParam === 'return' ? viewParam : null
 
-  const { data: rows, error } = await admin.rpc('get_rental_list', {
+  const listArgs = {
     p_status:           status   || null,
     p_search:           search   || null,
     p_date_from:        null,
@@ -49,12 +69,22 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     p_include_statuses: view ? [...DUE_VIEWS[view].statuses] : RENTAL_STATUSES,
     p_group_by_order:   true, // 주문 1건 = 카드 1장(PC 대여현황과 같은 대표 행)
     ...(view ? { p_sort: DUE_VIEWS[view].sort } : {}),
-  })
-
+  }
+  // [수령]에는 출고검수를 마치고 고객을 기다리는 방문 예약(출고중)도 있어야 한다 — 배송 중인 예약은 제외
+  const [main, visitReady] = await Promise.all([
+    admin.rpc('get_rental_list', listArgs),
+    view === 'pickup' ? loadVisitReady(admin, listArgs) : null,
+  ])
+  const error = main.error ?? visitReady?.error ?? null
   if (error) console.error('[cms/mobile/rentals] get_rental_list error:', error.message)
 
-  const rentals: RentalListRow[] = rows ?? []
-  const totalCount = rentals[0]?.total_count ?? 0
+  const mainRows = (main.data ?? []) as RentalListRow[]
+  const visitRows = visitReady?.rows ?? []
+  const dueKey = (r: RentalListRow): string => `${r.rental_start} ${r.pickup_time ?? '24:00'}`
+  const rentals = visitRows.length > 0
+    ? [...mainRows, ...visitRows].sort((a, b) => dueKey(a).localeCompare(dueKey(b))).slice(0, limit)
+    : mainRows
+  const totalCount = (mainRows[0]?.total_count ?? 0) + visitRows.length
   const hasMore = totalCount > limit && limit < MAX_COUNT
 
   // 알림 링크(?selected=)로 연 예약이 이 목록에 없으면(신청대기·취소처럼 목록 대상이 아닌 상태 포함) 그 1건만 가져와 맨 위에 붙인다

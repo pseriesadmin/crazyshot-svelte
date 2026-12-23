@@ -379,4 +379,54 @@ describe('updateOrderStatus 액션 — 주문 단위 단일 처리', () => {
     expect(r.status).toBe(400)
     expect(mockRpc).not.toHaveBeenCalled()
   })
+
+  // 방문·배송이 섞인 주문(2026-12-23) — 방문도 출고중을 거치면서 함께 처리되므로 배송 접수는 배송 상품에만 해야 한다
+  describe.each([
+    ['방문이 먼저', { 1: 'visit', 2: 'crazydelivery' }, 2],
+    ['배송이 먼저', { 1: 'crazydelivery', 2: 'visit' }, 1],
+  ] as [string, Record<number, string>, number][])('OA-24: 섞인 주문 — %s', (_n, methods, deliveryId) => {
+    const name = (id: number) => (id === deliveryId ? '배송상품' : '방문상품')
+    beforeEach(() => {
+      mockIsDhero.mockImplementation(async (_a: unknown, m: string) => m === 'crazydelivery')
+      mockGetReservationForDhero.mockImplementation(async (_a: unknown, id: number) => dheroRes(id, name(id), { pickupMethod: methods[id] }))
+    })
+    const setUnits = (status: string) => { units = [1, 2].map((id) => ({ id, status, pickup_method: methods[id], return_method: 'visit' })) }
+
+    it('출고 등록 — 배송 상품만 접수하고 접수번호도 배송 상품에만 저장한다', async () => {
+      setUnits('confirmed')
+      const r = await run({ reservation_id: '1', status: 'shipped' })
+      expect(r.processed).toEqual([1, 2])
+      expect(mockCreateDelivery).toHaveBeenCalledTimes(1)
+      expect((mockCreateDelivery.mock.calls[0][0] as { productName: string }).productName).toBe('배송상품')
+      expect(rpcCalls('update_reservation_dhero_shipment').map((c) => c[1].p_reservation_id)).toEqual([deliveryId])
+    })
+    it('방문 상품을 이미 전달했으면 늦게 눌린 [수령완료]는 거절한다', async () => {
+      setUnits('shipped')
+      units.find((x) => x.pickup_method === 'visit')!.status = 'in_use'
+      const r = await run({ reservation_id: '1', status: 'in_use', pickup_group: 'visit' })
+      expect(r.status).toBe(400)
+      expect(rpcCalls('update_reservation_status')).toHaveLength(0)
+    })
+    it('다른 상품 정보를 읽지 못하면 그 상품에는 접수번호를 저장하지 않고 알린다', async () => {
+      setUnits('confirmed')
+      mockGetReservationForDhero.mockImplementation(async (_a: unknown, id: number) => (id === 1 ? dheroRes(1, '배송상품', { pickupMethod: 'crazydelivery' }) : null))
+      const r = await run({ reservation_id: '1', status: 'shipped' })
+      expect(rpcCalls('update_reservation_dhero_shipment').map((c) => c[1].p_reservation_id)).toEqual([1])
+      expect(r.dhero_book_failed).toContain('일부 상품')
+    })
+    it('첫 상품의 정보를 읽지 못해도 나머지 배송 상품은 접수하고 알린다', async () => {
+      setUnits('confirmed')
+      mockGetReservationForDhero.mockImplementation(async (_a: unknown, id: number) => (id === 2 ? dheroRes(2, '배송상품', { pickupMethod: 'crazydelivery' }) : null))
+      const r = await run({ reservation_id: '1', status: 'shipped' })
+      expect(rpcCalls('update_reservation_dhero_shipment').map((c) => c[1].p_reservation_id)).toEqual([2])
+      expect(r.dhero_book_failed).toContain('일부 상품')
+    })
+    it('[수령완료] — 방문 상품만 대여중으로 바꾼다', async () => {
+      setUnits('shipped')
+      const r = await run({ reservation_id: '1', status: 'in_use' })
+      expect(r.processed).toEqual([3 - deliveryId])
+      expect((r as { waiting?: number[] }).waiting).toEqual([deliveryId])
+      expect(r.skipped).toBeUndefined()
+    })
+  })
 })

@@ -11,6 +11,7 @@ import { sendReservationLifecyclePush } from '$lib/server/push'
 import { cancelDelivery, DheroApiError } from '$lib/server/dhero'
 import { isDheroBooking } from '$lib/server/dheroOrderUnits'
 import { rpcRetryWithFailSoftLog } from '$lib/server/rpcRetryWithFailSoftLog'
+import { checkOrderCancelLock } from '$lib/server/cancelLockGuard'
 import { findOrderPaymentTransaction } from '$lib/server/findOrderPaymentTransaction'
 
 export const GET: RequestHandler = async ({ params, locals }) => {
@@ -80,6 +81,10 @@ export const PUT: RequestHandler = async ({ params, locals, request }) => {
   if ((rv as { status?: string } | null)?.status === 'cancelled') {
     return json({ error: '이미 취소된 예약입니다.' }, { status: 400 })
   }
+
+  // 환불 전에 주문 전체의 현재 단계를 다시 확인한다(고객 수령 이후는 환불 불가 — 패널 [예약취소]와 같은 기준)
+  const lock = await checkOrderCancelLock(admin, reservationId)
+  if (!lock.ok) return json({ error: lock.message }, { status: lock.status })
 
   // 2. Toss 전액 취소 API (결제 취소는 Toss가 먼저, DB는 RPC에서)
   const tossAuth = 'Basic ' + Buffer.from(`${tossSecretKey}:`).toString('base64')

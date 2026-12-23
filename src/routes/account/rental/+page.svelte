@@ -92,7 +92,7 @@
   const STATUS_LABEL: Record<string, string> = {
     hold:             '신청대기',
     confirmed:        '계약완료',
-    shipped:          '반출중',
+    shipped:          '출고중',
     in_use:           '대여중',
     return_requested: '반납중',
     returned:         '반납완료',
@@ -183,11 +183,13 @@
     }
   }
 
-  // 배송형 배송 당일 09시 이후 취소문의 — 고객 채팅 세션에 '취소 문의' 카드를 남겨 담당자에게 전달한다(2026-10-26)
+  // 배송형 배송 당일 09시 이후·방문 출고중 취소문의 — 고객 채팅 세션에 '취소 문의' 카드를 남겨 담당자에게 전달한다(2026-10-26)
+  let inquiryIsVisit = $state(false)
   function openCancelInquiryModal(rental: MyRental): void {
     cancelPendingId  = rental.id
     cancelErrorMsg   = null
     cancelModalType  = 'I'
+    inquiryIsVisit = rental.pickup_method === 'visit'
   }
 
   async function confirmCancelInquiry(): Promise<void> {
@@ -511,7 +513,7 @@
         <div class="cancel-modal-top">
           <div class="cancel-modal-icon" aria-hidden="true">⚠️</div>
           <p class="cancel-modal-title">취소를 문의하시겠어요?</p>
-          <p class="cancel-modal-sub">배송 당일 오전 9시가 지나 바로 취소할 수 없어요.<br>담당자에게 취소 문의가 전달되고, 채팅으로 안내드려요.</p>
+          <p class="cancel-modal-sub">{inquiryIsVisit ? '지금은' : '배송 당일 오전 9시가 지나'} 바로 취소할 수 없어요.<br>담당자에게 취소 문의가 전달되고, 채팅으로 안내드려요.</p>
         </div>
         <div class="cancel-modal-bottom">
           {#if cancelErrorMsg}

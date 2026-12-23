@@ -68,7 +68,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     .from('rental_reservations')
     .select(`
       id, product_id, reservation_code, status, start_date, end_date, pickup_method, return_method,
-      payment_confirmed_at, tracking_number,
+      payment_confirmed_at, tracking_number, dhero_synced_at, dhero_status, dhero_status_code,
       products!rental_reservations_product_id_fkey(name, product_code, category, image_urls, parent_product_id)
     `)
     .in('id', siblingIds)
@@ -99,6 +99,10 @@ export const GET: RequestHandler = async ({ params, locals }) => {
       // 결제확인됐거나 운송장이 등록된 상태일 수 있어, 앵커(row) 기준 게이트만으로는 부족함.
       paymentConfirmedAt: r.payment_confirmed_at as string | null,
       trackingNumber:     r.tracking_number as string | null,
+      // 섞인 주문에서 남은 배송 상품이 두발히어로 자동 전환 대상인지 판정용
+      dheroSyncedAt:      r.dhero_synced_at as string | null,
+      dheroStatus:        r.dhero_status as string | null,
+      dheroStatusCode:    r.dhero_status_code as number | null,
       productName:       product?.name ?? '상품',
       productCode:       product?.product_code ?? null,
       productCategory:   product?.category ?? null,

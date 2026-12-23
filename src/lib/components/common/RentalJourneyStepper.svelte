@@ -26,7 +26,7 @@
     { status: 'hold',             label: '예약신청' },
     { status: 'contract_sent',    label: '계약발송' }, // 전자계약서 발행·발송 단계 — steps 에 명시해야만 표시(예약현황 패널에서 발송된 건만)
     { status: 'confirmed',        label: '계약완료' },
-    { status: 'shipped',          label: '반출중' },
+    { status: 'shipped',          label: '출고중' },
     { status: 'in_use',           label: '대여중' },
     { status: 'return_requested', label: '반납중' },
     { status: 'returned',         label: '반납완료' },

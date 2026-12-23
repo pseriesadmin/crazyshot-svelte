@@ -130,7 +130,13 @@ export async function runDheroAutoBook(admin: AdminClient, nowMs: number = Date.
       // 이미 살아 있는 접수가 있으면(취소된 접수는 제외) 다시 접수하지 않는다 — 중복 접수 방지
       // 조회된 행은 송장이 비어 있었는데 같은 주문 다른 상품에 접수번호가 있는 드문 경우 — 조용히 넘기지 않고 실패로 알려 관리자가 확인하게 한다
       if (liveDheroBookings(all).length > 0) throw new Error('같은 주문의 다른 상품에 이미 접수번호가 있어 자동 접수를 건너뛰었습니다. 접수 상태를 확인해 주세요.')
-      const units = all.filter((r) => r.status === 'confirmed')
+      // 같은 주문의 방문 등 연동하지 않는 상품은 접수·출고에서 뺀다(방문은 출고검수 등록확인으로 따로 출고한다)
+      const units: DheroReservationInfo[] = []
+      for (const r of all) {
+        const m = r.pickupMethod ?? ''
+        if (!switchCache.has(m)) switchCache.set(m, await isDheroIntegrationMethod(admin, m))
+        if (r.status === 'confirmed' && switchCache.get(m)) units.push(r)
+      }
       if (units.length === 0) continue
 
       await bookOrder(admin, units)

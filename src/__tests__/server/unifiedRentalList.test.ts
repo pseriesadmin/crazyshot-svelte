@@ -12,10 +12,10 @@ describe('예약·대여현황 통합 — /cms/rentals 한 화면', () => {
     for (const a of ['approveReservation', 'updateStatus', 'changeReservation']) expect(s).toContain(`${a}:`)
   })
 
-  it('통합 화면 칩 = 임시예약·신청대기·계약대기·계약완료·배송중·대여중·반납중·검수·완료·취소·환불·CS(전체 칩 없음), 탭 메뉴(예약현황/대여현황) 없음', () => {
+  it('통합 화면 칩 = 임시예약·신청대기·계약대기·계약완료·출고중·대여중·반납중·검수·완료·취소·환불·CS(전체 칩 없음), 탭 메뉴(예약현황/대여현황) 없음', () => {
     const v = read('src/routes/cms/rentals/+page.svelte')
     const labels = [...v.matchAll(/\{ label: '([^']+)',\s+value: '([^']*)'/g)].map((m) => m[1])
-    expect(labels).toEqual(['임시예약', '신청대기', '계약대기', '계약완료', '배송중', '대여중', '반납중', '검수', '완료', '취소·환불·CS'])
+    expect(labels).toEqual(['임시예약', '신청대기', '계약대기', '계약완료', '출고중', '대여중', '반납중', '검수', '완료', '취소·환불·CS'])
     expect(v).not.toContain('ReservationRentalTabBar')
     expect(v).toContain("hold', contractPending: true")
   })

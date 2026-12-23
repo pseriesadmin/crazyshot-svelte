@@ -73,6 +73,9 @@ export async function maybeAutoAdvanceOnDheroDelivered(
     const freshPickup = (fr.pickup_method as string | null) ?? pickupMethod
     const freshReturn = (fr.return_method as string | null) ?? returnMethod
 
+    // 방문 상품은 고객이 받을 때 [수령완료]로만 넘긴다 — 섞인 주문에서 배송 접수번호를 함께 받았어도 배송완료를 따라가지 않는다
+    if (direction === 'pickup' && freshPickup === 'visit') return
+
     const newStatus = nextStatus(currentStatus, freshPickup, freshReturn)
     if (!newStatus) return
 

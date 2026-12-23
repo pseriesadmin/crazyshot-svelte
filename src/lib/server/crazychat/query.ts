@@ -160,7 +160,7 @@ const STAGE: Record<string, { name: string; hint?: string }> = {
   pending: { name: '예약 접수' },
   hold: { name: '예약 신청 접수', hint: '담당자가 확인한 뒤 계약서·서류·결제 링크를 보내 드려요.' },
   confirmed: { name: '계약 완료' },
-  shipped: { name: '장비 반출 중' },
+  shipped: { name: '장비 출고 중' },
   in_use: { name: '대여 중' },
   damage_claimed: { name: '담당자 확인 중' },
   return_requested: { name: '반납 접수' },

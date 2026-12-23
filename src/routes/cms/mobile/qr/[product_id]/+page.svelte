@@ -10,7 +10,7 @@
   // 상태 레이블
   const STATUS_LABEL: Record<string, string> = {
     confirmed:        '계약완료',
-    shipped:          '반출중',
+    shipped:          '출고중',
     in_use:           '대여중',
     return_requested: '반납중',
     returned:         '반납완료',
@@ -91,6 +91,7 @@
               pickupMethod: rsv.pickup_method,
               startDate: rsv.start_date,
               reservationCode: rsv.reservation_code,
+              notifiesCustomer: rsv.pickup_method !== 'visit',
             })
             if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }
             submitting = true

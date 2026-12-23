@@ -74,7 +74,7 @@
   interface Stage { key: string; label: string; value: number; href: string }
   const stages = $derived<Stage[]>([
     { key: 'confirmed', label: '계약완료', value: c.confirmed, href: '/cms/mobile/rentals?status=confirmed' },
-    { key: 'shipped', label: '반출중', value: c.shipped, href: '/cms/mobile/rentals?status=shipped' },
+    { key: 'shipped', label: '출고중', value: c.shipped, href: '/cms/mobile/rentals?status=shipped' },
     { key: 'inuse', label: '대여중', value: c.inUse, href: '/cms/mobile/rentals?status=in_use' },
     { key: 'returning', label: '반납중', value: c.returning, href: '/cms/mobile/rentals' },
   ])

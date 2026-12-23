@@ -64,8 +64,10 @@ vi.mock('$lib/server/awardRentalCompletePoints', () => ({
 function makeAdmin({
   freshStatus = 'shipped' as string | null,  // DB 재확인 시 반환할 status
   rpcOk = true,
+  freshPickup = 'crazydelivery',
 }: {
   freshStatus?: string | null
+  freshPickup?: string
   rpcOk?: boolean
 } = {}) {
   const mockRpc = vi.fn()
@@ -87,7 +89,7 @@ function makeAdmin({
     eq: vi.fn().mockReturnThis(),
     maybeSingle: vi.fn().mockResolvedValue({
       data: freshStatus !== null
-        ? { status: freshStatus, pickup_method: 'crazydelivery', return_method: 'crazydelivery' }
+        ? { status: freshStatus, pickup_method: freshPickup, return_method: 'crazydelivery' }
         : null,
       error: null,
     }),
@@ -128,6 +130,13 @@ describe('maybeAutoAdvanceOnDheroDelivered', () => {
       p_reservation_id: 200,
       p_notify_type: 'rental_confirm',
     }))
+  })
+
+  it('방문 수령 상품은 배송완료로 대여중이 되지 않는다 — 섞인 주문에서 접수번호를 함께 받은 경우', async () => {
+    const admin = makeAdmin({ freshPickup: 'visit' })
+    const { maybeAutoAdvanceOnDheroDelivered } = await import('$lib/server/dheroAutoAdvance')
+    await maybeAutoAdvanceOnDheroDelivered(admin, 210, 'pickup', 5, 'visit', null, 'shipped')
+    expect(admin._mockRpc).not.toHaveBeenCalled()
   })
 
   it('케이스 3 — EC-1: currentStatus가 이미 in_use → 스킵 (멱등)', async () => {

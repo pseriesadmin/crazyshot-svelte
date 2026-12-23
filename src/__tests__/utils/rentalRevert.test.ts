@@ -9,8 +9,8 @@ describe('revertTarget — 되돌리기 허용표', () => {
     expect(revertTarget('return_requested', 'visit')).toBe('in_use')
     expect(revertTarget('return_requested', 'delivery')).toBe('in_use')
   })
-  it('대여중: 방문 수령은 계약완료, 그 외는 반출중', () => {
-    expect(revertTarget('in_use', 'visit')).toBe('confirmed')
+  it('대여중은 수령 방식과 무관하게 출고중으로(한 단계씩)', () => {
+    expect(revertTarget('in_use', 'visit')).toBe('shipped')
     expect(revertTarget('in_use', 'delivery')).toBe('shipped')
     expect(revertTarget('in_use', null)).toBe('shipped')
   })
@@ -24,8 +24,8 @@ describe('revertTarget — 되돌리기 허용표', () => {
   })
   it('버튼 이름이 목적지와 맞다', () => {
     expect(revertLabel('return_requested')).toBe('대여중 되돌림')
-    expect(revertLabel('in_use', 'delivery')).toBe('반출중으로 되돌리기')
-    expect(revertLabel('in_use', 'visit')).toBe('계약완료 되돌림')
+    expect(revertLabel('in_use', 'delivery')).toBe('출고중으로 되돌리기')
+    expect(revertLabel('in_use', 'visit')).toBe('출고중으로 되돌리기')
     expect(revertLabel('shipped')).toBe('')
   })
 })

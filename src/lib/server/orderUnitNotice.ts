@@ -20,13 +20,24 @@ const DEAD = new Set(['cancelled', 'expired'])
 
 type OrderUnitRow = { id: number; status: string; pickup_method: string | null; return_method: string | null }
 
-/** 방문 수령 장비는 반출 안내 없이, 방문 반납 장비는 반납 안내 없이 다음 단계로 간다 — 그런 장비는 '이미 안내됨'이 아니다 */
+/** 방문 수령 장비는 출고중을 거쳐도 반출 안내 없이, 방문 반납 장비는 반납 안내 없이 다음 단계로 간다 — 그런 장비는 '이미 안내됨'이 아니다 */
 function wasNotified(u: OrderUnitRow, stage: string): boolean {
   if (!(REACHED[stage] ?? []).includes(u.status)) return false
-  if (u.status === stage) return true
   if (stage === 'shipped') return u.pickup_method !== 'visit'
+  if (u.status === stage) return true
   if (stage === 'return_requested') return u.return_method !== 'visit'
   return true
+}
+
+/** 방문 수령은 출고중이 돼도 '발송됐어요 · 운송장' 안내를 보내지 않는다(출고검수 카드가 대신 간다, 2026-12-23). 확인할 수 없으면 보내는 쪽 */
+export async function skipsShipmentNotice(admin: SupabaseClient, reservationId: number, newStatus: string): Promise<boolean> {
+  if (newStatus !== 'shipped') return false
+  try {
+    return (await listUnits(admin, [reservationId]))[0]?.pickup_method === 'visit'
+  } catch (err) {
+    console.error('[order-notice] 수령 방식 확인 실패:', err)
+    return false
+  }
 }
 
 export function orderUnitLabel(name: string, unitCount: number): string | undefined {
@@ -65,9 +76,10 @@ export async function planOrderStageNotice(
 ): Promise<{ send: boolean; label?: string }> {
   try {
     const ids = await listOrderReservationIds(admin, reservationId)
-    if (ids.length <= 1) return { send: true }
+    if (ids.length <= 1) return { send: !(await skipsShipmentNotice(admin, reservationId, newStatus)) }
     const units = await listUnits(admin, ids)
     const current = new Set([reservationId, ...justChangedIds])
+    if (newStatus === 'shipped' && units.filter((u) => current.has(u.id)).every((u) => u.pickup_method === 'visit')) return { send: false }
     if (units.some((u) => !current.has(u.id) && wasNotified(u, newStatus))) return { send: false }
     const label = await orderProductLabel(admin, reservationId, units.filter((u) => !DEAD.has(u.status)).length)
     return label ? { send: true, label } : { send: true }

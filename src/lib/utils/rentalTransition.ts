@@ -2,9 +2,8 @@
 // RentalDetailPanel.svelte(/cms/rentals, /cms/reservation)와
 // cms/mobile/qr/[product_id](모바일 QR 반출납)이 동일 로직을 공유한다.
 
-export function nextStatus(s: string, pickupMethod?: string | null, returnMethod?: string | null): string | null {
-  // 방문 수령: 어드민이 현장 확인 → shipped 단계 스킵, confirmed → in_use 직접 전환
-  if (s === 'confirmed' && pickupMethod === 'visit') return 'in_use'
+// 수령은 방식과 무관하게 출고중(shipped)을 거친다 — 방문 수령도 출고검수로 미리 준비해 두고 고객이 받으면 대여중(2026-12-23, Migration #936)
+export function nextStatus(s: string, _pickupMethod?: string | null, returnMethod?: string | null): string | null {
   // 방문 반납: 어드민이 현장 반납 확인 → return_requested 단계 스킵, in_use → returned 직접 전환
   if (s === 'in_use' && returnMethod === 'visit') return 'returned'
   const map: Record<string, string> = {
@@ -22,7 +21,7 @@ export function nextLabel(s: string, pickupMethod?: string | null, returnMethod?
     return pickupMethod === 'visit' ? '방문 출고 처리' : '배송 출고 등록'
   }
   if (s === 'shipped') {
-    return pickupMethod === 'visit' ? '방문수령 확인' : '배송완료 확인'
+    return pickupMethod === 'visit' ? '수령완료' : '배송완료 확인'
   }
   if (s === 'in_use') {
     // 방문 반납: 현장 즉시 반납완료 처리 / 택배·퀵: 고객 채팅 반납접수 후 처리
@@ -37,7 +36,12 @@ export function nextLabel(s: string, pickupMethod?: string | null, returnMethod?
   return '다음 단계'
 }
 
-// 출고(계약완료 → 배송중/대여중) 버튼을 누르기 전에 띄우는 확인창 문구. 출고가 아니면 null(확인창 없음).
+/** 아직 나가지 않은 상품 — 출고검수 사진이 있어야 출고할 수 있다(2026-12-23, Stephen 지시). 취소·만료됐거나 QR 등으로 먼저 나간 상품은 제외 */
+export function needsReleasePhoto(status: string): boolean {
+  return status === 'pending' || status === 'hold' || status === 'confirmed'
+}
+
+// 출고(계약완료 → 출고중) 버튼을 누르기 전에 띄우는 확인창 문구. 출고가 아니면 null(확인창 없음).
 // 확인창 없이 한 번 눌러 대여일 이틀 전에 출고되고 고객 알림까지 나간 일(2026-12-22)의 재발 방지.
 export function releaseConfirmMessage(
   target: {
@@ -46,6 +50,8 @@ export function releaseConfirmMessage(
     startDate?: string | null
     reservationCode?: string | null
     itemCount?: number | null
+    /** 고객 안내 없이 출고되는 경로(방문 수령 QR 스캔)면 false */
+    notifiesCustomer?: boolean
   },
   now: Date = new Date(),
 ): string | null {
@@ -63,6 +69,6 @@ export function releaseConfirmMessage(
     lines.push('', `⚠️ 대여 시작일(${start}) ${days}일 전입니다.`)
   }
 
-  lines.push('', '진행하면 고객에게 알림이 발송됩니다.')
+  if (target.notifiesCustomer !== false) lines.push('', '진행하면 고객에게 알림이 발송됩니다.')
   return lines.join('\n')
 }

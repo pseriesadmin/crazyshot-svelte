@@ -121,6 +121,11 @@ describe('POST /api/checkout/cancel-inquiry', () => {
     expect((await call()).status).toBe(200)
     expect(world.inserted).toHaveLength(1)
   })
+  it('CI-5b 방문 출고중(고객 수령 전)도 문의 접수', async () => {
+    world.reservation = resv({ status: 'shipped', pickup_method: 'visit', tracking_number: null })
+    expect((await call()).status).toBe(200)
+    expect(world.inserted).toHaveLength(1)
+  })
   it('CI-6 배송 당일 09시 전(free) → 409 use_cancel, 카드 미발송', async () => {
     vi.setSystemTime(kst(2026, 10, 29, 8, 30))
     const res = await call()

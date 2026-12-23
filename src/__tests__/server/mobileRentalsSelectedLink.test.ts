@@ -1,7 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const rpc = vi.fn()
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc }) }))
+// 방문·출고중 예약과 그 주문에 묶인 예약
+let visitShipped: number[] = []
+let orderItems: { order_id: number; reservation_id: number }[] = []
+function table(name: string) {
+  const f: [string, unknown][] = []
+  const b: Record<string, unknown> = {}
+  b.select = () => b
+  b.eq = (k: string, v: unknown) => { f.push([k, v]); return b }
+  b.in = (k: string, v: unknown) => { f.push([k, v]); return b }
+  b.then = (ok: (v: unknown) => unknown) => {
+    if (name === 'rental_reservations') return Promise.resolve({ data: visitShipped.map((id) => ({ id })), error: null }).then(ok)
+    const [k, v] = f[0] as ['order_id' | 'reservation_id', number[]]
+    return Promise.resolve({ data: orderItems.filter((o) => v.includes(o[k])), error: null }).then(ok)
+  }
+  return b
+}
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc, from: (t: string) => table(t) }) }))
 vi.mock('$env/static/private', () => ({ SUPABASE_SERVICE_ROLE_KEY: 'test' }))
 vi.mock('$env/static/public', () => ({ PUBLIC_SUPABASE_URL: 'http://test.local' }))
 vi.mock('$lib/server/rentalDaysLabel', () => ({ attachRentalDaysLabel: vi.fn() }))
@@ -52,6 +68,8 @@ describe('모바일 대여목록 — 알림 링크(?selected=)로 연 예약', (
 
 describe('모바일 대여목록 — 수령·반납 정렬 버튼(?view=)', () => {
   beforeEach(() => {
+    visitShipped = []
+    orderItems = []
     rpc.mockReset()
     rpc.mockResolvedValue({ data: [listRow], error: null })
   })
@@ -63,6 +81,27 @@ describe('모바일 대여목록 — 수령·반납 정렬 버튼(?view=)', () =
     const r = await run(`?view=${view}`)
     expect(rpc.mock.calls[0][1]).toMatchObject({ p_include_statuses: statuses, p_sort: sort })
     expect(r.view).toBe(view)
+  })
+
+  it('수령 — 출고검수를 마치고 고객을 기다리는 방문 예약도 예정일시 순으로 섞어 보여준다', async () => {
+    const row = (id: number, day: string, time: string | null, total: number) => ({ reservation_id: id, rental_start: day, pickup_time: time, total_count: total })
+    // 3 = 방문 단건 / 4 = 배송이 대표이고 방문(5)이 섞인 주문 / 6 = 배송만
+    visitShipped = [3, 5]
+    orderItems = [{ order_id: 9, reservation_id: 4 }, { order_id: 9, reservation_id: 5 }]
+    rpc.mockImplementation(async (_f: string, a: Record<string, unknown>) => ({
+      data: (a.p_include_statuses as string[])[0] === 'shipped'
+        ? [row(3, '2026-12-24', '09:00', 3), row(4, '2026-12-24', '11:00', 3), row(6, '2026-12-24', '12:00', 3)]
+        : [row(1, '2026-12-23', '10:00', 2), row(2, '2026-12-25', '10:00', 2)],
+      error: null,
+    }))
+    const r = await run('?view=pickup')
+    expect(r.rentals.map((x) => x.reservation_id)).toEqual([1, 3, 4, 2])
+    expect(r.totalCount).toBe(4)
+  })
+
+  it('반납 보기는 한 번만 조회한다', async () => {
+    await run('?view=return')
+    expect(rpc).toHaveBeenCalledTimes(1)
   })
 
   it('버튼을 안 고르면 기존 목록 그대로다(정렬 인자 없음)', async () => {

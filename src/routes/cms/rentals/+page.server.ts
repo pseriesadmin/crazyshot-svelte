@@ -102,7 +102,9 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     const row = ((one ?? []) as RentalListRow[])[0]
     if (row) {
       let chip = 'completed' // 파손신고 등 그 밖의 종결 상태는 '완료' 칩
-      const own = row.own_status ?? row.status
+      // 출고 단계의 주문은 목록과 같은 주문 상태(가장 덜 진행된 상품)로 칩을 정한다 — 여러 상품 중 일부만 출고되면 주문은 아직 '계약완료' 목록에 있다(2026-12-23)
+      const moving = ['confirmed', 'shipped', 'in_use']
+      const own = row.own_status && !(moving.includes(row.own_status) && moving.includes(row.status)) ? row.own_status : row.status
       if (own === 'draft') chip = 'draft'
       else if (own === 'hold') chip = 'hold'
       else if (own === 'cancelled' || own === 'expired') chip = 'cancelled_refunded'
@@ -154,7 +156,7 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     rentals = stage.rentals
     totalCount = stage.totalCount
   } else {
-    const { data: rows, error } = await admin.rpc('get_rental_list', {
+    const listArgs = {
       p_status:           isCancelledView ? null : isInspectionView ? 'returned' : (isReturningView || status === 'completed') ? null : (status || null),
       // '대여중' 칩은 반납 일시가 지나 '반납중' 칩으로 옮겨간 예약을 뺀다(Migration #735 in_use_pending)
       p_inspection_scope: isInspectionView ? 'issue' : (isReturningView ? 'returning' : (status === 'in_use' ? 'in_use_pending' : null)),
@@ -168,13 +170,23 @@ export const load: PageServerLoad = async ({ parent, url }) => {
       // 장바구니 다중 상품 = 하나의 코드품번·하나의 행(주문 단위 대표 행, Migration 618)
       p_group_by_order:   true,
       ...sortArgs,
-    })
+    }
+    const { data: rows, error } = await admin.rpc('get_rental_list', listArgs)
     if (error) console.error('[cms/rentals] get_rental_list error:', error.message)
     rentals = (rows ?? []) as RentalListRow[]
     // 총 건수·페이지 수는 취소중 행을 앞에 붙이기 "전"의 원 목록 기준으로 확정한다 — 취소중 행은
     // get_rental_list(p_reservation_id)로 1건씩 가져와 그 행의 total_count가 항상 1이라, 붙인 뒤 계산하면
     // "총 N건"과 페이지 수가 틀어진다(QA B-1).
     totalCount = rentals[0]?.total_count ?? 0
+
+    // 출고검수 등록확인으로 방금 옮겨온 예약이 1페이지(30건)에 없으면 같은 조건으로 그 행만 가져와 맨 위에 붙인다(2026-12-23) —
+    // 목록에 없으면 패널이 열리자마자 닫히므로. 조건(칩·검색·필터)에 맞지 않는 예약은 붙지 않는다.
+    if (page === 1 && selectedId != null && (isReturningView || ['confirmed', 'shipped', 'in_use'].includes(status)) && !rentals.some(r => r.reservation_id === selectedId)) {
+      const { data: selOne, error: selErr } = await admin.rpc('get_rental_list', { ...listArgs, p_per_page: 1, p_reservation_id: selectedId })
+      if (selErr) console.error('[cms/rentals] 선택 예약 조회 실패:', selErr.message)
+      const one = ((selOne ?? []) as RentalListRow[])[0]
+      if (one) rentals.unshift(one)
+    }
   }
 
   // 링크로 연 예약이 이 페이지(1페이지 30건)에 없으면(취소 건이 많아 다음 페이지에 있는 경우) 그 행만 따로 가져와 맨 위에 붙인다 —
@@ -252,9 +264,10 @@ export const load: PageServerLoad = async ({ parent, url }) => {
     for (const r of rentals) r.status_changed_at = chgMap.get(r.reservation_id) ?? null
   }
   // 취소대기·사전접수 상단 고정은 유지(CSV 미언급, Stephen 확정). 반납 진행 단계순은 '반납 진행 단계순' 정렬을 고른 때만(기본은 전환 최신순).
+  // '취소' 칩은 예외(2026-12-23, Stephen 지시): 방금 취소한 건이 맨 위에 와야 하므로 취소 확인 대기 건도 취소된 순서 그대로 둔다(배지는 유지).
   // 배열 정렬은 안정 정렬이라 위 조건이 같은 행은 DB 정렬 순서가 그대로 남는다.
   rentals.sort((a, b) =>
-    (Number(!!b.cancel_pending) - Number(!!a.cancel_pending)) ||
+    (isCancelledView ? 0 : Number(!!b.cancel_pending) - Number(!!a.cancel_pending)) ||
     (isReturningView && sortOpt?.returnStage ? (RETURN_STAGE_RANK[a.return_stage ?? 'registered'] ?? 3) - (RETURN_STAGE_RANK[b.return_stage ?? 'registered'] ?? 3) : 0) ||
     (isInspectionView ? Number(!!b.prior_issue) - Number(!!a.prior_issue) : 0))
   await attachRentalDaysLabel(admin, rentals)

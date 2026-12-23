@@ -1,17 +1,16 @@
-// 대여현황 단계 되돌리기 규칙 (Migration #799 revert_reservation_status 와 같은 허용표 — 함께 바꾼다)
-// 반납중 → 대여중 / 대여중 → 반출중(배송형) · 계약완료(방문 수령). 반출중 이전·반납완료 이후는 되돌리지 않는다.
+// 대여현황 단계 되돌리기 규칙 (Migration #799·#936 revert_reservation_status 와 같은 허용표 — 함께 바꾼다)
+// 반납중 → 대여중 / 대여중 → 출고중(수령 방식 무관, #936). 출고중 이전·반납완료 이후는 되돌리지 않는다.
 
-export function revertTarget(status: string, pickupMethod?: string | null): string | null {
+export function revertTarget(status: string, _pickupMethod?: string | null): string | null {
   if (status === 'return_requested') return 'in_use'
-  if (status === 'in_use') return pickupMethod === 'visit' ? 'confirmed' : 'shipped'
+  if (status === 'in_use') return 'shipped'
   return null
 }
 
 export function revertLabel(status: string, pickupMethod?: string | null): string {
   const target = revertTarget(status, pickupMethod)
   if (target === 'in_use') return '대여중 되돌림'
-  if (target === 'shipped') return '반출중으로 되돌리기'
-  if (target === 'confirmed') return '계약완료 되돌림'
+  if (target === 'shipped') return '출고중으로 되돌리기'
   return ''
 }
 

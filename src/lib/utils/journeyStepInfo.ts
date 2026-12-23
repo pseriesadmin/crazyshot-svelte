@@ -13,6 +13,7 @@ export interface JourneyInfoInput {
   return_time?: string | null
   tracking_number?: string | null
   courier_code?: string | null
+  pickup_method?: string | null
 }
 
 const ORDER: JourneyDetailKey[] = ['hold', 'confirmed', 'shipped', 'in_use', 'return_requested', 'returned']
@@ -55,7 +56,7 @@ export function buildJourneyStepDetails(r: JourneyInfoInput): Partial<Record<Jou
     const tracking = formatTrackingLines(r.courier_code, r.tracking_number)
     out.shipped = tracking.length > 0
       ? ['배송이 시작되었어요.', ...tracking]
-      : ['대여 장비를 준비·전달하고 있어요.', '운송장이 등록되면 채팅으로 알려드려요.']
+      : ['대여 장비를 준비·전달하고 있어요.', ...(r.pickup_method === 'visit' ? [] : ['운송장이 등록되면 채팅으로 알려드려요.'])]
   } else {
     out.shipped = NOT_YET
   }

@@ -82,9 +82,9 @@ describe('resolveRentalFilter — 필터 검증·변환', () => {
     expect(resolveRentalFilter('in_use', 'crazydelivery').return).toEqual(['crazydelivery'])
     expect(resolveRentalFilter('returning', 'quick').pickup).toBeNull()
   })
-  it('배송중 출고 옵션은 크레이지배송·퀵서비스만(방문 없음)', () => {
-    expect(RENTAL_TAB_CONFIG.shipped.filter?.options.map((o) => o.value)).toEqual(['crazydelivery', 'quick'])
-    expect(resolveRentalFilter('shipped', 'visit').selected).toEqual([])
+  it('출고중에도 방문픽업 필터가 있다 — 방문 수령도 출고중을 거친다(2026-12-23)', () => {
+    expect(RENTAL_TAB_CONFIG.shipped.filter?.options.map((o) => o.value)).toEqual(['crazydelivery', 'visit', 'quick'])
+    expect(resolveRentalFilter('shipped', 'visit').selected).toEqual(['visit'])
   })
   it('계약대기 결제 상태는 단일 선택', () => {
     const r = resolveRentalFilter('contract_pending', 'signed,paying')

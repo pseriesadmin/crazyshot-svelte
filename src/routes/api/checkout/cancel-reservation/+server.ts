@@ -104,6 +104,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     startDate: reservation.start_date,
     rule: ruleFromMethodRow(methodRow),
     isDeliveryType: methodRow?.is_delivery_type === true,
+    isVisitPickup: reservation.pickup_method === 'visit',
     nowMs,
   })
   const siblingKinds = orderId != null && ownKind === 'free' && reservation.status === 'confirmed'
@@ -113,7 +114,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
 
   if (cancelKind !== 'free') {
     const error = cancelKind === 'inquiry'
-      ? '배송 당일 오전 9시가 지나 바로 취소할 수 없습니다.\n[취소문의]로 담당자에게 문의해주세요.'
+      ? `${reservation.pickup_method === 'visit' ? '지금은' : '배송 당일 오전 9시가 지나'} 바로 취소할 수 없습니다.\n[취소문의]로 담당자에게 문의해주세요.`
       : cancelKind === 'after_start'
       ? '대여가 시작된 예약은 바로 취소할 수 없습니다.\n고객센터 채팅으로 문의해주세요.'
       : cancelKind === 'after_deadline'
