@@ -1,7 +1,7 @@
 {
   "kit": "guard-kit",
   "version": "1.8.0",
-  "baseCommit": "f464ca0f",
+  "baseCommit": "507d82d7",
   "files": [
     {
       "path": "001_security_guard.sql",
@@ -183,7 +183,7 @@
       "group": "cms",
       "target": "files",
       "source": "src/lib/components/cms/SecurityConsole.svelte",
-      "sha256": "db8a81eb05b957e6b429fe80cca0d1ac7abf48cc7cec6eec66c24089bdf85282"
+      "sha256": "fa7df7056b80f76c84b2aa5c10e198080c81e2b3df0400cf2316c628ffa8bd21"
     },
     {
       "path": "src/lib/server/guard/alert.ts",
