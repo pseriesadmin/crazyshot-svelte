@@ -198,6 +198,7 @@
             {#snippet incidentHead()}
               <b class="ip">{i.ip}</b>
               <span class="badge {i.level === 'high' ? 'badge-error' : 'badge-warn'}">{i.level === 'high' ? '위험' : '주의'}</span>
+              {#if !isOpen(i.ip)}<span class="brief">{i.what}</span>{/if}
               <span class="when">{fmt(i.lastAt)}</span>
             {/snippet}
             {@render cardHead(i.ip, incidentHead, i.level === 'high' ? 'error' : 'warn')}
@@ -360,7 +361,7 @@
   .card.tone-quiet:not(.card-open) { background: var(--cs-lilac); }
   .card:not(.card-open) .card-head { background: transparent; }
   /* 폭이 좁아 아래 줄로 내려가도 오른쪽에 붙는다 */
-  .card:not(.card-open) .acts { margin-left: auto; padding: 7px 18px 7px 0; }
+  .card:not(.card-open) .acts { margin-left: auto; gap: 12px; padding: 10px 20px 10px 12px; }
   /* 접힌 줄의 버튼은 폭을 줄인다(좌우 여백 20px → 12px, 가로폭 약 20% 축소) */
   .card:not(.card-open) .btn { padding: 0 12px; }
   .card:not(.card-open) .btn-quiet { background: var(--cs-white); }
@@ -400,6 +401,8 @@
   }
   .close-btn:hover { background: rgba(255,53,53,0.08); color: var(--cs-red-badge); }
   .ip { font: var(--text-pc-body-14); color: var(--cs-text); overflow-wrap: anywhere; }
+  /* 접힌 줄의 한 줄 요약(무슨 일) — 남는 폭만 쓰고 넘치면 말줄임 */
+  .brief { flex: 1 1 0; min-width: 0; margin-left: 8px; font: var(--text-pc-script-12); color: var(--cs-text-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .when { margin-left: auto; font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; }
   .facts { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 8px; margin: 10px 18px 0; }
   .facts dt { font: var(--text-pc-script-12); color: var(--cs-text-mid); }
