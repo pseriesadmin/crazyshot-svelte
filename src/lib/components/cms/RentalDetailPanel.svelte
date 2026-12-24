@@ -51,6 +51,7 @@
   import { dheroJourneyStage } from '$lib/utils/dheroJourneyStage'
   import ReservationProductFinderModal from '$lib/components/cms/ReservationProductFinderModal.svelte'
   import type { FinderSelectedProduct } from '$lib/components/cms/ReservationProductFinderModal.svelte'
+  import ReleaseConfirmModal from '$lib/components/cms/ReleaseConfirmModal.svelte'
   import CancelReasonModal from '$lib/components/cms/CancelReasonModal.svelte'
   import SuggestPicker from '$lib/components/common/SuggestPicker.svelte'
   import { CANCEL_REASON_OPTIONS, CANCEL_REASON_NOTE_MAX } from '$lib/utils/cancelReason'
@@ -970,7 +971,7 @@
   // ── 출고검수 카드(Migration #923, 2026-12-18) — 수령 전 관리자가 상품 사진을 무제한 등록 → '등록확인' 체크 시 고객 채팅으로 '대여상품 출고검수' 카드 전달.
   // 반납검수의 '등록확인'(return)과 같은 표에 짝으로 기록한다.
   // 검수 묶음(사진+체크리스트 한 칸)은 제목 오른쪽 [＋]로 늘려 상품별로 등록하고, 등록확인은 묶음 전체에 한 번만 한다(2026-12-23, Stephen 지시).
-  interface ReleaseMedia { path: string; name: string; url: string | null; block: number }
+  interface ReleaseMedia { path: string; name: string; url: string | null; block: number; uploaded_at?: string | null }
   let relMedia     = $state<ReleaseMedia[]>([])
   let relConfirmed = $state<string | null>(null)
   let relBlocks    = $state<number[]>([])                 // 화면에 연 묶음 번호 — 비어 있으면 첫 묶음 하나
@@ -1054,8 +1055,31 @@
       csToast.error(`출고검수 사진이 없는 상품이 있습니다: ${missing.map((u) => relUnitName(u.reservationId)).join(', ')}`)
       return
     }
+    // 처음 전달할 때는 보낼 사진을 먼저 보여준다(2026-12-24, 시험 사진 오발송 재발 방지). 이미 전달한 건의 재시도는 카드가 다시 나가지 않는다.
+    if (!relConfirmed && relMedia.length > 0) { relConfirmFor = row.reservation_id; return }
+    proceedRelease()
+  }
+
+  let relConfirmFor = $state<number | null>(null)
+  let relApproved = false // 확인창에서 승인한 제출 — 하단 폼이 같은 질문을 한 번 더 하지 않게
+  function relConfirmText(): string {
+    return releaseConfirmMessage({
+    status: row.status,
+    pickupMethod: row.pickup_method,
+    startDate: row.rental_start,
+    reservationCode: row.reservation_code,
+    itemCount: isMultiOrder ? row.order_item_count : 1,
+    }) ?? '출고검수 사진을 고객 채팅으로 전달할까요?'
+  }
+  function proceedRelease(): void {
     if (row.status === 'confirmed' && lifecycleForm) lifecycleForm.requestSubmit()
     else void confirmRelease('release', true)
+  }
+  function approveRelease(): void {
+    relConfirmFor = null
+    relApproved = true
+    proceedRelease()
+    relApproved = false // requestSubmit 의 처리 함수는 첫 대기 전에 값을 읽는다
   }
 
   async function loadRelease(id: number): Promise<void> {
@@ -1133,7 +1157,7 @@
         if (!signRes.ok || !sign.path || !sign.token) { csToast.error(sign.error ?? '업로드 준비에 실패했습니다.'); continue }
         const { error: upErr } = await supabase.storage.from('return-evidence').uploadToSignedUrl(sign.path, sign.token, file, { contentType: file.type })
         if (upErr) { csToast.error('파일을 올리지 못했습니다.'); continue }
-        next = [...next, { path: sign.path, name: `출고검수_${next.length + 1}`, url: URL.createObjectURL(file), block }]
+        next = [...next, { path: sign.path, name: `출고검수_${next.length + 1}`, url: URL.createObjectURL(file), block, uploaded_at: new Date().toISOString() }]
         relMedia = next
       } catch {
         csToast.error('파일을 올리는 중 오류가 발생했습니다.')
@@ -4847,6 +4871,7 @@
             action={isMultiOrder ? '/cms/reservation?/updateOrderStatus' : '/cms/reservation?/updateStatus'}
             style:order={row.status === 'shipped' && actionPickupMethod !== 'visit' ? 1 : null}
             use:enhance={async ({ cancel }) => {
+              const approved = relApproved
               if (siblingsPending || siblingsFailed) {
                 cancel()
                 if (siblingsFailed) { csToast.warning('함께 담긴 상품 정보를 다시 불러옵니다. 버튼을 확인한 뒤 다시 눌러 주세요.'); rentalSiblingsFetchedForId = null }
@@ -4859,7 +4884,7 @@
                 reservationCode: row.reservation_code,
                 itemCount: isMultiOrder ? row.order_item_count : 1,
               })
-              if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }
+              if (releaseMessage && !approved && !window.confirm(releaseMessage)) { cancel(); return }
               // 출고는 출고검수 등록확인에서만 시작된다 — 고객 채팅 전달이 끝나야 단계를 바꾼다
               const movingId = row.status === 'confirmed' || (row.status === 'shipped' && actionPickupMethod === 'visit') ? row.reservation_id : null
               if (row.status === 'confirmed' && !(await confirmRelease('release', true))) { cancel(); return }
@@ -5060,6 +5085,14 @@
   <input type="hidden" name="reservation_id" value={row.reservation_id} />
   <input type="hidden" name="status" value="cancelled" />
 </form>
+{#if relConfirmFor === row.reservation_id}
+  <ReleaseConfirmModal
+    message={relConfirmText()}
+    photos={relMedia.map((m) => ({ key: m.path, url: m.url, label: relUnitName(relUnitOf(m.block)), uploadedAt: m.uploaded_at ?? null }))}
+    onclose={() => (relConfirmFor = null)}
+    onsubmit={approveRelease}
+  />
+{/if}
 {#if cancelModalForId === row.reservation_id}
   <CancelReasonModal
     busy={isCancelling || isConfirmingCancel}

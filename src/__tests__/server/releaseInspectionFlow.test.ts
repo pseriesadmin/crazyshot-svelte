@@ -35,7 +35,7 @@ describe('출고 버튼 → 출고검수 흐름', () => {
     expect(panel).toContain('class:is-focus={relFocus}')
   })
   it('확인창 → 고객 채팅 전달 → 출고 순서이고, 전달이 실패하면 출고하지 않는다', () => {
-    const ask = panel.indexOf('if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }')
+    const ask = panel.indexOf('if (releaseMessage && !approved && !window.confirm(releaseMessage)) { cancel(); return }')
     const deliver = panel.indexOf("if (row.status === 'confirmed' && !(await confirmRelease('release', true))) { cancel(); return }")
     expect(ask).toBeGreaterThan(-1)
     expect(deliver).toBeGreaterThan(ask)

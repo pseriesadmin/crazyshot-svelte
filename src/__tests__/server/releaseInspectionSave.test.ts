@@ -11,7 +11,7 @@ vi.mock('$lib/server/returnInspectionItems', () => ({ loadReturnInspectionItems:
 vi.mock('$lib/server/dheroOrderUnits', () => ({ listOrderReservationIds: async () => [7, 8] }))
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
-    storage: { from: () => ({ createSignedUrls: async (paths: string[]) => ({ data: paths.map((path) => ({ path, signedUrl: `u/${path}`, error: null })), error: null }) }) },
+    storage: { from: () => ({ createSignedUrls: async (paths: string[]) => ({ data: paths.map((path) => ({ path, signedUrl: `u/${path}`, error: null })), error: null }), list: async (folder: string) => ({ data: folder === '7/release' ? [{ name: 'b.jpg', created_at: '2026-12-23T04:38:29Z' }] : [], error: null }) }) },
     from: (table: string) => {
       const where: [string, unknown][] = []
       let patch: Record<string, unknown> | null = null
@@ -93,7 +93,12 @@ describe('출고검수 조회', () => {
   it('묶음이 생기기 전 기록은 첫 묶음·그 예약의 상품으로 내려준다', async () => {
     h.row = { ...row([{ path: 'a.jpg' }]), checklist: ['body'] }
     const b = (await (await GET(event({}) as unknown as Parameters<typeof GET>[0])).json()) as Record<string, unknown>
-    expect(b.media).toEqual([{ path: 'a.jpg', block: 0, reservation_id: 7, name: '출고검수_1', url: 'u/a.jpg' }])
+    expect(b.media).toEqual([{ path: 'a.jpg', block: 0, reservation_id: 7, name: '출고검수_1', url: 'u/a.jpg', uploaded_at: null }])
     expect(b.checklist).toEqual([{ block: 0, labels: ['본체'] }])
+  })
+  it('사진마다 저장소에 올린 시각을 붙인다(등록확인 확인창 표시용)', async () => {
+    h.row = row([{ path: '7/release/b.jpg' }])
+    const b = (await (await GET(event({}) as unknown as Parameters<typeof GET>[0])).json()) as { media: { uploaded_at: string | null }[] }
+    expect(b.media.map((m) => m.uploaded_at)).toEqual(['2026-12-23T04:38:29Z'])
   })
 })
