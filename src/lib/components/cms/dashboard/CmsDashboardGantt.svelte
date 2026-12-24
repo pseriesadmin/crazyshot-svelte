@@ -73,7 +73,7 @@
   // 레인 배치(2026-11-27, Stephen 확정 — 좌측 목록·정렬 제거, 일정 확인용): 겹치지 않는 예약은 같은 줄에 모은다(ganttLanes.ts).
   // 줄 수 = 동시에 진행되는 최대 예약 수. 불러온 구간(loadedFrom~loadedTo)과 겹치는 예약만 배치한다.
   // 상태(배지)별 보기 선택에 맞는 예약만 배치한다 — 걸러진 예약은 줄 배치에서도 빠져 빈 줄 없이 다시 모인다.
-  let lanes = $derived(assignLanes([...rowsMap.values()].filter(matchesStatusFilter), loadedFrom, loadedTo))
+  let lanes = $derived(assignLanes([...rowsMap.values()].filter(matchesStatusFilter), loadedFrom, loadedTo, (row) => row.status === 'expired'))
 
   // 오늘 컬럼 위치·가로폭 배율 — 오늘이 불러온 범위 안에 있을 때만 넓힌다.
   // colX(i) = i번째 날짜 칸의 왼쪽 X. 오늘보다 뒤 칸은 오늘 컬럼이 넓어진 만큼 밀린다(ganttZoom.dayToX).

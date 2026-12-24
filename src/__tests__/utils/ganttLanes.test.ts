@@ -30,6 +30,11 @@ describe('assignLanes — 홈 간트 레인 배치', () => {
     const rows = [r(5, '2026-11-25', '2026-11-27'), r(2, '2026-11-24', '2026-11-30'), r(8, '2026-11-28', '2026-11-29'), r(3, '2026-11-25', '2026-11-26')]
     expect(ids(assignLanes([...rows].reverse(), FROM, TO))).toEqual(ids(assignLanes(rows, FROM, TO)))
   })
+  it('아래로 보낼 예약(만료)은 빈 자리가 있어도 정상 예약의 모든 줄 아래에 둔다', () => {
+    const rows = [r(1, '2026-11-24', '2026-11-25'), r(2, '2026-11-28', '2026-11-29'), r(3, '2026-11-28', '2026-11-30'), r(4, '2026-12-03', '2026-12-04')]
+    const sunk = new Set([1, 4])
+    expect(ids(assignLanes(rows, FROM, TO, (x) => sunk.has(x.reservation_id)))).toEqual([[3], [2], [1, 4]])
+  })
   it('예약이 없으면 줄도 없다', () => {
     expect(assignLanes([], FROM, TO)).toEqual([])
   })

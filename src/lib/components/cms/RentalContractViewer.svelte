@@ -5,7 +5,8 @@
   import { isContractIssueBlocked } from '$lib/utils/contractIssueGuard'
   import ContractEditorModal from '$lib/components/cms/ContractEditorModal.svelte'
   import ContractTemplatePreviewModal from '$lib/components/cms/ContractTemplatePreviewModal.svelte'
-  import PdfViewer from '$lib/components/common/PdfViewer.svelte'
+  import MediaViewer from '$lib/components/common/MediaViewer.svelte'
+  import type { MediaViewerItem } from '$lib/types/media-viewer'
   import CmsDeleteButton from '$lib/components/cms/CmsDeleteButton.svelte'
   import { csToast } from '$lib/utils/toast'
 
@@ -65,11 +66,7 @@
     isRentalView = false,
   }: Props = $props()
 
-  // PDF 미리보기 높이를 브라우저(상세 패널 본문) 높이에 맞춘다 — 패널 본문의 남은 세로 공간 전체를 쓰고
-  // (위쪽 배너·발행 목록 높이와 아래 액션 버튼 높이를 뺀 값), 창 크기·패널 크기가 바뀌면 다시 계산한다.
-  // 본문 스크롤 영역(.panel-body)을 찾지 못하면 기본 높이(360px)를 유지한다.
-  const PDF_MIN_HEIGHT = 360
-  // 최종본이 아직 없는 서명 완료 계약서도 PDF 뷰어를 열어 둔다(서명 직후 생성 대기·서명 증적 도입 전 서명 건) — 서버가 서명된 계약서를 즉석에서 PDF로 만들어 준다(임시 미리보기, 저장 안 함)
+  // 최종본이 아직 없는 서명 완료 계약서도 볼 수 있다(서명 직후 생성 대기·서명 증적 도입 전 서명 건) — 서버가 서명된 계약서를 즉석에서 PDF로 만들어 준다(임시 미리보기, 저장 안 함)
   const previewPdfUrl = $derived(contractId ? `/api/cms/contracts/${contractId}/preview-pdf` : null)
 
   // 서명 완료인데 최종본이 없는 계약서의 안내 문구를 가른다 — pending(서명 증적 있음: 곧 생성) / legacy(서명 증적 없음: 최종본이 자동으로 만들어지지 않음)
@@ -90,35 +87,19 @@
       .catch(() => { if (!cancelled) finalPdfState = 'pending' })
     return () => { cancelled = true }
   })
-  let pdfWrapEl: HTMLDivElement | null = $state(null)
-  let pdfHeight: number | null = $state(null)
-
-  $effect(() => {
-    const wrap = pdfWrapEl
-    if (!browser || !wrap) return
-    const scroller = wrap.closest<HTMLElement>('.panel-body')
-    if (!scroller) return
-
-    function fit(): void {
-      if (!wrap || !scroller) return
-      const top = wrap.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
-      const actions = (wrap.nextElementSibling as HTMLElement | null)?.offsetHeight ?? 0
-      const bottomPad = parseFloat(getComputedStyle(scroller).paddingBottom) || 0
-      const GAP_TO_ACTIONS = 12 // .contract-viewer의 항목 간 간격
-      const next = Math.max(PDF_MIN_HEIGHT, Math.floor(scroller.clientHeight - top - actions - GAP_TO_ACTIONS - bottomPad))
-      pdfHeight = next // 같은 값이면 갱신되지 않는다
-    }
-
-    fit()
-    const ro = new ResizeObserver(fit)
-    ro.observe(scroller)
-    if (wrap.parentElement) ro.observe(wrap.parentElement)
-    window.addEventListener('resize', fit)
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', fit)
-    }
-  })
+  // ── 계약서 PDF 보기 — 서명 완료 건은 공통 통합 뷰어(MediaViewer)로 크게 연다(2026-12-24, Stephen). 패널 안 작은 뷰어는 두지 않는다 ──
+  // 최종본이 있으면 최종본(내려받기 가능), 아직 없으면 임시 미리보기(내려받기 없음).
+  let pdfViewerOpen = $state(false)
+  const signedPdfUrl = $derived(customerSignedAt ? (contractPdfUrl ?? previewPdfUrl) : null)
+  const pdfViewerItems = $derived<MediaViewerItem[]>(
+    signedPdfUrl
+      ? [{ url: signedPdfUrl, type: 'pdf', name: contractPdfUrl ? `전자계약서_${reservationId}.pdf` : `전자계약서_미리보기_${reservationId}.pdf` }]
+      : []
+  )
+  function openContractView(): void {
+    if (signedPdfUrl) pdfViewerOpen = true
+    else previewTemplateId = ''
+  }
 
   // ── 받은 PDF 진위 확인(관리자 전용) ─────────────────────────────────────────
   // 고객·제3자가 제시한 PDF를 올리면 보관 원본과 대조해 진위(파일 지문)·서명 봉인·변경 위치(쪽·바뀐 줄)를 보여준다.
@@ -215,6 +196,7 @@
   let editorContractId      = $state<string | null>(null)
   let previewTemplateId     = $state<string | null>(null)
   let hasIssuedContent      = $state(false)
+  const hasIssuedCard = $derived(!!(hasIssuedContent && contractId && (!isRentalView || customerSignedAt)))
   let issuedContractTitle   = $state<string | null>(null)
   let issuedIsHtml          = $state(false)
   let issuedCheckTick       = $state(0)
@@ -409,10 +391,14 @@
               class="btn-tpl-preview"
               disabled={approvalLocked && !customerSignedAt}
               title={approvalLocked && !customerSignedAt ? '예약승인 후 전자계약을 발송할 수 있어요.' : undefined}
-              onclick={() => { previewTemplateId = '' }}
+              onclick={openContractView}
             >
               {isRentalView || customerSignedAt || issueBlocked ? '보기' : '미리보기 & 발송'}
             </button>
+            {#if !isRentalView && !issueBlocked && customerSignedAt}
+              <!-- '보기'가 PDF 통합 뷰어를 열므로, 완료 계약 공유(채팅·푸시·문자)는 기존 계약 모달로 가는 버튼을 따로 둔다 -->
+              <button class="btn-tpl-resend" onclick={() => { previewTemplateId = '' }}>완료 계약 공유</button>
+            {/if}
             {#if !isRentalView && !signingsentAt && !customerSignedAt}
               <span class="tpl-card-del-gap"></span>
               <CmsDeleteButton
@@ -482,38 +468,18 @@
   <!-- 서명 직후 최종본 PDF 생성 대기: 서명·결제 직후 즉시 생성(보통 1분 안), 실패 시 10분 크론이 만들기 전까지 안내만 표시한다 -->
   {#if customerSignedAt && !contractPdfUrl && finalPdfState !== 'loading'}
     {#if finalPdfState === 'legacy'}
-      <div class="banner banner-sent" role="status">이 계약서는 서명 증적이 기록되지 않은 서명 건(서명 증적·최종본 PDF 보관 도입 전 서명 등)이라 최종본 PDF가 자동으로 만들어지지 않습니다. 아래는 서명된 계약서의 임시 미리보기이며 법적 증빙 최종본이 아닙니다.</div>
+      <div class="banner banner-sent" role="status">이 계약서는 서명 증적이 기록되지 않은 서명 건(서명 증적·최종본 PDF 보관 도입 전 서명 등)이라 최종본 PDF가 자동으로 만들어지지 않습니다. '보기'로 열리는 것은 서명된 계약서의 임시 미리보기이며 법적 증빙 최종본이 아닙니다.</div>
     {:else}
-      <div class="banner banner-sent" role="status">최종본 PDF(서명 증적·약관 사본 포함)를 준비 중입니다. 서명 완료 후 보통 1분 안에 표시됩니다. 아래는 서명된 계약서의 임시 미리보기이며 법적 증빙 최종본이 아닙니다. 잠시 후 다시 열면 최종본이 표시됩니다.</div>
+      <div class="banner banner-sent" role="status">최종본 PDF(서명 증적·약관 사본 포함)를 준비 중입니다. 서명 완료 후 보통 1분 안에 표시됩니다. '보기'로 열리는 것은 서명된 계약서의 임시 미리보기이며 법적 증빙 최종본이 아닙니다. 잠시 후 다시 열면 최종본이 표시됩니다.</div>
     {/if}
-  {/if}
-
-  <!-- PDF 뷰어 영역: 항상 표시(서명 전에는 빈 캔버스 + 안내, 서명 후에는 최종본 또는 임시 미리보기) -->
-  {#if !customerSignedAt}
-    <div class="pdf-wrap" bind:this={pdfWrapEl} style:height={pdfHeight != null ? `${pdfHeight}px` : undefined}>
-      <!-- 서명 전: 같은 자체 뷰어의 도구줄·캔버스를 빈 상태로 보여 준다(PDF 요청 없음, 버튼 비활성) -->
-      <PdfViewer src={null} title="전자계약서.pdf" emptyMessage="고객이 서명을 완료하면 이곳에 계약서 PDF가 표시됩니다." />
-    </div>
-  {:else if contractPdfUrl || previewPdfUrl}
-    <div class="pdf-wrap" bind:this={pdfWrapEl} style:height={pdfHeight != null ? `${pdfHeight}px` : undefined}>
-      <!-- 브라우저 내장 뷰어 대신 자체 뷰어(PdfViewer) — 고객 계약서 화면과 같은 도구줄·동작. 최종본이 없으면 임시 미리보기(내려받기 없음), 최종본이 생기면 다시 열 때 교체 -->
-      {#key contractPdfUrl ?? 'preview'}
-        {#if contractPdfUrl}
-          <PdfViewer
-            src={contractPdfUrl}
-            title={`전자계약서_${reservationId}.pdf`}
-            downloadUrl={`${contractPdfUrl}${contractPdfUrl.includes('?') ? '&' : '?'}download=1`}
-            downloadFilename={`crazyshot-contract-${reservationId}.pdf`}
-          />
-        {:else if previewPdfUrl}
-          <PdfViewer src={previewPdfUrl} title={`전자계약서_미리보기_${reservationId}.pdf`} />
-        {/if}
-      {/key}
-    </div>
   {/if}
 
   <!-- 액션 버튼 -->
   <div class="contract-actions">
+    <!-- 발행 목록 카드가 없는 서명 건(예전 계약 등)도 PDF를 볼 수 있게 한다 -->
+    {#if signedPdfUrl && !hasIssuedCard}
+      <button type="button" class="btn-secondary" onclick={() => (pdfViewerOpen = true)}>계약서 보기</button>
+    {/if}
     {#if contractPdfUrl && customerSignedAt}
       <a
         href={contractPdfUrl}
@@ -566,6 +532,10 @@
     </div>
   {/if}
 </div>
+
+{#if pdfViewerOpen && pdfViewerItems.length > 0}
+  <MediaViewer items={pdfViewerItems} title="전자계약서" downloadable={!!contractPdfUrl} onclose={() => (pdfViewerOpen = false)} />
+{/if}
 
 {#if editorOpen && (editorContractId ?? contractId)}
   <ContractEditorModal
@@ -627,14 +597,6 @@
   .banner-none     { background: var(--cs-surface-gray); color: var(--cs-text-light); }
   .banner-blocked  { background: rgba(239,68,68,0.12); color: var(--cs-error); }
 
-  /* PDF */
-  .pdf-wrap {
-    border: 1px solid var(--cs-lilac);
-    border-radius: var(--cms-radius-sm);
-    overflow: hidden;
-    height: 360px; /* 기본값 — 패널 높이를 측정하면 style로 덮어쓴다(위 fit) */
-    min-height: 360px;
-  }
   /* 액션 버튼 */
   .contract-actions {
     display: flex;
