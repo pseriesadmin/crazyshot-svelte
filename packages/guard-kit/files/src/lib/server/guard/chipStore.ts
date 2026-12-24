@@ -13,7 +13,7 @@ export async function fetchLiveChipRows(admin: SupabaseClient): Promise<unknown[
   const sw = await admin.from('security_learning_settings').select('chips_enabled').eq('id', 1).maybeSingle()
   if (sw.error) throw new Error(sw.error.message)
   if ((sw.data as { chips_enabled: boolean } | null)?.chips_enabled !== true) return []
-  const { data, error } = await admin.from('security_filter_chips').select('id,status,action,score,category,cond').in('status', ['shadow', 'active']).order('created_at', { ascending: false }).limit(CHIP_LIMITS.maxChips)
+  const { data, error } = await admin.from('security_filter_chips').select('id,status,action,score,category,cond,source').in('status', ['shadow', 'active']).order('created_at', { ascending: false }).limit(CHIP_LIMITS.maxChips)
   if (error) throw new Error(error.message)
   return (data ?? []) as unknown[]
 }

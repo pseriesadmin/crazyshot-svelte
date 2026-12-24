@@ -30,6 +30,11 @@ export interface RequestInfo {
   hasReferer?: boolean
   /** 호스팅사가 알려 준 접속지 출처 — 탐지 기록에 참고용으로만 남긴다(판단에는 쓰지 않는다) */
   origin?: RequestOrigin
+  /**
+   * 화면 데이터 요청인가(SvelteKit 의 event.isDataRequest) — 호스트가 알려 준다. 이런 요청은 주소에서 '/__data.json' 이 떼어진 채로 오고,
+   * 로그인 전에도 200 으로 '돌려보냄' 내용이 나가므로 '화면이 실제로 열렸다'는 판단(직원 표시)에 쓰지 않는다.
+   */
+  dataRequest?: boolean
 }
 
 /** 접속지 출처(나라 2글자·지역·도시·통신망 번호) — 있는 것만 */

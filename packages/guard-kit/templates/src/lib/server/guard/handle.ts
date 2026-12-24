@@ -42,6 +42,8 @@ export const guardHandle: Handle = async ({ event, resolve }) => {
         hasReferer: event.request.headers.has('referer'),
         // 접속지 출처(나라·통신망) — Vercel 이 붙여 주는 값. 다른 호스팅이면 readOrigin 이 읽는 머리말 이름을 호스팅사 것으로 바꾼다
         origin: readOrigin((n) => event.request.headers.get(n)),
+        // 화면 데이터 요청은 주소에서 '/__data.json' 이 떼어져 온다 — 로그인 전에도 200 이 나가므로 직원 표시에 쓰지 않게 알려 준다
+        dataRequest: event.isDataRequest,
       }
       const verdict = await guard.check(info)
       // 속도 제한(학습 대응)에 걸린 요청 — 차단이 아니라 잠시 뒤 다시 되는 429

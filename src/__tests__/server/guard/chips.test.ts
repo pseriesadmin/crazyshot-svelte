@@ -164,4 +164,28 @@ describe('createChipEvaluator — 칩 묶음 판정·성적', () => {
     tick(61_000)
     expect(ev.takeDue()?.[0].hits).toBe(1)
   })
+  it('자동으로 생긴 주소 칩 — 그 주소에서 정상 화면이 나가면 실제로 있는 주소로 센다(보호 대상이 걸린 횟수)', () => {
+    const { ev, tick } = setup([row({ status: 'shadow', action: 'throttle', score: 0, source: 'auto', cond: { pathPrefix: '/account/rental' } })])
+    ev.noteServed(request({ path: '/account/rental' }))
+    ev.noteServed(request({ path: '/account/rental/detail' }))
+    ev.noteServed(request({ path: '/account' }))
+    tick(61_000)
+    expect(ev.takeDue()).toEqual([{ chip_id: ID, day: '2027-01-15', hits: 2, guarded_hits: 2, visitors: [] }])
+  })
+  it('사람이 만든 칩·기기 정보 칩은 정상 화면이 나가도 세지 않는다', () => {
+    const OTHER = '22222222-2222-4333-8444-555555555555'
+    const { ev, tick } = setup([
+      row({ source: 'manual', cond: { pathPrefix: '/shop' } }),
+      row({ id: OTHER, source: 'auto', cond: { uaIncludes: 'badtool' } }),
+    ])
+    ev.noteServed(request({ path: '/shop', userAgent: 'badtool/1.0' }))
+    tick(61_000)
+    expect(ev.takeDue()).toBeNull()
+  })
+  it('자동 칩 표시는 자동으로 생긴 칩에만 붙는다', () => {
+    expect(parseChip(row({ source: 'auto' }))?.auto).toBe(true)
+    expect(parseChip(row({ source: 'manual' }))?.auto).toBeUndefined()
+    expect(parseChip(row())?.auto).toBeUndefined()
+    expect(parseChip(row({ source: 'AUTO' }))?.auto).toBeUndefined()
+  })
 })

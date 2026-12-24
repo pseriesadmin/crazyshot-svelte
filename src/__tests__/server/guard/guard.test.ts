@@ -452,6 +452,14 @@ describe('createGuard — 관제 작동 이상 알림(onHealthAlert)', () => {
       g.observe(req({ path: '/api/cms/customers' }), 401, false)
       g.observe(req({ path: '/api/cms/customers' }), 403, false)
       g.observe(req({ path: '/cms/rental/__data.json' }), 200, false) // 로그인 전에도 200 으로 '돌려보냄' 내용이 온다
+      // 실제 서버에서는 화면 데이터 요청의 주소에서 '/__data.json' 이 떼어져 온다 — 호스트가 알려 주는 표시(dataRequest)로 가린다
+      g.observe({ ...req({ path: '/cms/rental' }), dataRequest: true }, 200, false)
+      g.observe({ ...req({ path: '/cms/set/security' }), dataRequest: true }, 200, false)
+      // 화면을 열지 않고도 정상 응답이 나가는 요청 방식(허용 방식 문의 등)은 '열렸다'로 보지 않는다
+      g.observe(req({ path: '/cms', method: 'OPTIONS' }), 204, false)
+      g.observe(req({ path: '/cms/set/security', method: 'OPTIONS' }), 200, false)
+      g.observe(req({ path: '/cms/rental', method: 'TRACE' }), 200, false)
+      g.observe(req({ path: '/cms/rental', method: 'options' }), 204, false)
       g.observe(req({ path: '/cmsx' }), 200, false) // 이름만 비슷한 일반 주소
       tick(61_000)
       g.observe(req({ path: '/cart' }), 200, false)

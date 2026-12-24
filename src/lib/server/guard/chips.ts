@@ -32,6 +32,8 @@ export interface FilterChip {
   score: number
   category: GuardCategory
   cond: ChipCondition
+  /** 스스로 만든 칩(source = auto)인가 — 사람이 만든 칩에는 없다 */
+  auto?: true
 }
 
 /** 칩과 대조할 요청 — 주소는 쿼리를 뺀 경로 */
@@ -47,7 +49,7 @@ export interface ChipStatRow {
   /** UTC 날짜(YYYY-MM-DD) */
   day: string
   hits: number
-  /** 보호 대상(직원 접속지·결제·서명·인증 주소 등)의 요청이 걸린 횟수 — 이 값이 있는 칩은 적용하면 안 된다 */
+  /** 보호 대상(직원 접속지·결제·서명·인증 주소 등)의 요청이 걸린 횟수 + 스스로 만든 주소 칩이 보는 주소에서 정상 화면이 나간 횟수 — 이 값이 있는 칩은 적용하면 안 된다 */
   guarded_hits: number
   /** 걸린 방문자(접속지 해시) — 상한까지만 */
   visitors: string[]
@@ -155,7 +157,7 @@ export function parseChip(raw: unknown): FilterChip | null {
   if (!cat) return null
   const cond = cleanCond(raw.cond)
   if (!cond) return null
-  return { id, status, action, score, category: cat, cond }
+  return { id, status, action, score, category: cat, cond, ...(raw.source === 'auto' ? { auto: true as const } : {}) }
 }
 
 interface Scanned { path: string; segments: string[] | null; ua: string; method: string; marks: boolean }
@@ -196,6 +198,11 @@ export interface ChipEvaluator {
    * quiet = 대응도 성적 집계도 하지 않는 요청(보내는 쪽이 꾸밀 수 있는 표시로만 가려낸 요청 — 성적에 넣으면 꾸민 요청 하나로 칩 성적을 흔들 수 있다).
    */
   evaluate(ip: string, req: ChipRequest, ctx: { visitor: string | (() => string); guarded: boolean; quiet?: boolean }): FilterChip[]
+  /**
+   * 정상 화면이 나간 요청을 알린다 — 스스로 만든 주소 칩이 보는 주소라면 '실제로 있는 주소'다(없는 주소 탐색을 보고 만든 칩이 손님이 쓰는 주소를 덮은 것).
+   * 성적의 guarded_hits 에 남긴다 — 이 값이 있는 칩은 적용되지 않고 다음 주기에 꺼진다. 사람이 만든 칩·기기 정보만 보는 칩은 세지 않는다.
+   */
+  noteServed(req: ChipRequest): void
   /** 저장할 때가 된 성적(1분마다) — 없으면 null */
   takeDue(): ChipStatRow[] | null
 }
@@ -206,6 +213,8 @@ const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
 export function createChipEvaluator(opts: { now?: () => number } = {}): ChipEvaluator {
   const now = opts.now ?? Date.now
   let chips: FilterChip[] = []
+  /** 스스로 만든 주소 칩 — 정상 화면이 나간 요청과 대조할 것만 */
+  let autoPaths: FilterChip[] = []
   /** `${칩}|${접속지}` → 창 시작·횟수 */
   const rates = new Map<string, { start: number; used: number }>()
   /** `${칩}|${날짜}` → 모으는 중인 성적 */
@@ -251,6 +260,7 @@ export function createChipEvaluator(opts: { now?: () => number } = {}): ChipEval
         if (c) next.push(c)
       }
       chips = next
+      autoPaths = next.filter((c) => c.auto === true && Boolean(c.cond.pathPrefix || c.cond.pathExact))
       if (next.length === 0) rates.clear()
     },
     size: () => chips.length,
@@ -274,6 +284,12 @@ export function createChipEvaluator(opts: { now?: () => number } = {}): ChipEval
         out.push(c)
       }
       return out
+    },
+    noteServed(req) {
+      if (autoPaths.length === 0) return
+      const s = scan(req)
+      const t = now()
+      for (const c of autoPaths) if (matches(c.cond, s)) note(c, t, '', true)
     },
     takeDue() {
       const t = now()

@@ -1,7 +1,7 @@
 {
   "kit": "guard-kit",
-  "version": "1.10.0",
-  "baseCommit": "b796eb5e",
+  "version": "1.10.1",
+  "baseCommit": "60dcab30",
   "files": [
     {
       "path": "001_security_guard.sql",
@@ -99,7 +99,7 @@
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/chips.test.ts",
-      "sha256": "e5cd9faa477582a9e6cd2ce9e6e0ba738aac48036546cff201fe771b81aaffaa"
+      "sha256": "0a0cad703d5ce6ab4423a45caed64bc8a485a9c0280ce686144f3609d0b6d334"
     },
     {
       "path": "src/__tests__/server/guard/controls.test.ts",
@@ -120,14 +120,14 @@
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/guard.test.ts",
-      "sha256": "099eae99d2c3158ebc6fc8dd8b042445d8530bf5c8dc9c19145de84d56547946"
+      "sha256": "5c71eef9de4f3d0d6a98ce512de09b99ca542fcf037277dbae8bba38db5d78e0"
     },
     {
       "path": "src/__tests__/server/guard/guardChips.test.ts",
       "group": "tests",
       "target": "files",
       "source": "src/__tests__/server/guard/guardChips.test.ts",
-      "sha256": "1d8ddae897a37bf0ca059a86c2ee60e76b9b0a18c0821b7f11646ede02d3b0ef"
+      "sha256": "ac92a498fa775d0eef0bbe68188699e194003e02257f651db000c2ec1ed80acd"
     },
     {
       "path": "src/__tests__/server/guard/learner/behavior.test.ts",
@@ -246,14 +246,14 @@
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/chips.ts",
-      "sha256": "bdf4622fa66b6a8d0095eb4b8f2610bd1fd4ce240a41a2a20db46aa043cf101b"
+      "sha256": "d6193979de8ef01e0217d415234adb0e67cfedb1f76dc3f35839ff7670d8680c"
     },
     {
       "path": "src/lib/server/guard/chipStore.ts",
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/chipStore.ts",
-      "sha256": "802338d8220d280fc2d0aee73ea99414ddca36cf58664c7ce3db0ff15cd7d235"
+      "sha256": "eed90fed32d1e5aeac414a83c7430de0f761bee681a768982d9a6d9fe8046617"
     },
     {
       "path": "src/lib/server/guard/controls.ts",
@@ -274,7 +274,7 @@
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/guard.ts",
-      "sha256": "599ea8e1a05999a247981d827fe7c19bbba39a03fab263d358892e0ddcc4787a"
+      "sha256": "f332c27d86f022fcaaa5dc7fdf6492a84a6e8dcf4713d78cdb016f6a34935a0e"
     },
     {
       "path": "src/lib/server/guard/index.ts",
@@ -309,7 +309,7 @@
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/learner/chipCycle.ts",
-      "sha256": "31aa0b05afb382399d8cca80d72b780ac363a05a9c735effc4166a5b3e90f1de"
+      "sha256": "a64256e8c6c221402ca282861bcdd4665fcd37bf8e0242e02fc46bbeb330e8db"
     },
     {
       "path": "src/lib/server/guard/learner/eventLearning.ts",
@@ -393,7 +393,7 @@
       "group": "core",
       "target": "files",
       "source": "src/lib/server/guard/types.ts",
-      "sha256": "51c4b7c4bb9d250a859e887b3a4a630061bcdce183b63ecd0cfb852c5ba8edcf"
+      "sha256": "547b570c0c67101f359c15a832c248954d28fa1129e870e248dcf28f93353184"
     },
     {
       "path": "src/lib/server/secretHash.ts",
@@ -484,7 +484,7 @@
       "group": "host",
       "target": "templates",
       "source": "packages/guard-kit/templates/src/lib/server/guard/handle.ts",
-      "sha256": "43cfedfca13d32612d68552cabf6d43653df456a03d13788219a85f9df8e5b68"
+      "sha256": "adf52b05a16372ab969930de26cfff663873efa2f9f8c6fb7fd6f2fa4db0be8a"
     },
     {
       "path": "src/lib/server/guard/instance.ts",
