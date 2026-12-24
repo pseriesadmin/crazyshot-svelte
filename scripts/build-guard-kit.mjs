@@ -30,7 +30,7 @@ import { execSync } from 'node:child_process'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KIT = path.join(ROOT, 'packages', 'guard-kit')
-const KIT_VERSION = '1.8.0'
+const KIT_VERSION = '1.10.0'
 const CHECK = process.argv.includes('--check')
 const SQL_SRC = 'supabase/migrations/20261110160000_807_security_guard.sql'
 const SQL_CUT_ANCHOR = '-- 감사로그 이벤트에 보안 관제 조작'
@@ -45,6 +45,8 @@ const SQL_RESPONSE_SRC = 'supabase/migrations/20261221160000_927_security_learne
 const SQL_CONTROLS_SRC = 'supabase/migrations/20261222100000_928_security_console_controls.sql'
 const SQL_AUTOMATED_SRC = 'supabase/migrations/20261222160000_932_security_visit_automated.sql'
 const SQL_STAFF_SRC = 'supabase/migrations/20261223100000_933_security_visit_staff.sql'
+const SQL_CHIPS_SRC = 'supabase/migrations/20261223150000_935_security_filter_chips.sql'
+const SQL_CHIP_AUTO_SRC = 'supabase/migrations/20261223180000_938_security_chip_auto.sql'
 
 /**
  * [원본 경로, 그룹] — 그룹:
@@ -52,10 +54,12 @@ const SQL_STAFF_SRC = 'supabase/migrations/20261223100000_933_security_visit_sta
  *   cms(대시보드, 선택) · secrets(인증번호·일회용 링크 해시 보조, 선택) · tests
  */
 const FILE_LIST = [
-  ...['types', 'ip', 'signatures', 'promptInjection', 'burst', 'store', 'guard', 'alert', 'rateLimit', 'index', 'decoy', 'controls', 'origin'].map((n) => [`src/lib/server/guard/${n}.ts`, 'core']),
-  ...['features', 'eventLearning', 'behavior', 'response', 'store', 'run'].map((n) => [`src/lib/server/guard/learner/${n}.ts`, 'core']), // 방문 요약 수집·탐지 기록 학습·행동 판별·대응 단계 판단
+  ...['types', 'ip', 'signatures', 'promptInjection', 'burst', 'store', 'guard', 'alert', 'rateLimit', 'index', 'decoy', 'controls', 'origin', 'chips', 'chipStore', 'probes'].map((n) => [`src/lib/server/guard/${n}.ts`, 'core']), // chips·chipStore = 필터 칩 판독기·저장소(1.9.0) · probes = 없는 주소 기록 수집(1.10.0)
+  ...['features', 'eventLearning', 'behavior', 'response', 'store', 'run', 'chipCycle'].map((n) => [`src/lib/server/guard/learner/${n}.ts`, 'core']), // chipCycle = 칩 자동 생성·적용·끄기 주기(1.10.0)
+  // // 방문 요약 수집·탐지 기록 학습·행동 판별·대응 단계 판단
   ['src/lib/server/guard/instance.ts', 'origin-adapter'],
   ['src/routes/api/cron/security-cleanup/+server.ts', 'api'],
+  ['src/routes/api/cron/security-chips/+server.ts', 'api'], // 10분마다 — 필터 칩 자가 고도화 주기
   ['src/routes/api/cron/security-learn/+server.ts', 'api'], // 매일 1회 — 탐지 기록 요약·학습·보관 기간 정리
   ['src/routes/cms/set/security/+page.server.ts', 'cms'],
   ['src/routes/cms/set/security/+page.svelte', 'cms'],
@@ -71,6 +75,10 @@ const FILE_LIST = [
   ['src/__tests__/server/guard/rateLimit.test.ts', 'tests'],
   ['src/__tests__/server/guard/origin.test.ts', 'tests'], // 접속지 출처 읽기
   ['src/__tests__/server/guard/controls.test.ts', 'tests'], // 콘솔 조치 — 속도만 제한·정상으로 표시·비상 방어
+  ['src/__tests__/server/guard/chips.test.ts', 'tests'], // 필터 칩 판독기
+  ['src/__tests__/server/guard/guardChips.test.ts', 'tests'], // 관제 ↔ 필터 칩 연결
+  ['src/__tests__/server/guard/probes.test.ts', 'tests'], // 없는 주소 기록 수집
+  ['src/__tests__/server/guard/chipCycle.test.ts', 'tests'], // 칩 자동 생성·적용·끄기 판정
   ['src/__tests__/server/guard/decoy.test.ts', 'tests'], // 함정 주소가 실제 화면·robots.txt 와 어긋나지 않는지도 본다
   ...['features', 'eventLearning', 'behavior', 'response', 'run'].map((n) => [`src/__tests__/server/guard/learner/${n}.test.ts`, 'tests']),
   ['src/__tests__/server/guard/securityPageActions.test.ts', 'cms'], // 대시보드 권한 시험 — cms 그룹과 함께 설치
@@ -391,6 +399,59 @@ for (const [rel, group] of FILE_LIST) out.set(rel, { group, content: rel in BOT_
     '',
   ].join('\n')
   out.set('009_visit_staff.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_STAFF_SRC, target: 'sql' })
+}
+
+// ⑫ 010 — 필터 칩 저장소(#935 본문 그대로)
+{
+  const chips = slice(read(SQL_CHIPS_SRC), 'CREATE TABLE IF NOT EXISTS public.security_filter_chips', null, '935 본문').trimEnd()
+  for (const must of ['ADD COLUMN IF NOT EXISTS chips_enabled', 'FUNCTION public.security_chip_create', 'FUNCTION public.security_chip_set_status', 'FUNCTION public.security_chip_stats_merge', 'FUNCTION public.security_chip_cleanup', 'GRANT EXECUTE ON FUNCTION public.security_chip_cleanup(integer) TO service_role']) {
+    if (!chips.includes(must)) throw new Error(`935 본문에 ${must} 가 없습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+  }
+  if (/user_profiles|cms_/.test(chips)) throw new Error('935 본문에 크레이지샷 표 조회가 있습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 010: 필터 칩 저장소 — 키트 생성기가 원본 #935 에서 옮긴 파일(본문 그대로).',
+    '--',
+    '--   1) security_filter_chips — DB 에 저장되는 작은 규칙(칩). 정해진 재료의 조합만 담는다(정규식·임의 코드 없음). 시험(shadow)·적용(active)·꺼짐(off).',
+    '--      적용 칩은 가산점(0~30)을 주거나 속도 제한을 건다 — 칩만으로는 차단되지 않는다.',
+    '--   2) security_chip_stats · security_chip_visitors — 칩·날짜별 성적(걸린 횟수·보호 대상이 걸린 횟수·걸린 방문자 해시).',
+    '--   3) security_learning_settings.chips_enabled — 칩 전체 스위치.',
+    '--   4) 함수 security_chip_create · security_chip_set_status · security_chip_stats_merge · security_chip_cleanup.',
+    '--   서버(service_role) 전용 — RLS 켜고 정책 0건.',
+    '--',
+    '-- 적용 순서: 005 다음이면 된다(스테이징 먼저). 010 없이 코드만 올려도 오류는 나지 않는다(칩 없이 돈다). 적용 직후 칩은 0개 — 동작은 달라지지 않는다.',
+    '-- 롤백: sql-tools/rollback.sql 의 010 블록.',
+    '',
+    chips,
+    '',
+  ].join('\n')
+  out.set('010_filter_chips.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_CHIPS_SRC, target: 'sql' })
+}
+
+// ⑬ 011 — 필터 칩 자가 고도화(#938 본문 그대로)
+{
+  const auto = slice(read(SQL_CHIP_AUTO_SRC), 'ALTER TABLE public.security_learning_settings\n  ADD COLUMN IF NOT EXISTS chips_auto', null, '938 본문').trimEnd()
+  for (const must of ['ADD COLUMN IF NOT EXISTS chips_auto', 'CREATE TABLE IF NOT EXISTS public.security_chip_log', 'CREATE TABLE IF NOT EXISTS public.security_probe_paths', 'FUNCTION public.security_probe_merge', 'FUNCTION public.security_chip_too_broad', 'FUNCTION public.security_chip_auto_apply', 'FUNCTION public.security_chip_auto_off', 'GRANT EXECUTE ON FUNCTION public.security_chip_cleanup(integer) TO service_role', 'FUNCTION public.security_visitor_facts', 'FUNCTION public.security_chip_scores', 'FUNCTION public.security_probe_candidates', 'REVOKE ALL ON SEQUENCE public.security_chip_log_id_seq']) {
+    if (!auto.includes(must)) throw new Error(`938 본문에 ${must} 가 없습니다 — 원본 마이그레이션이 바뀌었습니다.`)
+  }
+  if (/user_profiles|cms_/.test(auto)) throw new Error('938 본문에 크레이지샷 표 조회가 있습니다 — 원본 마이그레이션이 바뀌었습니다.')
+  const body = [
+    '-- 011: 필터 칩 자가 고도화 — 키트 생성기가 원본 #938 에서 옮긴 파일(본문 그대로).',
+    '--',
+    '--   1) security_learning_settings.chips_auto — 자동 적용 스위치(기본 꺼짐. 칩 자동 생성(시험 상태)과 나쁜 칩 끄기는 꺼도 계속된다).',
+    '--   2) security_chip_log — 칩의 등록·상태 변경·자동 적용·자동 끄기 기록(서버도 읽기만, 쓰기는 함수만).',
+    '--   3) security_probe_paths · security_probe_visitors — 없는 주소(404)를 두드린 기록의 요약(주소 앞 두 구간·횟수·방문자 해시). 칩 자동 생성의 재료.',
+    '--   4) 새 함수 security_probe_merge · security_chip_too_broad · security_chip_auto_apply · security_chip_auto_off,',
+    '--      읽기 전용 요약 함수 security_visitor_facts · security_chip_scores · security_probe_candidates.',
+    '--   5) 010 의 함수 4개를 같은 인자로 다시 정의 — 중복·짧은 낱말 거절, 적용 전 성적 확인, 기록 남기기, 방문자 줄 상한, 새 표 정리.',
+    '--   서버(service_role) 전용 — RLS 켜고 정책 0건.',
+    '--',
+    '-- 적용 순서: 010 다음(스테이징 먼저). 코드와 순서 무관 — 011 없이 코드만 올리면 칩 주기(자동 생성·적용·끄기)와 화면의 칩 구역이 조용히 쉰다. 011 만 먼저 올려도 옛 코드는 그대로 돈다.',
+    '-- 롤백: sql-tools/rollback.sql 의 011 블록(그 뒤 010 을 다시 실행해 함수 4개를 옛 정의로 되돌린다).',
+    '',
+    auto,
+    '',
+  ].join('\n')
+  out.set('011_chip_auto.sql', { group: 'sql', content: Buffer.from(body, 'utf-8'), source: SQL_CHIP_AUTO_SRC, target: 'sql' })
 }
 
 // ④ templates/ — 키트에서 직접 관리(생성하지 않고 해시만 싣는다)

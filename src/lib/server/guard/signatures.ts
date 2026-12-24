@@ -7,7 +7,7 @@ import type { Detection, RequestInfo } from './types'
 /** 탐지에서 제외하는 경로 — 정적 자원·결제 웹훅·크론(서명·토큰으로 보호되는 서버 간 호출) */
 const EXEMPT_PREFIXES = ['/_app/', '/favicon', '/robots.txt', '/sitemap', '/api/webhooks', '/api/cron/']
 
-const isExemptPrefix = (path: string): boolean => EXEMPT_PREFIXES.some((x) => path.toLowerCase().startsWith(x))
+export const isExemptPrefix = (path: string): boolean => EXEMPT_PREFIXES.some((x) => path.toLowerCase().startsWith(x))
 
 export function isExemptPath(path: string): boolean {
   const p = path.toLowerCase()

@@ -5,14 +5,18 @@
 //   ④ 아니면 징후 탐지(경로·UA·공격 문자열·폭주) → 이벤트 기록 → 점수 합이 임계값 이상이면 자동 차단(다음 요청부터)
 //   ④-2 행동 판별(학습)로 '의심'이 된 접속지는 대응 단계에 따라: 관찰만 → 기록 / 속도 제한 → 짧은 시간에 몰린 요청만 429 / 자동 차단(승인 뒤) → 규칙 징후가 함께 있을 때만 차단
 //   ④-3 관리자 조치(#928): 속도 제한을 건 접속지는 읽기 요청만 429 · 정상으로 표시한 접속지는 학습 대응에서 뺀다 · 비상 방어 중에는 자동 차단 기준 절반 + 징후가 잡힌 접속지 속도 제한
+//   ④-4 필터 칩(#935): DB 에 저장된 작은 규칙. 시험 칩은 걸린 횟수만 모으고, 적용 칩은 가산점을 주거나 속도 제한을 건다 — 칩만으로는 차단되지 않는다(가산점은 다른 징후로 차단 판단이 열릴 때 한 번, 가장 높은 칩 하나 몫만 더해진다)
 //   ⑤ 위험 등급(3) 징후·자동 차단 발동은 호스트의 긴급 경보(onAlert)로 넘긴다 — 중복 억제·수신자·발송은 호스트(alert.ts) 몫
 // 안전장치: 모든 DB 오류는 통과(fail-open) · 사설 주소·예외 IP·현재 CMS 직원 접속지는 자동 차단하지 않는다.
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createBurstDetector, type BurstRule } from './burst'
+import { CHIP_LIMITS, createChipEvaluator, type ChipStatRow } from './chips'
+import { autoOffChip, fetchLiveChipRows } from './chipStore'
+import { createProbeCollector, type ProbeRow } from './probes'
 import { fetchActiveControls, fetchEmergencyUntil, type IpControlKind } from './controls'
 import { cleanDecoyPaths, detectDecoy } from './decoy'
 import { isPrivateIp, normalizeIp, parseIpList } from './ip'
-import { detectRequest, isExemptPath, queryForRecord } from './signatures'
+import { detectRequest, isExemptPath, isExemptPrefix, queryForRecord } from './signatures'
 import { blockIp, fetchActiveBlocks, fetchSettings, insertEvents, recentScore, type BlockedEntry } from './store'
 import { createVisitCollector, type VisitRow } from './learner/features'
 import { fetchLatestBehavior, fetchLearningSettings, setResponseMode } from './learner/store'
@@ -63,6 +67,10 @@ export interface GuardDeps {
   staffPublicPrefixes?: string[]
   /** 모인 방문 요약을 저장소로 넘긴다(응답 뒤 실행은 호스트 몫) — 없으면 수집하지 않는다 */
   onVisitFlush?: (rows: VisitRow[]) => void
+  /** 모인 칩 성적(걸린 횟수)을 저장소로 넘긴다(응답 뒤 실행은 호스트 몫) — 없으면 성적을 저장하지 않는다(칩 판정은 그대로 한다) */
+  onChipFlush?: (rows: ChipStatRow[]) => void
+  /** 없는 주소를 두드린 기록의 저장(1분마다, 응답 뒤) — 연결하지 않으면 모으지 않는다(칩 자동 생성 재료) */
+  onProbeFlush?: (rows: ProbeRow[]) => void
 }
 
 export interface GuardHealthInfo {
@@ -145,6 +153,10 @@ export function createGuard(deps: GuardDeps) {
   /** 비상 방어로 낮춘 기준에만 걸린 자동 차단의 최대 시간(분) */
   const EMERGENCY_BLOCK_MAX_MINUTES = 60
   const throttle = new Map<string, { start: number; used: number }>()
+  /** 칩 가산점이 차단 기준에서 차지할 수 있는 몫 */
+  const CHIP_BONUS_SHARE = 0.3
+  /** 칩 목록을 이만큼 다시 읽지 못하면 내려놓는다 */
+  const CHIP_MAX_AGE_MS = 10 * 60_000
   /** 안전 차단기 — 이 인스턴스에서 10분 안에 이만큼 서로 다른 접속지가 학습 대응에 걸리면 학습이 틀렸다고 보고 '관찰만'으로 내린다 */
   const BREAKER_WINDOW_MS = 10 * 60_000
   const BREAKER_IPS = 15
@@ -167,13 +179,43 @@ export function createGuard(deps: GuardDeps) {
     }
     return c.kind
   }
+  /** 필터 칩 — 칩 목록은 설정과 같은 주기로 다시 읽는다. 속도 제한 창과 안전 차단기는 학습 대응과 따로 센다(한 요청을 두 번 세지 않게) */
+  const chipEval = createChipEvaluator({ now })
+  const chipThrottle = new Map<string, { start: number; used: number }>()
+  /** 칩별로 속도 제한에 걸린 접속지(칩 → 접속지 → 시각) — 한 칩에 너무 많은 접속지가 걸리면 그 칩만 끈다 */
+  const chipActed = new Map<string, Map<string, number>>()
+  /** 안전 차단기가 끈 칩(칩 → 다시 볼 ms) — DB 에서도 끄지만, 그 저장이 실패해도 이 인스턴스는 1시간 동안 그 칩에 대응하지 않는다 */
+  const chipTripped = new Map<string, number>()
+  /** 없는 주소를 두드린 기록 — 칩 자동 생성의 재료(숫자 요약만) */
+  const probes = deps.onProbeFlush ? createProbeCollector({ now }) : null
+  /** 접속지별 칩 가산점(걸린 적용 칩 가운데 가장 높은 점수 하나, 차단 판단 창 동안만) — 기록 점수가 아니라 여기에만 둔다: 칩끼리 쌓여 차단 기준에 닿지 않게 */
+  const chipPoints = new Map<string, { pts: number; exp: number }>()
+  let chipLoadedAt = 0
+  let chipListKey = ''
+  /** 칩 목록을 오래 다시 읽지 못했으면 내려놓는다 — 꺼 둔 칩이 읽기 오류 때문에 계속 돌지 않게(설정까지 못 읽는 장애 중에도 확인한다) */
+  function dropStaleChips(): void {
+    if (chipEval.size() === 0 || now() - chipLoadedAt <= CHIP_MAX_AGE_MS) return
+    chipEval.setChips([])
+    chipPoints.clear()
+    chipListKey = ''
+    console.warn('[guard] 필터 칩 목록을 오래 읽지 못해 내려놓음')
+  }
+  function chipBonus(ip: string): number {
+    const b = chipPoints.get(ip)
+    if (!b) return 0
+    if (now() >= b.exp) {
+      chipPoints.delete(ip)
+      return 0
+    }
+    return b.pts
+  }
   /** 속도 제한 창에 한 번 센다 — 이번 요청이 한도를 넘었으면 true */
-  function overLimit(ip: string, t: number): boolean {
-    let w = throttle.get(ip)
+  function overLimit(ip: string, t: number, windows: Map<string, { start: number; used: number }> = throttle): boolean {
+    let w = windows.get(ip)
     if (!w || t - w.start >= THROTTLE_WINDOW_MS) {
-      if (throttle.size >= MAP_CAP) throttle.clear()
+      if (windows.size >= MAP_CAP) windows.clear()
       w = { start: t, used: 0 }
-      throttle.set(ip, w)
+      windows.set(ip, w)
     }
     w.used++
     return w.used > THROTTLE_MAX
@@ -205,15 +247,25 @@ export function createGuard(deps: GuardDeps) {
     try {
       // 고도화 스위치는 따로 읽는다 — 표가 아직 없거나 읽지 못해도 기존 관제(설정·차단 목록)는 그대로 돌아야 한다
       // 관리자 조치·비상 방어도 따로 읽는다(#928 전 DB 에서는 못 읽는다 — 그때는 직전 값 유지, 처음이면 조치 없음)
-      const [s, list, l, c, e] = await Promise.all([
+      // 필터 칩도 따로 읽는다(#935 전 DB 에서는 못 읽는다 — 그때는 직전 목록 유지, 처음이면 칩 없음)
+      const [s, list, l, c, e, chipRows] = await Promise.all([
         fetchSettings(admin), fetchActiveBlocks(admin), fetchLearningSettings(admin).catch(() => null),
         (async () => fetchActiveControls(admin, now()))().catch(() => null), (async () => fetchEmergencyUntil(admin, now()))().catch(() => null),
+        (async () => fetchLiveChipRows(admin))().catch(() => null),
       ])
       settings = s
       // 읽기에 실패하면 직전 값을 그대로 둔다 — 꺼 둔 스위치가 일시 오류로 다시 켜지지 않게(한 번도 못 읽었으면 기본값)
       if (l) learning = l
       if (c) controls = new Map(c.map((x) => [x.ip, { kind: x.kind, exp: Date.parse(x.expiresAt) }]))
       if (e !== null) emergencyUntil = e
+      if (chipRows) {
+        // 칩 목록이 바뀌면(끄기·전체 스위치 포함) 그때까지의 가산점도 비운다 — 끈 칩의 몫이 남지 않게
+        const key = JSON.stringify(chipRows)
+        if (key !== chipListKey) chipPoints.clear()
+        chipListKey = key
+        chipEval.setChips(chipRows)
+        chipLoadedAt = now()
+      } else dropStaleChips()
       // 직원 접속지는 차단 판단 때만이 아니라 평소에도 맞춰 둔다 — 수집·속도 제한에서 빼기 위해(5분 캐시, 기다리지 않는다)
       void loadProtected(admin)
       void loadBehavior(admin)
@@ -222,6 +274,7 @@ export function createGuard(deps: GuardDeps) {
     } catch (err) {
       console.error('[guard] 상태 조회 실패(통과 처리):', err instanceof Error ? err.message : 'unknown')
       noteState(false)
+      dropStaleChips()
     } finally {
       // 실패해도 같은 시간 동안은 다시 조회하지 않는다 — 장애 중 요청마다 DB 를 두드리지 않게
       loadedAt = now()
@@ -298,6 +351,70 @@ export function createGuard(deps: GuardDeps) {
     return { detection: { category: 'abuse', signature: 'manual_throttle', severity: 1, score: 0 }, retryAfterSec: THROTTLE_WINDOW_MS / 1000 }
   }
 
+  /**
+   * 필터 칩 대응 — 걸린 칩 가운데 '적용' 칩만 반영한다. 점수 칩은 가벼운 징후로 기록하되 기록 점수는 0 이다 — 칩만으로는 차단 판단이 열리지도, 점수가 쌓이지도 않는다.
+   * 칩 점수는 접속지별 가산점(가장 높은 칩 하나, 최대 30)으로만 기억해 두었다가, 칩이 아닌 징후로 차단 판단이 열릴 때 합계에 한 번 더한다.
+   * 속도 제한 칩은 읽기 요청이 10초 20번을 넘는 몫만 429. '시험' 칩은 성적(걸린 횟수)만 모은다.
+   * 보호 대상 — 직원 접속지 · 관리자가 정상으로 표시한 접속지 · 관리자·결제·서명·인증 주소 · 사이트 자체 파일 구역 — 에는 대응하지 않고 성적에 따로 센다. 다른 사이트가 불러온 요청과 파일 확장자로 끝나는 주소에는 대응도 집계도 하지 않는다.
+   * 짧은 시간에 너무 많은 접속지가 한 칩의 속도 제한에 걸리면(그 칩이 틀렸다는 뜻) 그 칩만 끄고(DB 에서도 끈다) 위험 등급으로 남긴다. 다른 칩은 계속 일한다.
+   */
+  function chipResponse(ip: string, info: RequestInfo, basePath: string, markedNormal: boolean): { detections: Detection[]; retryAfterSec?: number } | null {
+    if (chipEval.size() === 0) return null
+    // 보호 대상은 서버가 아는 사실(접속지·주소)로만 정한다. '다른 사이트가 불러온 요청' 표시는 보내는 쪽이 꾸밀 수 있어 따로 둔다 —
+    // 대응하지 않되 성적에도 넣지 않는다(꾸민 요청 하나로 칩이 '보호 대상이 걸린 칩'이 되어 꺼지거나 적용이 막히지 않게).
+    // 주소 끝의 파일 확장자(.js·.png …)도 보내는 쪽이 마음대로 붙일 수 있으므로 같은 취급이다.
+    const lowerPath = basePath.toLowerCase()
+    const guarded = markedNormal || protectedIps.has(ip) || isExemptPrefix(lowerPath) || learnedExempt.some((p) => lowerPath === p || lowerPath.startsWith(`${p}/`))
+    const quiet = !guarded && (info.secFetchSite === 'cross-site' || isExemptPath(lowerPath))
+    const hits = chipEval.evaluate(ip, { path: basePath, userAgent: info.userAgent ?? '', method: info.method, browserMarks: Boolean(info.secFetchSite) || info.hasReferer === true }, { visitor: () => deps.visitHash?.(ip) ?? '', guarded, quiet })
+    const due = chipEval.takeDue()
+    if (due) deps.onChipFlush?.(due)
+    const t = now()
+    if (hits.length === 0) return null
+    const detections: Detection[] = []
+    let slow: string | null = null
+    for (const c of hits) {
+      if (c.status !== 'active') continue
+      const paused = chipTripped.get(c.id)
+      if (paused !== undefined) {
+        if (t < paused) continue
+        chipTripped.delete(c.id)
+      }
+      if (c.action === 'throttle') slow ??= c.id
+      else {
+        detections.push({ category: c.category, signature: `chip_${c.id}`, severity: 1, score: 0, detail: { chip: c.id, points: c.score } })
+        if (c.score > 0) {
+          const held = chipPoints.get(ip)
+          const live = held && t < held.exp ? held : null
+          if (!held && chipPoints.size >= MAP_CAP) chipPoints.clear()
+          // 더 낮은 칩에 다시 걸려도 높은 가산점의 기한은 늘리지 않는다
+          if (!live || c.score >= live.pts) chipPoints.set(ip, { pts: c.score, exp: t + settings.windowMinutes * 60_000 })
+        }
+      }
+    }
+    if (slow === null || (info.method !== 'GET' && info.method !== 'HEAD') || !overLimit(ip, t, chipThrottle)) return detections.length > 0 ? { detections } : null
+    let seen = chipActed.get(slow)
+    if (!seen) {
+      if (chipActed.size >= CHIP_LIMITS.maxChips) chipActed.clear()
+      chipActed.set(slow, (seen = new Map()))
+    }
+    seen.set(ip, t)
+    if (seen.size > BREAKER_IPS) for (const [k, v] of seen) if (t - v >= BREAKER_WINDOW_MS) seen.delete(k)
+    if (seen.size > BREAKER_IPS) {
+      // 그 칩만 끈다 — DB 에서 꺼 다른 서버도 함께 내려놓게 하고(실패해도 이 인스턴스는 1시간 대응하지 않는다), 위험 등급으로 남겨 알린다
+      const tripped = slow
+      chipActed.delete(tripped)
+      chipPoints.clear()
+      if (chipTripped.size >= CHIP_LIMITS.maxChips) chipTripped.clear()
+      chipTripped.set(tripped, t + 3600_000)
+      console.warn('[guard] 필터 칩 안전 차단기 작동 — 그 칩을 끔')
+      const admin = deps.getAdmin()
+      if (admin) void autoOffChip(admin, tripped, 'breaker').then(() => { loadedAt = 0 }).catch((err: unknown) => console.error('[guard] 칩 끄기 실패(무시):', err instanceof Error ? err.message : 'unknown'))
+      return { detections: [...detections, { category: 'abuse', signature: 'chip_breaker', severity: 3, score: 0, detail: { chip: tripped } }] }
+    }
+    return { detections: [...detections, { category: 'abuse', signature: 'chip_throttle', severity: 1, score: 0, detail: { chip: slow } }], retryAfterSec: THROTTLE_WINDOW_MS / 1000 }
+  }
+
   /** 비상 방어 중 징후가 잡힌 접속지인가 — 비상 방어가 끝나면 함께 풀린다 */
   function isWatched(ip: string): boolean {
     if (!emergencyOn()) {
@@ -363,16 +480,19 @@ export function createGuard(deps: GuardDeps) {
     await loadProtected(admin)
     if (protectedIps.has(ip)) return null
     // 기록할 때마다 합계를 본다 — 간격을 두면 몇 초 만에 끝나는 공격을 놓친다. 조회 수는 기록 횟수 제한(같은 징후 1분 1회·분당 예산)이 함께 막는다
-    const total = await recentScore(admin, ip, settings.windowMinutes)
+    // 칩 가산점은 여기서만 더한다 — 이 판단은 칩이 아닌 주의 등급 이상 징후가 기록됐을 때만 열린다
     const urgent = emergencyOn()
     const threshold = urgent ? Math.ceil(settings.blockThreshold / 2) : settings.blockThreshold
+    // 가산점은 그때의 차단 기준의 30% 까지만 — 기준을 낮게 잡았거나 비상 방어 중일 때 칩의 비중이 커지지 않게
+    const bonus = Math.min(chipBonus(ip), Math.floor(threshold * CHIP_BONUS_SHARE))
+    const total = (await recentScore(admin, ip, settings.windowMinutes)) + bonus
     if (total < threshold || isCurrentlyBlocked(ip)) return null // 동시에 온 요청이 먼저 차단했으면 끝
     // 비상 방어로 낮춘 기준에만 걸린 차단은 짧게 건다 — 비상 방어가 끝난 뒤 오래 남지 않게(평소 기준을 넘겼으면 평소 시간 그대로)
     const lowered = urgent && total < settings.blockThreshold
     const minutes = lowered ? Math.min(settings.blockMinutes, EMERGENCY_BLOCK_MAX_MINUTES) : settings.blockMinutes
     await blockIp(admin, {
       ip,
-      reason: `자동 차단 — 최근 ${settings.windowMinutes}분 위험 점수 ${total}${lowered ? ' (비상 방어 중 — 기준 절반)' : ''}`,
+      reason: `자동 차단 — 최근 ${settings.windowMinutes}분 위험 점수 ${total}${bonus > 0 ? ` (필터 칩 가산 ${bonus} 포함)` : ''}${lowered ? ' (비상 방어 중 — 기준 절반)' : ''}`,
       source: 'auto',
       score: total,
       minutes,
@@ -507,18 +627,20 @@ export function createGuard(deps: GuardDeps) {
           if (watched.size >= MAP_CAP) watched.clear()
           watched.set(ip, emergencyUntil)
         }
-        const detections = learned ? [...found, learned.detection] : found
+        const chip = chipResponse(ip, info, basePath, control === 'normal')
+        const detections = learned || chip ? [...found, ...(learned ? [learned.detection] : []), ...(chip?.detections ?? [])] : found
         if (detections.length === 0) return PASS
         const events: GuardEvent[] = detections.map((d) => ({
-          // 학습 대응 기록은 공격 징후가 없는 요청에도 남는다 — 주소는 첫 구간만 남긴다(뒤쪽에 일회용 값이 든 주소가 있다)
-          ...d, ip, method: info.method, path: d.signature.startsWith('learned_') || d.signature === 'manual_throttle' ? `/${basePath.split('/')[1] ?? ''}/*` : basePath, userAgent: info.userAgent,
+          // 학습 대응·칩 기록은 공격 징후가 없는 요청에도 남는다 — 주소는 첫 구간만 남긴다(뒤쪽에 일회용 값이 든 주소가 있다)
+          ...d, ip, method: info.method, path: d.signature.startsWith('learned_') || d.signature.startsWith('chip_') || d.signature === 'manual_throttle' ? `/${basePath.split('/')[1] ?? ''}/*` : basePath, userAgent: info.userAgent,
           // 공격 문자열은 주소 뒤쪽에 실려 오는 일이 많아 경로만으로는 무엇을 했는지 알 수 없다
           ...(info.search && showsAttack(d) ? { detail: { ...d.detail, query: queryForRecord(info.search) } } : {}),
           // 접속지 출처(나라·통신망)는 참고용으로만 남긴다 — 판단에는 쓰지 않는다
         })).map((e) => (info.origin ? { ...e, detail: { ...e.detail, origin: info.origin } } : e))
         await dispatch(events)
         const nowBlocked = isCurrentlyBlocked(ip)
-        return { blocked: nowBlocked, detections, ...(!nowBlocked && learned?.retryAfterSec ? { throttled: { retryAfterSec: learned.retryAfterSec } } : {}) }
+        const retryAfterSec = learned?.retryAfterSec ?? chip?.retryAfterSec
+        return { blocked: nowBlocked, detections, ...(!nowBlocked && retryAfterSec ? { throttled: { retryAfterSec } } : {}) }
       } catch (err) {
         console.error('[guard] 검사 오류(통과 처리):', err instanceof Error ? err.message : 'unknown')
         return PASS
@@ -553,6 +675,11 @@ export function createGuard(deps: GuardDeps) {
         const lower = path.toLowerCase()
         if (isStaffHit(lower, status)) collector.markStaff(ip)
         if (learnedSkips(info, lower)) return
+        if (probes) {
+          probes.note(path, status, () => deps.visitHash?.(ip) ?? '')
+          const due = probes.takeDue()
+          if (due) deps.onProbeFlush?.(due)
+        }
         collector.note(ip, { path, search: info.search, userAgent: info.userAgent, status, flagged })
         const rows = collector.takeDue()
         if (rows) deps.onVisitFlush?.(rows)

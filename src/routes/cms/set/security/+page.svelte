@@ -50,6 +50,16 @@
     alert: data.alert && live.alert ? { ...live.alert.alert, settings: data.alert.settings } : data.alert,
   })
 
+  // 필터 칩 — 상태 이름과, 지금 상태에서 누를 수 있는 다음 상태
+  type ChipStatus = 'shadow' | 'active' | 'off'
+  const CHIP_STATUS_LABEL: Record<ChipStatus, string> = { shadow: '시험', active: '적용', off: '꺼짐' }
+  const CHIP_NEXT: Record<ChipStatus, Array<{ status: ChipStatus; label: string }>> = {
+    shadow: [{ status: 'active', label: '적용' }, { status: 'off', label: '끄기' }],
+    active: [{ status: 'off', label: '끄기' }],
+    off: [{ status: 'shadow', label: '다시 시험' }],
+  }
+  const chipActive = $derived(view.chips ? view.chips.rows.filter((c) => c.status === 'active').length : 0)
+
   // 집계 그래프 보기 방식 — 원형 / 막대(선택은 이 브라우저에 기억)
   type ChartView = 'ring' | 'bars'
   const CHART_VIEW_KEY = 'cms.security.chartView'
@@ -883,6 +893,49 @@
     </section>
     </div>
 
+    {#if view.chips}
+      <section class="setting-section">
+        <div class="section-head alert-head">
+          <h3 class="sub-title flat">필터 칩</h3>
+          <span class="section-badge num" title="적용 중 {chipActive.toLocaleString()}개" aria-label="적용 중 {chipActive.toLocaleString()}개">{chipActive.toLocaleString()}</span>
+          <span class="chip-note">자동 적용 {view.chips.auto ? '켜짐' : '꺼짐'}</span>
+          {#if data.canManage}
+            <form class="head-act" method="POST" action="?/chipAuto" use:enhance={submit}>
+              <input type="hidden" name="on" value={view.chips.auto ? '0' : '1'} />
+              <button type="submit" class="btn-mini on-white">{view.chips.auto ? '자동 적용 끄기' : '자동 적용 켜기'}</button>
+            </form>
+          {/if}
+        </div>
+        {#if view.chips.rows.length === 0}
+          <p class="no-data">아직 만들어진 칩이 없습니다.</p>
+        {:else}
+          <div class="rt-list">
+            <div class="rt-row rt-head chip-row"><span>상태</span><span>조건</span><span>대응</span><span>걸린 횟수</span><span>보호 대상</span><span>구분</span><span></span></div>
+            {#each view.chips.rows as c (c.id)}
+              <div class="rt-row chip-row" class:chip-off={c.status === 'off'}>
+                <span><span class="badge {c.status === 'active' ? 'badge-error' : c.status === 'shadow' ? 'badge-info' : ''}">{CHIP_STATUS_LABEL[c.status]}</span></span>
+                <span class="reason" title={c.note ?? c.label}>{c.label}</span>
+                <span>{c.action === 'throttle' ? '속도 제한' : `가산점 ${c.score}`}</span>
+                <span>{c.hits.toLocaleString()}회 · {c.visitors.toLocaleString()}곳</span>
+                <span>{c.guarded.toLocaleString()}회</span>
+                <span><span class="badge {c.source === 'auto' ? 'badge-warn' : 'badge-info'}">{c.source === 'auto' ? '자동' : '수동'}</span></span>
+                <span class="row-act chip-act">
+                  {#if data.canManage}
+                    {#each CHIP_NEXT[c.status] as n (n.status)}
+                      <form method="POST" action="?/chipStatus" use:enhance={submit}>
+                        <input type="hidden" name="id" value={c.id} />
+                        <button type="submit" class="btn-mini" class:btn-mini-main={n.status === 'active'} name="status" value={n.status}>{n.label}</button>
+                      </form>
+                    {/each}
+                  {/if}
+                </span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
+
     {#if view.alert}
       <section class="setting-section">
         <div class="section-head alert-head">
@@ -1082,6 +1135,10 @@
   .bot-dev { font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; }
   .bot-act { gap: 6px; align-items: center; }
   .bot-closed { opacity: 0.6; }
+  .chip-row { grid-template-columns: 60px minmax(0, 1fr) 90px 130px 80px 60px 130px; white-space: nowrap; }
+  .chip-act { gap: 6px; }
+  .chip-note { font: var(--text-pc-script-12); color: var(--cs-text-light); }
+  .chip-off { opacity: 0.6; }
   .btn-mini.btn-mini-main { background: var(--cs-purple); color: var(--cs-white); }
   .btn-mini.btn-mini-main:hover { background: var(--crazy-shot-purple-80); }
   .btn-mini:disabled { cursor: default; opacity: 0.6; }

@@ -84,7 +84,7 @@ node packages/guard-kit/doctor.mjs <호스트 루트>            # 빠진 연결
 ```
 files/        원본과 같은 경로로 복사되는 코드 (생성물 — 직접 고치지 않는다)
   core          src/lib/server/guard/{types,ip,signatures,promptInjection,burst,store,guard,alert,rateLimit,index,decoy}.ts · learner/{features,eventLearning,store,run}.ts   호스트 import 0건
-  api           src/routes/api/cron/security-cleanup/+server.ts · security-learn/+server.ts
+  api           src/routes/api/cron/security-cleanup/+server.ts · security-learn/+server.ts · security-chips/+server.ts
   tests         src/__tests__/server/guard/{guard,alert,signatures,rateLimit,decoy}.test.ts · learner/{features,eventLearning,run}.test.ts
   secrets       src/lib/server/secretHash.ts                                    (선택 --with-secrets)
   cms           src/routes/cms/set/security/** · guardOffWarnings.ts · securityIpProfile.ts(+시험 3)    (선택 --with-cms, 호스트 화면 부품 의존)
@@ -140,6 +140,8 @@ DB 스키마 변경 여부를 각 행에 적습니다.
 | cms·sql | 대시보드 2개 파일·`securityIpProfile.ts`(신규, +시험)·`sql/004_console_queries.sql`(신규) | **1.3.0** 접속지 행위 기록·탐지 기록 상세 펼쳐 보기, 쪽 단위 목록·정렬, 차단 기간 변경(1시간·24시간·지속) | **DB 변경 있음**: 조회 함수 2(`cms_security_top_ips`·`cms_security_ip_profile`), 표·칸 변경 없음. 대시보드를 쓰면 코드보다 먼저 004 적용. 새 호스트 의존 3개(HOST_TODO §3) |
 | 생성기·도구 | `scripts/build-guard-kit.mjs`·`sql-tools/{verify,smoke,rollback}.sql` | **1.3.0** 자동 점검 보안봇 제외(잘라 내기 + 흔적이 남으면 빌드 중단), 004 생성, 점검 71 → 77개 항목 | — |
 | core·host·sql | `learner/{behavior,response}.ts`(신규, +시험 2)·`learner/{features,store,run,eventLearning}.ts`·`guard.ts`·`types.ts`·`index.ts`·`templates/…/{handle,instance}.ts`·`sql/006` | **1.5.0** 행동 판별 학습 + 단계별 대응(관찰만 → 속도 제한 → 승인 뒤 차단), 429 응답, `learnedExemptPrefixes`, 징후 학습을 접속지 수 기준으로 |
+| core·host·api·cms·sql | `probes.ts`·`learner/chipCycle.ts`(신규, +시험 2)·`chips.ts`·`chipStore.ts`·`guard.ts`·`index.ts`·`security-chips` 크론(신규)·대시보드 `+page.server.ts`·`+page.svelte`·`templates/…/instance.ts`·`sql/011` | **1.10.0** 필터 칩 자가 고도화 — 없는 주소를 두드린 기록과 탐지 기록에서 칩을 스스로 만들고(항상 시험 상태), 나쁜 칩은 끈다. 자동 적용(기본 꺼짐 — 대시보드에서 켠다)을 켜면 시험 성적이 좋은 속도 제한 칩만 스스로 적용한다. 안전 차단기는 문제 칩만 끈다. 가산점은 차단 기준의 30% 까지. 대시보드에 칩 목록·적용/끄기·자동 적용 스위치. 외부 AI 를 쓰지 않는다 |
+| core·host·sql | `chips.ts`·`chipStore.ts`(신규, +시험 2)·`guard.ts`·`index.ts`·`learner/run.ts`·`templates/…/instance.ts`·`sql/010` | **1.9.0** 필터 칩 — DB 에 저장되는 작은 규칙을 배포 없이 등록·시험·적용·끄기(정해진 재료의 조합만, 점수 더하기·속도 제한까지 — 직접 차단 없음), 칩별 성적 저장, 전체 스위치 `chips_enabled`. 적용 직후 칩 0개(동작 변화 없음) |
 | core·cms·sql | `learner/features.ts`(+시험)·`guard.ts`(+시험)·대시보드 `+page.server.ts`·`+page.svelte`·`CmsStatRing3D`·`CmsStatBars3D`·`sql/009` | **1.8.0** '전체 트래픽' 가운데 숫자를 실제 고객 수로(자동 프로그램·직원이 아니고 화면을 열어 그 화면이 동작한 접속지), 직원 접속지 제외(`staffPathPrefixes`·`staffPublicPrefixes`), '자동 프로그램' 구역 추가·'자동 프로그램 제외' 버튼 삭제 |
 | core·cms·sql | `learner/features.ts`(+시험)·대시보드 `+page.server.ts`·`+page.svelte`·`sql/008` | **1.7.0** 관제 화면 '전체 트래픽' 카드 + '자동 프로그램 제외'(검색 로봇·수집 프로그램·탐지 징후 묶음을 빼고 보기) |
 | core·cms·sql | `controls.ts`(신규, +시험 1)·`guard.ts`·`index.ts`·`learner/{store,run,response}.ts`·`SecurityConsole.svelte`·`securityConsole.ts`·대시보드 `+page.server.ts`·`sql/007` | **1.6.0** 콘솔 조치 — 접속지 속도만 제한·정상으로 표시(학습 반영)·비상 방어 30분·이전 학습으로 되돌리기 |

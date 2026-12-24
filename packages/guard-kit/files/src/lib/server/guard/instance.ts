@@ -6,6 +6,7 @@ import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { runInBackground } from '$lib/server/contractArchive/archiveNow'
 import { createAlerter } from './alert'
+import { mergeChipStats, mergeProbes } from './chipStore'
 import { createGuard } from './guard'
 import { normalizeIp } from './ip'
 import { mergeVisits } from './learner/store'
@@ -71,6 +72,16 @@ export const guard = createGuard({
     const admin = getGuardAdmin()
     const usable = rows.filter((r) => r.visitor !== '')
     if (admin && usable.length > 0) runInBackground(() => mergeVisits(admin, usable))
+  },
+  // 칩 성적 저장도 응답 뒤에 한다 — 응답 뒤 실행을 보장할 수 없으면 이번 몫은 버린다(칩 판정에는 영향 없음).
+  onChipFlush: (rows) => {
+    const admin = getGuardAdmin()
+    if (admin) runInBackground(() => mergeChipStats(admin, rows))
+  },
+  // 없는 주소 기록 저장도 응답 뒤에 한다(칩 자동 생성 재료) — 저장소가 아직 없으면(#938 전) 조용히 버린다.
+  onProbeFlush: (rows) => {
+    const admin = getGuardAdmin()
+    if (admin) runInBackground(() => mergeProbes(admin, rows).catch(() => 0))
   },
   getProtectedIps: getRecentStaffIps,
   // 행동 판별이 보지 않는 주소 — 관리자 화면·기능과, 속도 제한이 걸리면 안 되는 결제·계약 서명·인증·QR 흐름
