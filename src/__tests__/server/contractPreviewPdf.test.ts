@@ -161,19 +161,17 @@ describe('preview-pdf 라우트 배선(소스 점검)', () => {
   it('관리자 뷰어는 서명 완료이고 최종본이 없으면 미리보기 URL을 쓰며 내려받기는 최종본에만 있다', () => {
     const v = readFileSync('src/lib/components/cms/RentalContractViewer.svelte', 'utf8')
     expect(v).toContain("`/api/cms/contracts/${contractId}/preview-pdf`")
-    expect(v).toContain('{:else if contractPdfUrl || previewPdfUrl}')
-    expect(v).toMatch(/<PdfViewer src=\{previewPdfUrl\} title=\{`전자계약서_미리보기_\$\{reservationId\}\.pdf`\} \/>/)
+    expect(v).toContain('contractPdfUrl ?? previewPdfUrl')
+    expect(v).toContain('downloadable={!!contractPdfUrl}')
     expect(v).toContain('임시 미리보기이며 법적 증빙 최종본이 아닙니다')
   })
 
-  it('서명 전(미서명·발송 전)에도 PDF 뷰어 영역이 빈 캔버스로 항상 열려 있다', () => {
+  it('패널 안에는 PDF 뷰어를 두지 않고 서명 완료 건만 공통 통합 뷰어로 연다(2026-12-24)', () => {
     const v = readFileSync('src/lib/components/cms/RentalContractViewer.svelte', 'utf8')
-    expect(v).toContain('{#if !customerSignedAt}')
-    expect(v).toContain('<PdfViewer src={null}')
-    expect(v).toContain('고객이 서명을 완료하면 이곳에 계약서 PDF가 표시됩니다.')
-    // 빈 상태는 같은 자체 뷰어(도구줄 포함)를 쓰되 PDF 주소가 없어 요청하지 않는다
-    const pv = readFileSync('src/lib/components/common/PdfViewer.svelte', 'utf8')
-    expect(pv).toContain("if (!url) {")
-    expect(pv).toContain("status = 'empty'")
+    expect(v).not.toContain('<PdfViewer')
+    expect(v).toContain('<MediaViewer items={pdfViewerItems}')
+    expect(v).toContain('customerSignedAt ? (contractPdfUrl ?? previewPdfUrl) : null')
+    // '보기'가 PDF 뷰어를 열어도 서명 완료 건의 완료 계약 공유 진입은 남아 있어야 한다
+    expect(v).toMatch(/\{#if !isRentalView && !issueBlocked && customerSignedAt\}[\s\S]{0,300}?완료 계약 공유<\/button>/)
   })
 })

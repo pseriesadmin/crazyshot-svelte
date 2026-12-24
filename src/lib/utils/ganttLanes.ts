@@ -16,7 +16,14 @@ function dayNum(date: string): number {
   return Math.round(Date.UTC(y, m - 1, d) / 86_400_000)
 }
 
-export function assignLanes<T extends LaneRow>(rows: T[], rangeFrom: string, rangeTo: string): T[][] {
+//  · sinkToBottom 에 해당하는 예약(미결제 만료)은 따로 배치해 나머지 예약의 모든 줄보다 아래에 둔다(2026-12-24, Stephen).
+export function assignLanes<T extends LaneRow>(rows: T[], rangeFrom: string, rangeTo: string, sinkToBottom?: (row: T) => boolean): T[][] {
+  if (sinkToBottom) {
+    return [
+      ...assignLanes(rows.filter((row) => !sinkToBottom(row)), rangeFrom, rangeTo),
+      ...assignLanes(rows.filter(sinkToBottom), rangeFrom, rangeTo),
+    ]
+  }
   const from = dayNum(rangeFrom)
   const to = dayNum(rangeTo)
   const items = rows

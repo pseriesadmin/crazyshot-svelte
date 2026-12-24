@@ -350,6 +350,7 @@
              모든 환경에서 같은 화면·도구줄을 보이고, 이후 복호화·원본 비교 기능을 붙일 수 있다(PdfViewer.svelte 상단 주석 참고). -->
         <div class="pdf-viewer">
           <PdfViewer
+            light
             src={pdfViewUrl}
             title={`전자계약서_${reservation?.reservation_code ?? reservation.id}.pdf`}
             downloadUrl={pdfDownloadUrl}
