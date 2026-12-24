@@ -80,7 +80,7 @@ integrations.ts  reportLoginFailure · inspectChatMessage · allowRequest   ← 
 
 ## 3. 요청 한 건의 흐름 — `guard.check(info)`
 
-입력 `RequestInfo`: `{ ip, method, path(디코딩 전 원본 경로), search('?' 포함 원본 쿼리), userAgent }` → 출력 `GuardVerdict`: `{ blocked: boolean, detections: Detection[] }`.
+입력 `RequestInfo`: `{ ip, method, path(디코딩 전 원본 경로), search('?' 포함 원본 쿼리), userAgent }`(+ 선택 칸 — 그 가운데 `dataRequest`(1.10.1): 화면을 그리지 않고 데이터만 돌려주는 요청인가, 직원 표시에만 쓴다) → 출력 `GuardVerdict`: `{ blocked: boolean, detections: Detection[] }`.
 
 | 단계 | 조건 | 결과 | 근거(guard.ts) |
 |---|---|---|---|
@@ -371,7 +371,7 @@ DB 에 인증번호·일회용 링크 값을 원문으로 두지 않기 위한 �
 `getGuardAdmin(): SupabaseClient | null` · `guard` · `guardAlerter`. 이 세 이름은 코어 밖의 모든 파일(크론·대시보드·연결 헬퍼)이 불러 쓰는 **고정 계약**이다. 채울 곳 4개는 `GUARD_KIT_TODO(1)~(4)` 주석.
 
 ### `handle.ts`
-`guardHandle: Handle` — `sequence(guardHandle, …)` 의 맨 앞. `event.isSubRequest` 면 건너뜀. 차단이면 `403 text/plain; charset=utf-8` + `cache-control: no-store` + `GUARD_BLOCK_MESSAGE`. 검사 예외는 삼키고 진행.
+`guardHandle: Handle` — `sequence(guardHandle, …)` 의 맨 앞. `event.isSubRequest` 면 건너뜀. 차단이면 `403 text/plain; charset=utf-8` + `cache-control: no-store` + `GUARD_BLOCK_MESSAGE`. 검사 예외는 삼키고 진행. 요청 정보에 `dataRequest: event.isDataRequest` 를 싣는다(1.10.1).
 `clientIp(event): string` — `getClientAddress()` 가 throw 하면 `''`.
 
 ### `integrations.ts`
@@ -478,6 +478,10 @@ DB 에 인증번호·일회용 링크 값을 원문으로 두지 않기 위한 �
 ### 18-2. 방문 요약 수집 — `learner/features.ts` + `guard.observe`
 
 `observe(info, status, flagged)` 는 hooks 가 **응답을 만든 뒤** 부른다. 하는 일은 메모리의 숫자에 더하기뿐이고(측정: 1건당 0.5ms 미만 — 시험이 상한을 지킨다), 1분에 한 번 늘어난 만큼을 `onVisitFlush(rows)` 로 넘긴다. 호스트 어댑터가 그것을 응답 뒤 실행(`runInBackground`)으로 `security_visit_merge` 에 보낸다.
+
+**직원 표시(1.8.0, 1.10.1 보완).** `isStaffHit` — 직원만 여는 주소(`staffPathPrefixes`, `staffPublicPrefixes` 제외)에서 요청 방식이 GET·HEAD·POST·PUT·PATCH·DELETE 이고 응답이 2xx 이며 `dataRequest` 가 아닐 때만 `markStaff(ip)`. 화면 데이터 요청은 로그인 전에도 2xx(이동 안내)가 나가고, SvelteKit 은 `/__data.json` 을 떼어 낸 주소를 넘기므로 호스트가 `dataRequest` 로 알려 줘야 한다. 그 밖의 요청 방식은 화면을 열지 않고도 2xx 가 나갈 수 있어 뺀다. 표시는 집계('실제 고객 수')와 손님 분류에만 쓰고 차단·허용에는 쓰지 않는다.
+
+**칩 성적 저장 시점(1.10.1).** `observe` 도 `chipEval.takeDue()` 를 본다 — 응답 뒤에 쌓인 '보호 대상에 걸린 횟수'가 다음 `check` 를 기다리지 않고 저장된다. `check` 와 같은 저장소를 쓰므로 중복 저장은 없다.
 
 | 세지 않는 요청 | 이유 |
 |---|---|

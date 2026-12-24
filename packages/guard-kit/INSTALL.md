@@ -91,6 +91,14 @@ npx vitest run src/__tests__/server/guard
 **운영 DB 먼저 → 코드 배포.** (005 는 코드보다 늦게 적용해도 오류는 없다 — 그동안 수집·학습만 꺼져 있다.) 배포 직후 `security_events` 의 접속지가 여러 값으로 찍히는지 확인한다(모두 같은 값이면 프록시 주소가 찍히는 것 — `auto_block` 을 끄고 INTEGRATION_GUIDE §7-7).
 끄기: `UPDATE public.security_guard_settings SET enabled = false WHERE id = 1;`(최대 30초 뒤 반영). 제거: INTEGRATION_GUIDE §15.
 
+## 1.10.1 에서 더할 일 (1.10.0 에서 올리는 경우)
+
+DB 변경 없음 — 코드만 바꾼다.
+
+1. 연결 틀을 고쳐 쓰고 있으면 `templates/src/lib/server/guard/handle.ts` 의 `dataRequest: event.isDataRequest` 한 줄을 요청 정보에 옮긴다 — 화면 데이터 요청이 직원 표시를 만들지 않게 한다(`HOST_TODO.md` 8절). 손대지 않은 `handle.ts` 는 설치기가 바꿔 준다.
+2. 스스로 만든 주소 칩은 그 주소에서 정상 화면이 나간 기록이 있으면 적용되지 않고, 적용 뒤에 생기면 꺼진다 — 따로 할 일은 없다. 칩을 읽는 조회에 `source` 칸이 더해졌다(`chipStore.ts` 를 고쳐 쓰는 호스트만 확인).
+3. 관리 화면의 각 서버 load 가 데이터를 읽기 전에 상위 권한 확인을 다시 실행하는지 점검한다(`HOST_TODO.md` 8절 — 키트 밖 호스트 화면의 몫).
+
 ## 1.10.0 에서 더할 일 (1.9.0 에서 올리는 경우)
 
 1. `sql/011_chip_auto.sql`(스테이징 먼저, 010 뒤). 코드와 순서 무관 — 011 이 없으면 칩 주기(자동 생성·적용·끄기)와 화면의 칩 구역이 조용히 쉬고, 사람이 넣은 칩은 그대로 일한다.

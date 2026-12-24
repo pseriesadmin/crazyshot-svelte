@@ -11,6 +11,7 @@
   import SecurityConsole from '$lib/components/cms/SecurityConsole.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
+  import { GUARD_UPDATES } from '$lib/utils/guardUpdates'
   import { agentLabel, describeAct, describeOrigin, eventDetail, gapLabel, judge, type IpEvent, type IpProfile } from '$lib/utils/securityIpProfile'
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
@@ -1006,6 +1007,19 @@
         </form>
       </section>
     {/if}
+
+    <section class="setting-section">
+      <div class="section-head alert-head">
+        <h3 class="sub-title flat">업데이트</h3>
+        <span class="section-badge">{GUARD_UPDATES[0].version}</span>
+      </div>
+      <div class="rt-row rt-head upd-row upd-head"><span>버전</span><span>배포일</span><span>내용</span></div>
+      <div class="rt-list upd-list">
+        {#each GUARD_UPDATES as u (u.version)}
+          <div class="rt-row upd-row"><span>{u.version}</span><span>{u.date}</span><span class="upd-text">{u.items.join(' · ')}</span></div>
+        {/each}
+      </div>
+    </section>
   </div>
 </div>
 
@@ -1135,6 +1149,11 @@
   .bot-dev { font: var(--text-pc-script-12); color: var(--cs-text-mid); white-space: nowrap; }
   .bot-act { gap: 6px; align-items: center; }
   .bot-closed { opacity: 0.6; }
+  .upd-row { grid-template-columns: 70px 100px minmax(0, 1fr); }
+  .upd-text { font-weight: 400; }
+  /* 내역은 4줄 높이까지만 보이고 그 아래는 카드 안에서 스크롤한다 */
+  .upd-head { margin-bottom: 6px; }
+  .upd-list { max-height: 210px; overflow-y: auto; }
   .chip-row { grid-template-columns: 60px minmax(0, 1fr) 90px 130px 80px 60px 130px; white-space: nowrap; }
   .chip-act { gap: 6px; }
   .chip-note { font: var(--text-pc-script-12); color: var(--cs-text-light); }

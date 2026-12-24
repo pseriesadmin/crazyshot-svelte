@@ -1,7 +1,7 @@
 {
   "kit": "guard-kit",
-  "version": "1.10.1",
-  "baseCommit": "60dcab30",
+  "version": "1.10.2",
+  "baseCommit": "dfb8c7fa",
   "files": [
     {
       "path": "001_security_guard.sql",
@@ -410,6 +410,13 @@
       "sha256": "dd48c69344aeb3a3878454791f5c7225beb328ea49dfd9259fe07efd793c20a8"
     },
     {
+      "path": "src/lib/utils/guardUpdates.ts",
+      "group": "cms",
+      "target": "files",
+      "source": "src/lib/utils/guardUpdates.ts",
+      "sha256": "5a1fd8892a96f16760e590d2f7c11f441157f7de2433e8cffa5722933a0bf127"
+    },
+    {
       "path": "src/lib/utils/securityConsole.ts",
       "group": "cms",
       "target": "files",
@@ -456,7 +463,7 @@
       "group": "cms",
       "target": "files",
       "source": "src/routes/cms/set/security/+page.svelte",
-      "sha256": "6d17e3663a5fa4f1d9bb9f07726e3dcd61774cc83dfe0329639be660a1678396"
+      "sha256": "4e1a6f4ba93f60fe3c9c056f934148f8cb98b09eb663784b55a90cabacd23ae2"
     },
     {
       "path": "src/routes/cms/set/security/live/+server.ts",

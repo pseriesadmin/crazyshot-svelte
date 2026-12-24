@@ -30,7 +30,7 @@ import { execSync } from 'node:child_process'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KIT = path.join(ROOT, 'packages', 'guard-kit')
-const KIT_VERSION = '1.10.1'
+const KIT_VERSION = '1.10.2'
 const CHECK = process.argv.includes('--check')
 const SQL_SRC = 'supabase/migrations/20261110160000_807_security_guard.sql'
 const SQL_CUT_ANCHOR = '-- 감사로그 이벤트에 보안 관제 조작'
@@ -64,6 +64,7 @@ const FILE_LIST = [
   ['src/routes/cms/set/security/+page.server.ts', 'cms'],
   ['src/routes/cms/set/security/+page.svelte', 'cms'],
   ['src/routes/cms/set/security/live/+server.ts', 'cms'], // 화면의 블록별 자동 갱신(읽기 전용)
+  ['src/lib/utils/guardUpdates.ts', 'cms'], // 화면 '업데이트' 카드의 버전별 내역 — 맨 위 버전이 KIT_VERSION 과 같아야 한다(아래 점검)
   ['src/lib/utils/guardOffWarnings.ts', 'cms'], // 화면 상단 '꺼진 방어 항목' 안내 판정
   ['src/lib/utils/securityIpProfile.ts', 'cms'], // 접속지 행위 기록·탐지 상세를 쉬운 말로 푸는 순수 함수
   ['src/lib/utils/securityConsole.ts', 'cms'], // 콘솔 — 사건 묶기·상황 판정·평소와 비교·학습 현황(순수 함수)
@@ -86,6 +87,15 @@ const FILE_LIST = [
   ['src/__tests__/utils/securityIpProfile.test.ts', 'cms'],
   ['src/__tests__/utils/securityConsole.test.ts', 'cms'],
 ]
+
+// 버전을 올리면 업데이트 내역도 같이 올린다 — 빠뜨리면 생성·점검 모두 멈춘다(관제 화면 '업데이트' 카드가 낡지 않게)
+{
+  const top = /version:\s*'([^']+)'/.exec(fs.readFileSync(path.join(ROOT, 'src/lib/utils/guardUpdates.ts'), 'utf-8').split('export const GUARD_UPDATES')[1] ?? '')
+  if (!top || top[1] !== KIT_VERSION) {
+    console.error(`[중단] 업데이트 내역(src/lib/utils/guardUpdates.ts)의 맨 위 버전(${top ? top[1] : '없음'})이 KIT_VERSION(${KIT_VERSION})과 다릅니다. 새 버전 내역을 맨 위에 더하세요.`)
+    process.exit(1)
+  }
+}
 
 /** 보안봇 제외 — [시작(포함), 끝(제외), 대신 넣을 글]. 끝이 null 이면 시작 글만 바꾼다. 시작은 파일에 정확히 1곳이어야 한다 */
 const BOT_CUTS = {
