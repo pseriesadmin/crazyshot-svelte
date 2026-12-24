@@ -33,7 +33,9 @@ function fakeAdmin(opts: Opts = {}): { admin: SupabaseClient; calls: Calls } {
       return { select: () => ({ is: () => ({ order: () => ({ limit: async () => ({ data: rows, error: null }) }) }) }) }
     }
     if (table === 'security_filter_chips') {
-      return { select: () => ({ in: () => ({ order: () => ({ limit: async () => { calls.chipReads++; return opts.chips === 'error' ? { data: null, error: { message: 'relation does not exist' } } : { data: opts.chips ?? [], error: null } } }) }) }) }
+      // 실제 DB 처럼 요청한 칸만 돌려준다 — 조회에서 칸을 빼먹으면 시험이 잡는다
+      const pick = (cols: string) => (opts.chips === 'error' ? [] : opts.chips ?? []).map((r) => (r && typeof r === 'object' ? Object.fromEntries(Object.entries(r).filter(([k]) => cols.split(',').includes(k))) : r))
+      return { select: (cols: string) => ({ in: () => ({ order: () => ({ limit: async () => { calls.chipReads++; return opts.chips === 'error' ? { data: null, error: { message: 'relation does not exist' } } : { data: pick(cols), error: null } } }) }) }) }
     }
     throw new Error('unexpected table ' + table)
   }
@@ -321,5 +323,48 @@ describe('관제 ↔ 필터 칩', () => {
     await g.check(req())
     await g.check(req({ path: '/shop' }))
     expect(hashed).toBe(0)
+  })
+  it('자동으로 생긴 주소 칩이 실제로 있는 주소를 보면 성적에 남긴다 — 정상 화면(읽기 요청·2xx)이 나간 때만, 기록 수집 스위치와 무관하게', async () => {
+    const auto = chipRow({ status: 'shadow', action: 'throttle', score: 0, source: 'auto', cond: { pathPrefix: '/account/rental' } })
+    const { g, flushed, tick } = setup({ chips: [auto], collect: false })
+    await g.check(req({ path: '/shop' }))
+    g.observe(req({ path: '/account/rental' }), 200, false)
+    g.observe(req({ path: '/account/rental/zzz' }), 404, false)
+    g.observe(req({ path: '/account/rental' }), 303, false)
+    g.observe(req({ path: '/account/rental', method: 'POST' }), 200, false)
+    g.observe(req({ path: '/account/rental?tab=1' }), 204, false)
+    g.observe(req({ path: '/account/rental' }), 199, false)
+    g.observe(req({ path: '/account/rental' }), 300, false)
+    g.observe(req({ path: '/account/rental', method: 'HEAD' }), 200, false)
+    g.observe(req({ path: '/account/rental' }), 299, false)
+    tick(61_000)
+    await g.check(req({ path: '/shop' }))
+    expect(flushed).toEqual([[{ chip_id: CHIP, day: '2027-01-15', hits: 3, guarded_hits: 3, visitors: [] }]])
+  })
+  it('주소가 정확히 일치하는 자동 칩도 같은 방식으로 센다', async () => {
+    const { g, flushed, tick } = setup({ chips: [chipRow({ status: 'shadow', action: 'throttle', score: 0, source: 'auto', cond: { pathExact: '/account/rental' } })] })
+    await g.check(req({ path: '/shop' }))
+    g.observe(req({ path: '/account/rental/' }), 200, false)
+    g.observe(req({ path: '/account/rental/x' }), 200, false)
+    tick(61_000)
+    await g.check(req({ path: '/shop' }))
+    expect(flushed).toEqual([[{ chip_id: CHIP, day: '2027-01-15', hits: 1, guarded_hits: 1, visitors: [] }]])
+  })
+  it('사람이 만든 칩은 정상 화면이 나가도 보호 대상으로 세지 않는다', async () => {
+    const { g, flushed, tick } = setup({ chips: [chipRow({ status: 'shadow', source: 'manual', cond: { pathPrefix: '/account/rental' } })] })
+    await g.check(req({ path: '/shop' }))
+    g.observe(req({ path: '/account/rental' }), 200, false)
+    tick(61_000)
+    await g.check(req({ path: '/shop' }))
+    expect(flushed).toEqual([])
+  })
+  it('성적은 응답 뒤에도 저장 시점을 본다 — 다음 검사 요청을 기다리지 않는다', async () => {
+    const { g, flushed, tick } = setup({ chips: [chipRow({ status: 'shadow', action: 'throttle', score: 0, source: 'auto', cond: { pathPrefix: '/account/rental' } })] })
+    await g.check(req({ path: '/shop' }))
+    g.observe(req({ path: '/account/rental' }), 200, false)
+    expect(flushed).toEqual([])
+    tick(61_000)
+    g.observe(req({ path: '/shop' }), 404, false)
+    expect(flushed).toEqual([[{ chip_id: CHIP, day: '2027-01-15', hits: 1, guarded_hits: 1, visitors: [] }]])
   })
 })

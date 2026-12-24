@@ -138,13 +138,15 @@ export function createGuard(deps: GuardDeps) {
   /** 행동 판별이 보지 않는 요청 — 정한 주소, 정적 파일류, 다른 사이트가 불러온 요청(남이 유도할 수 있어 손님 행동으로 치지 않는다) */
   /**
    * 직원 접속인가 — 관리 화면·관리 기능이 실제로 열린(2xx) 요청. 로그인 전에는 돌려보내거나(3xx) 거절(401·403)하므로 열렸다는 것은 로그인한 직원이라는 뜻이다.
-   * 로그인 화면과, 로그인 전에도 200 으로 '돌려보냄' 내용이 오는 화면 데이터 요청(__data.json)은 뺀다. 방문 집계에서 직원을 가려내는 데만 쓴다 — 표시돼도 세기·행동 채점·대응은 손님과 똑같다.
+   * 로그인 화면과, 로그인 전에도 200 으로 '돌려보냄' 내용이 오는 화면 데이터 요청은 뺀다 — 호스트가 알려 준 표시(dataRequest)로 가린다(실제 서버에서는 주소에서 '/__data.json' 이 떼어져 와 주소만으로는 알 수 없다). 방문 집계에서 직원을 가려내는 데만 쓴다 — 표시돼도 세기·행동 채점·대응은 손님과 똑같다.
    */
   const staffPrefixes = (deps.staffPathPrefixes ?? ['/cms', '/api/cms']).map((p) => p.toLowerCase().replace(/\/+$/, '')).filter((p) => p.startsWith('/') && p.length > 1)
   const staffPublic = (deps.staffPublicPrefixes ?? ['/cms/login']).map((p) => p.toLowerCase().replace(/\/+$/, '')).filter((p) => p.startsWith('/') && p.length > 1)
   const under = (list: string[], lowerPath: string): boolean => list.some((p) => lowerPath === p || lowerPath.startsWith(`${p}/`))
-  const isStaffHit = (lowerPath: string, status: number): boolean =>
-    status >= 200 && status < 300 && !lowerPath.endsWith('/__data.json') && under(staffPrefixes, lowerPath) && !under(staffPublic, lowerPath)
+  /** 화면·기능을 실제로 여는 요청 방식 — 그 밖(허용 방식 문의 OPTIONS 등)은 로그인 확인을 거치지 않고도 정상 응답이 나갈 수 있어 직원 표시에 쓰지 않는다 */
+  const STAFF_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'])
+  const isStaffHit = (lowerPath: string, status: number, dataRequest: boolean, method: string): boolean =>
+    status >= 200 && status < 300 && STAFF_METHODS.has(method) && !dataRequest && !lowerPath.endsWith('/__data.json') && under(staffPrefixes, lowerPath) && !under(staffPublic, lowerPath)
   const learnedSkips = (info: RequestInfo, lowerPath: string): boolean =>
     info.secFetchSite === 'cross-site' || isExemptPath(lowerPath) || learnedExempt.some((p) => lowerPath === p || lowerPath.startsWith(`${p}/`))
   /** 속도 제한 — 의심 접속지도 10초에 이만큼은 그대로 통과한다(사람이 화면을 넘기는 속도는 걸리지 않는다) */
@@ -668,12 +670,24 @@ export function createGuard(deps: GuardDeps) {
      */
     observe(info: RequestInfo, status: number, flagged: boolean): void {
       try {
+        // 스스로 만든 주소 칩이 보는 주소에서 정상 화면(읽기 요청·2xx)이 나갔다면 그 주소는 실제로 있는 주소다 — 칩 성적에 남겨 적용을 막고 끄게 한다.
+        // 누가 요청했는지·기록 수집 스위치와 무관하게 센다(주소에 대한 사실이다). 이동 응답(3xx)은 세지 않는다.
+        // 없는 구역에서는 정상 응답이 나가지 않으므로 보내는 쪽이 이 기록을 만들어 낼 수 없다. 다만 실제로 있는 구역 아래의 주소는 화면 데이터 요청이 정상 응답으로 나갈 수 있다 —
+        // 그 구역 아래를 보는 칩만 꺼질 수 있고(대응이 사라질 뿐 손님 피해는 없다), 그쪽으로 기우는 것을 받아들인다.
+        if (settings.enabled && info.method === 'GET' && status >= 200 && status < 300) {
+          chipEval.noteServed({ path: info.path.split('?')[0], userAgent: info.userAgent ?? '', method: info.method, browserMarks: Boolean(info.secFetchSite) || info.hasReferer === true })
+        }
+        // 성적 저장 시점은 여기서도 본다 — 한산한 때에는 다음 검사 요청이 오기 전에 서버가 내려가 기록이 사라질 수 있다
+        if (settings.enabled && chipEval.size() > 0) {
+          const chipDue = chipEval.takeDue()
+          if (chipDue) deps.onChipFlush?.(chipDue)
+        }
         if (!collector || !learning.collect || !settings.enabled) return
         const ip = normalizeIp(info.ip)
         if (!ip || isAllowed(ip) || protectedIps.has(ip)) return
         const path = info.path.split('?')[0]
         const lower = path.toLowerCase()
-        if (isStaffHit(lower, status)) collector.markStaff(ip)
+        if (isStaffHit(lower, status, info.dataRequest === true, info.method)) collector.markStaff(ip)
         if (learnedSkips(info, lower)) return
         if (probes) {
           probes.note(path, status, () => deps.visitHash?.(ip) ?? '')

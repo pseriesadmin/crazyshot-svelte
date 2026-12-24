@@ -30,7 +30,7 @@ import { execSync } from 'node:child_process'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const KIT = path.join(ROOT, 'packages', 'guard-kit')
-const KIT_VERSION = '1.10.0'
+const KIT_VERSION = '1.10.1'
 const CHECK = process.argv.includes('--check')
 const SQL_SRC = 'supabase/migrations/20261110160000_807_security_guard.sql'
 const SQL_CUT_ANCHOR = '-- 감사로그 이벤트에 보안 관제 조작'

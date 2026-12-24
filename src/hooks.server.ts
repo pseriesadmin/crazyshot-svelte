@@ -74,6 +74,8 @@ export const handle: Handle = async ({ event, resolve }) => {
         secFetchSite: event.request.headers.get('sec-fetch-site') ?? '',
         hasReferer: event.request.headers.has('referer'),
         origin: readOrigin((n) => event.request.headers.get(n)),
+        // 화면 데이터 요청은 주소에서 '/__data.json' 이 떼어져 온다 — 로그인 전에도 200 이 나가므로 직원 표시에 쓰지 않게 알려 준다
+        dataRequest: event.isDataRequest,
       }
       const guardVerdict = await guard.check(guardInfo)
       // 속도 제한(학습 대응)에 걸린 요청은 잠시 뒤 다시 되는 429 로 답한다 — 차단이 아니다
