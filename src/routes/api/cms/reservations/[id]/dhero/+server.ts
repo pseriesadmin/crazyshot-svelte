@@ -1,6 +1,6 @@
 /**
  * GET  /api/cms/reservations/[id]/dhero — 두발히어로 배송상태 조회 (수동 새로고침)
- * POST /api/cms/reservations/[id]/dhero — 배송접수 / 재시도 (createDelivery) — 예약코드(주문) 1건 = 배송 1건: 같은 주문의 상품 전부를 한 건으로 접수하고 접수번호를 전부에 저장
+ * POST /api/cms/reservations/[id]/dhero — 배송접수 / 재시도 (createDelivery) — 예약코드(주문) 1건 = 배송 1건: 같은 주문의 상품 전부를 한 건으로 접수하고 접수번호를 연동 방식 상품에 저장(방문 상품 제외)
  *
  * - CMS 관리자 전용 (getCmsRoleForAction)
  * - 두발히어로 API 호출은 fail-soft: 실패해도 400/500이 아닌 json with dhero_error
@@ -187,7 +187,7 @@ export const POST: RequestHandler = async ({ params, locals }) => {
   const res = await getReservationForDhero(admin, reservationId)
   if (!res) return json({ error: '예약을 찾을 수 없습니다.' }, { status: 404 })
 
-  // 같은 주문(예약코드)의 다른 상품 — 배송은 주문당 1건으로 접수한다(상품명 합침·접수번호 전부 저장)
+  // 같은 주문(예약코드)의 다른 상품 — 배송은 주문당 1건으로 접수한다(연동 방식 상품만 상품명 합침·접수번호 저장)
   const orderIds = await listOrderReservationIds(admin, reservationId)
   const others = (await Promise.all(orderIds.filter((id) => id !== reservationId).map((id) => getReservationForDhero(admin, id).catch(() => null))))
     .filter((r): r is NonNullable<typeof r> => r != null)
@@ -202,6 +202,11 @@ export const POST: RequestHandler = async ({ params, locals }) => {
     )
   }
 
+  // 취소된 예약은 배송하지 않는다
+  if (res.status === 'cancelled') {
+    return json({ error: '취소된 예약은 배송접수할 수 없습니다.' }, { status: 422 })
+  }
+
   // 두발히어로 연동 대상 방식이 아니면 접수 불가
   const isDheroOn = await isDheroIntegrationMethod(admin, res.pickupMethod)
   if (!isDheroOn) {
@@ -213,6 +218,17 @@ export const POST: RequestHandler = async ({ params, locals }) => {
     return json({ error: '배송지 주소(우편번호 포함)가 등록되지 않았습니다.' }, { status: 422 })
   }
 
+  // 한 건이라도 못 읽으면 배송 대상인지 알 수 없다 — 일부만 접수되지 않도록 중단한다(dheroAutoBook 동일)
+  if (1 + others.length < orderIds.length) {
+    return json({ error: '같은 주문의 상품 정보를 모두 읽지 못해 접수하지 않았습니다. 다시 시도해주세요.' }, { status: 500 })
+  }
+
+  // 취소된 상품과 방문 등 연동하지 않는 상품은 접수·접수번호 저장에서 뺀다
+  const units = [res]
+  for (const o of others) {
+    if (o.status !== 'cancelled' && await isDheroIntegrationMethod(admin, o.pickupMethod)) units.push(o)
+  }
+
   try {
     const deliveryRes = await createDelivery({
       receiverName:              res.customerName,
@@ -220,13 +236,13 @@ export const POST: RequestHandler = async ({ params, locals }) => {
       receiverAddress:           res.address,
       receiverAddressDetail:     res.addressDetail,
       receiverAddressPostalCode: res.postalCode,
-      productName:               joinProductNames([res.productName, ...others.map((o) => o.productName)]),
+      productName:               joinProductNames(units.map((u) => u.productName)),
       orderIdFromCorp:           res.reservationCode ?? String(reservationId),
       memoFromCustomer:          pickDeliveryMemo(res),
       frontdoorPassword:         res.frontdoorPassword ?? undefined,
     })
 
-    for (const id of orderIds) {
+    for (const { reservationId: id } of units) {
       await admin.rpc('update_reservation_dhero_shipment', {
         p_reservation_id:  id,
         p_tracking_number: deliveryRes.bookId,
