@@ -9,9 +9,12 @@ import type { PageServerLoad } from './$types'
 // 순수 상품 이력관리 전용 화면 — /cms/products의 상세 편집 기능(옵션·가격·대여정책 등)은
 // 노출하지 않는다. '이력' 탭에 등록한 기록은 /api/cms/product-history를 그대로 공유하므로
 // /cms/products 상세 패널의 '이력' 탭에서도 동일하게 조회된다.
-export const load: PageServerLoad = async ({ locals, url }) => {
+export const load: PageServerLoad = async ({ locals, url, parent }) => {
   const { session } = await locals.safeGetSession()
   if (!session) throw redirect(303, '/cms/login')
+  // 화면 데이터만 따로 요청하면 상위 확인(로그인·직원·메뉴 권한)을 건너뛸 수 있다 — 읽기 전에 여기서 다시 실행한다
+  const { cmsRole } = await parent()
+  if (!cmsRole) throw redirect(303, '/cms/login')
 
   const q = url.searchParams.get('q') ?? ''
   const selectedId = url.searchParams.get('selected') ?? null

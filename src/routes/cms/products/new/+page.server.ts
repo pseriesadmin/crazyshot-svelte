@@ -33,9 +33,12 @@ export type RentalMethodSimple = { id: string; name: string; display_order: numb
 export type PickupPointSimple  = { id: string; name: string; address: string }
 export type CategoryOptionSimple = { value: string; label: string }
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, parent }) => {
   const { session } = await locals.safeGetSession()
   if (!session) throw redirect(303, '/cms/login')
+  // 화면 데이터만 따로 요청하면 상위 확인(로그인·직원·메뉴 권한)을 건너뛸 수 있다 — 읽기 전에 여기서 다시 실행한다
+  const { cmsRole } = await parent()
+  if (!cmsRole) throw redirect(303, '/cms/login')
 
   const admin = createClient(getSupabaseUrl(), env.SUPABASE_SERVICE_ROLE_KEY ?? '')
 

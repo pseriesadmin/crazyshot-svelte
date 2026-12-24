@@ -1,10 +1,13 @@
+import { redirect } from '@sveltejs/kit'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient } from '@supabase/supabase-js'
 import type { PageServerLoad } from './$types'
 
-export const load: PageServerLoad = async () => {
-  // 상품 목록은 인증 여부와 무관하게 로드 (레이아웃에서 인증 처리)
+export const load: PageServerLoad = async ({ parent }) => {
+  // 화면 데이터만 따로 요청하면 상위 확인(로그인·직원·메뉴 권한)을 건너뛸 수 있다 — 읽기 전에 여기서 다시 실행한다
+  const { cmsRole } = await parent()
+  if (!cmsRole) throw redirect(303, '/cms/login')
   const admin = createClient(getSupabaseUrl(), env.SUPABASE_SERVICE_ROLE_KEY ?? '')
 
   const [{ data: products }, { data: rawCategoryGroups }] = await Promise.all([
