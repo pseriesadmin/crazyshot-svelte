@@ -90,6 +90,15 @@ beforeEach(() => {
 })
 afterEach(async () => { if (app) await unmount(app); app = null; target.remove(); vi.unstubAllGlobals() })
 
+const modal = () => document.querySelector<HTMLElement>('[aria-label="출고검수 보내기 확인"]')
+const modalBtn = (sel: string) => modal()!.querySelector<HTMLButtonElement>(sel)!
+/** [등록확인] → 확인창의 [등록확인] */
+async function approve(): Promise<void> {
+  confirmBtn().click(); await settle()
+  if (modal()) modalBtn('.rc-submit').click()
+  await settle(50)
+}
+
 describe('출고검수 상품별 묶음', () => {
   it('제목과 [＋]는 회색 카드 밖에 있고, 사진과 체크리스트가 한 묶음이다', async () => {
     await open()
@@ -111,7 +120,7 @@ describe('출고검수 상품별 묶음', () => {
     ])
     chip(sets()[1], '본체 외관 이상 없음').click(); await settle()
     expect(chip(sets()[0], '본체 외관 이상 없음').getAttribute('aria-pressed')).toBe('false')
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.confirms).toHaveLength(1)
     expect(h.confirms[0]).toMatchObject({ kind: 'release', checked: true, checklist: [{ block: 1, items: [expect.any(String)] }] })
     expect(h.submitted).toEqual([{ reservation_id: '77', status: 'shipped' }])
@@ -157,18 +166,18 @@ describe('출고검수 상품별 묶음', () => {
     await upload(sets()[0])
     add()!.click(); await settle()
     chip(sets()[1], '본체 외관 이상 없음').click(); await settle()
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.confirms).toHaveLength(0)
     expect(csToast.error).toHaveBeenCalled()
     chip(sets()[1], '본체 외관 이상 없음').click(); await settle()
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.confirms[0]).toMatchObject({ checklist: [] })
   })
   it('사진이 없는 상품이 있으면 이름을 알리고 출고하지 않는다. 모두 등록하면 출고한다', async () => {
     h.siblings = [sibling(78, '렌즈'), sibling(79, '조명', 'cancelled'), sibling(80, '삼각대', 'shipped')]
     await open({ order_item_count: 4 })
     await upload(sets()[0])
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.confirms).toHaveLength(0)
     expect(h.submitted).toHaveLength(0)
     const message = String(vi.mocked(csToast.error).mock.calls.at(-1)?.[0])
@@ -176,7 +185,7 @@ describe('출고검수 상품별 묶음', () => {
     for (const other of ['카메라', '조명', '삼각대']) expect(message).not.toContain(other)
     add()!.click(); await settle()
     await upload(sets()[1])
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.confirms).toHaveLength(1)
     expect(h.submitted).toHaveLength(1)
   })
@@ -185,7 +194,7 @@ describe('출고검수 상품별 묶음', () => {
     await open({ order_item_count: 2 })
     await upload(sets()[0])
     h.siblingsOk = true
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.confirms).toHaveLength(0)
     expect(h.submitted).toHaveLength(0)
     expect(chip(sets()[0], '렌즈')).toBeTruthy()
@@ -195,7 +204,7 @@ describe('출고검수 상품별 묶음', () => {
     await upload(sets()[0]); await upload(sets()[0])
     const one = { path: '77/release/1.jpg', block: 0, reservation_id: 77 }
     expect(h.puts.map((p) => p.base)).toEqual([[], [one]])
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.confirms[0].media).toEqual([one, { ...one, path: '77/release/2.jpg' }])
   })
   it('다른 화면이 먼저 바꿔 등록확인이 거절되면 출고하지 않고 최신 내용을 보여준다', async () => {
@@ -207,7 +216,7 @@ describe('출고검수 상품별 묶음', () => {
     chip(sets()[0], '본체 외관 이상 없음').click(); await settle()
     h.stale = true
     h.saved = { ...h.saved, media: [{ path: 'b', name: '1', url: 'x', block: 0, reservation_id: 78 }] }
-    confirmBtn().click(); await settle(50)
+    await approve()
     expect(h.submitted).toHaveLength(0)
     expect(chip(sets()[0], '렌즈').getAttribute('aria-pressed')).toBe('true')
     expect(chip(sets()[0], '본체 외관 이상 없음').getAttribute('aria-pressed')).toBe('false')
@@ -240,5 +249,25 @@ describe('출고검수 상품별 묶음', () => {
     expect(sets()[1].textContent).toContain('렌즈')
     expect(sets()[1].textContent).toContain('본체 외관 이상 없음')
     expect(card().querySelector('.ev-chip, input')).toBeNull()
+  })
+})
+
+describe('등록확인 확인창 — 보낼 사진 보여주기(2026-12-24)', () => {
+  it('저장돼 있던 사진과 올린 시각(KST)을 보여주고, 누르기 전에는 아무것도 보내지 않는다', async () => {
+    h.saved = { media: [{ path: '77/release/a.png', block: 0, reservation_id: 77, name: '출고검수_1', url: 'blob:a', uploaded_at: '2026-12-23T04:38:29Z' }], checklist: [], confirmed_at: null, return_confirmed_at: null }
+    await open()
+    confirmBtn().click(); await settle()
+    expect(modal()!.querySelectorAll('img')).toHaveLength(1)
+    expect(modal()!.textContent).toContain('12.23 13:38')
+    expect(modal()!.textContent).toContain('CS1')
+    expect(h.confirms).toHaveLength(0)
+    expect(h.submitted).toHaveLength(0)
+    modalBtn('.rc-close').click(); await settle()
+    expect(modal()).toBeNull()
+    expect(h.confirms).toHaveLength(0)
+    await approve()
+    expect(h.confirms).toHaveLength(1)
+    expect(h.submitted).toEqual([{ reservation_id: '77', status: 'shipped' }])
+    expect(window.confirm).not.toHaveBeenCalled()
   })
 })

@@ -65,8 +65,11 @@ describe('출고 확인창 배선', () => {
   })
 
   it('출고 버튼(대여 상세·모바일 QR 화면)은 취소하면 제출을 막는다', () => {
-    for (const file of ['src/lib/components/cms/RentalDetailPanel.svelte', 'src/routes/cms/mobile/qr/[product_id]/+page.svelte']) {
-      expect(read(file), file).toContain('if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }')
-    }
+    // 대여 상세는 출고검수 확인창에서 이미 승인한 제출만 같은 질문을 건너뛴다(2026-12-24)
+    const panel = read('src/lib/components/cms/RentalDetailPanel.svelte')
+    expect(panel).toContain('if (releaseMessage && !approved && !window.confirm(releaseMessage)) { cancel(); return }')
+    expect(panel).toContain('const approved = relApproved')
+    const qr = 'src/routes/cms/mobile/qr/[product_id]/+page.svelte'
+    expect(read(qr), qr).toContain('if (releaseMessage && !window.confirm(releaseMessage)) { cancel(); return }')
   })
 })

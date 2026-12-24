@@ -41,12 +41,21 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     const { data: signed } = await admin.storage.from(RETURN_EVIDENCE_BUCKET).createSignedUrls(paths, 3600)
     for (const e of signed ?? []) if (e.path && e.signedUrl) urlByPath.set(e.path, e.signedUrl)
   }
+  // 사진별 올린 시각 — 등록확인 창에서 예전에 저장해 둔 사진인지 알아보게 한다. 조회 실패는 시각만 비운다.
+  const uploadedByPath = new Map<string, string>()
+  if (paths.length > 0) {
+    try {
+      const folder = `${reservationId}/release`
+      const { data: files } = await admin.storage.from(RETURN_EVIDENCE_BUCKET).list(folder, { limit: 100 })
+      for (const f of files ?? []) if (f.created_at) uploadedByPath.set(`${folder}/${f.name}`, f.created_at)
+    } catch { /* 시각 표시만 생략 */ }
+  }
   // 체크한 항목은 문구로 풀어 내려준다(삭제된 항목도 그때 문구로 — 반납검수와 동일)
   const checked = parseReleaseChecklist(row?.checklist)
   const labelByKey = checked.length > 0 ? (await loadReturnInspectionItems(admin)).labelByKey : new Map<string, string>()
   return json({
     checklist: checked.map((c) => ({ block: c.block, labels: c.items.map((k) => labelByKey.get(k)).filter((l): l is string => !!l) })),
-    media: media.map((m, i) => ({ ...m, name: `출고검수_${i + 1}`, url: urlByPath.get(m.path) ?? null })),
+    media: media.map((m, i) => ({ ...m, name: `출고검수_${i + 1}`, url: urlByPath.get(m.path) ?? null, uploaded_at: uploadedByPath.get(m.path) ?? null })),
     confirmed_at: row?.confirmed_at ?? null,
     return_confirmed_at: row?.return_confirmed_at ?? null,
   })
