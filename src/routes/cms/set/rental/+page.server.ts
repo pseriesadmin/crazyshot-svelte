@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit'
+import { fail, redirect } from '@sveltejs/kit'
 import { env } from '$env/dynamic/private'
 import { getSupabaseUrl } from '$lib/env/supabasePublic'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
@@ -181,7 +181,10 @@ export interface DeliveryCatalogRegion {
 
 const MAX_DELIVERY_AREAS = 300
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, parent }) => {
+  // 화면 데이터만 따로 요청하면 상위 확인(로그인·직원·메뉴 권한)을 건너뛸 수 있다 — 읽기 전에 여기서 다시 실행한다
+  const { cmsRole } = await parent()
+  if (!cmsRole) throw redirect(303, '/cms/login')
   const supabase = locals.supabase
   const todayIso = new Date().toISOString().slice(0, 10)
 

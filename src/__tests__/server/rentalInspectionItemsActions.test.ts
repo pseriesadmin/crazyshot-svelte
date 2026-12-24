@@ -119,6 +119,7 @@ describe('load — 검수 항목 조회 fail-soft', () => {
   it('조회 오류여도 화면은 렌더링되고 inspectionReady=false', async () => {
     selectResult = { data: null, error: { message: 'relation does not exist' } }
     const res = (await (load as unknown as (e: unknown) => Promise<{ inspectionItems: unknown[]; inspectionReady: boolean }>)({
+      parent: async () => ({ cmsRole: 'manager' }),
       locals: { supabase: { from: () => { const c: Record<string, unknown> = {}; for (const m of ['select', 'is', 'order', 'limit', 'single', 'gte', 'eq']) c[m] = () => c; c.then = (r: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(r); return c }, rpc: async () => ({ data: [], error: null }) } },
     }))
     expect(res.inspectionReady).toBe(false)

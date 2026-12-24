@@ -343,9 +343,12 @@ async function loadProductsMetadata(admin: SupabaseClient): Promise<ProductsMeta
   return data
 }
 
-export const load: PageServerLoad = async ({ locals, url }) => {
+export const load: PageServerLoad = async ({ locals, url, parent }) => {
   const { session } = await locals.safeGetSession()
   if (!session) throw redirect(303, '/cms/login')
+  // 화면 데이터만 따로 요청하면 상위 확인(로그인·직원·메뉴 권한)을 건너뛸 수 있다 — 읽기 전에 여기서 다시 실행한다
+  const { cmsRole } = await parent()
+  if (!cmsRole) throw redirect(303, '/cms/login')
 
   const category = url.searchParams.get('category') ?? 'all'
   const q = url.searchParams.get('q') ?? ''

@@ -94,6 +94,7 @@ describe('[TDD] 재고 목록 이름 — 부모 우선', () => {
     const f = await fixture()
     const event = {
       locals: { safeGetSession: async () => ({ session: { user: { id: 'tdd' } } }) },
+      parent: async () => ({ cmsRole: 'manager' }),
       url: new URL(`http://localhost/cms/rental/history?selected=${f.parent}`),
     } as unknown as Parameters<typeof loadHistoryPage>[0]
     const result = (await loadHistoryPage(event)) as { inventoryList?: Array<{ name: string }> }
