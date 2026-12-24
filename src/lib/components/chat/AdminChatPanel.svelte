@@ -282,6 +282,17 @@
     mq.addEventListener('change', sync)
     return () => mq.removeEventListener('change', sync)
   })
+  // PC 화면의 태블릿 세로 폭(744~1023): 고객 정보를 옆에 두면 대화창이 너무 좁아, 현장앱처럼 고객 영역을 눌러 덮어 본다
+  let compactInfo = $state(false)
+  $effect(() => {
+    if (mobile) return
+    const mq = window.matchMedia('(min-width: 744px) and (max-width: 1023px)')
+    const sync = () => { compactInfo = mq.matches }
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  })
+  const infoOverlay = $derived(mobile || compactInfo)
   $effect(() => {
     if (!mobile) return
     mobileChatNav.inSession = !!selectedSession && !splitView
@@ -1792,7 +1803,7 @@
   }
 </script>
 
-<div class="admin-panel" class:mobile>
+<div class="admin-panel" class:mobile class:admin-panel--compact={compactInfo}>
   <!-- 좌측: 세션 목록 -->
   <aside class="sessions-pane" class:m-hide={mobile && !!selectedSession}>
     <div class="sessions-header">
@@ -2015,22 +2026,22 @@
         <!-- 모바일: 이 영역(아바타·이름·상태·이메일·회원코드)을 누르면 고객정보가 대화 위에 열리고, 다시 누르면 닫힌다 -->
         <div
           class="chat-identity"
-          class:chat-identity--tap={mobile}
-          role={mobile ? 'button' : undefined}
-          tabindex={mobile ? 0 : undefined}
-          aria-label={mobile ? '고객정보 보기' : undefined}
-          aria-pressed={mobile ? showMobileInfo : undefined}
-          onclick={mobile ? () => { showMobileInfo = !showMobileInfo } : undefined}
-          onpointerdown={mobile ? () => { identityPressed = true } : undefined}
-          onpointerup={mobile ? () => { identityPressed = false } : undefined}
-          onpointercancel={mobile ? () => { identityPressed = false } : undefined}
-          onpointerleave={mobile ? () => { identityPressed = false } : undefined}
-          onkeydown={mobile ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showMobileInfo = !showMobileInfo } } : undefined}
+          class:chat-identity--tap={infoOverlay}
+          role={infoOverlay ? 'button' : undefined}
+          tabindex={infoOverlay ? 0 : undefined}
+          aria-label={infoOverlay ? '고객정보 보기' : undefined}
+          aria-pressed={infoOverlay ? showMobileInfo : undefined}
+          onclick={infoOverlay ? () => { showMobileInfo = !showMobileInfo } : undefined}
+          onpointerdown={infoOverlay ? () => { identityPressed = true } : undefined}
+          onpointerup={infoOverlay ? () => { identityPressed = false } : undefined}
+          onpointercancel={infoOverlay ? () => { identityPressed = false } : undefined}
+          onpointerleave={infoOverlay ? () => { identityPressed = false } : undefined}
+          onkeydown={infoOverlay ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showMobileInfo = !showMobileInfo } } : undefined}
         >
           <div class="chat-avatar" aria-hidden="true">
             <span class="chat-avatar-initials">{initialsOf(sessionLabel(selectedSession))}</span>
             <!-- 모바일: 이 영역을 누르고 있는 동안(터치 호버) 기존 아바타 위에 반투명 막을 덮고 '보기'를 보인다 -->
-            {#if mobile && identityPressed}<span class="chat-avatar-hint">보기</span>{/if}
+            {#if infoOverlay && identityPressed}<span class="chat-avatar-hint">보기</span>{/if}
           </div>
 
           <div class="chat-header-info">
@@ -2192,7 +2203,7 @@
             isLoading={customerDetailLoading}
             onrequestdoc={handleRequestDoc}
             {requestingDocType}
-            onclose={mobile ? () => { showMobileInfo = false } : undefined}
+            onclose={infoOverlay ? () => { showMobileInfo = false } : undefined}
             onopenreservation={openReservationFromList}
           />
         </div>
@@ -2940,6 +2951,29 @@
   }
   .managed-alert-title { font: var(--text-pc-body-14); font-weight: 700; }
   .managed-alert-desc { font: var(--text-pc-script-12); }
+  /* ── PC 화면 태블릿 폭(2026-12-24) — 현장앱(.mobile)에는 적용하지 않는다 ── */
+  @media (min-width: 744px) and (max-width: 1279px) {
+    .admin-panel:not(.mobile) .sessions-pane { width: 300px; margin: 12px 0 12px 12px; }
+    .admin-panel:not(.mobile) .chat-pane { min-width: 0; margin: 12px; }
+    .admin-panel:not(.mobile) .chat-header { flex-direction: column; align-items: stretch; gap: 8px; padding: 12px; }
+    .admin-panel:not(.mobile) .chat-identity { flex: 0 0 auto; padding: 8px 12px; }
+    /* 낮은 화면에서 대화가 가려지지 않게 — 작성 영역은 저장해 둔 비율 대신 내용 높이, 빈 메모 안내는 숨긴다 */
+    .admin-panel:not(.mobile) .compose-resizer { display: none; }
+    .admin-panel:not(.mobile) .chat-compose-group,
+    .admin-panel:not(.mobile) .chat-compose-group--sized { flex: 0 0 auto; min-height: 0; }
+    .admin-panel:not(.mobile) .cs-record-section { flex: 0 0 auto; }
+    .admin-panel:not(.mobile) .cs-record-list { flex: 0 1 auto; max-height: 96px; }
+    .admin-panel:not(.mobile) .cs-record-empty { display: none; }
+  }
+  @media (min-width: 744px) and (max-width: 1023px) {
+    .admin-panel:not(.mobile) .sessions-pane { width: 270px; }
+  }
+  .admin-panel--compact .info-resizer { display: none; }
+  .admin-panel--compact .chat-messages { padding-right: 0; }
+  .admin-panel--compact .chat-identity { cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .admin-panel--compact .customer-info-float { display: none; width: 100%; border-left: none; box-shadow: none; z-index: 9; }
+  .admin-panel--compact .customer-info-float.m-info-open { display: block; }
+
   /* ── 모바일 전용 화면(mobile prop) — 목록/대화 번갈아 한 화면씩, PC 가로 분할·손잡이 없음 ── */
   .admin-panel.mobile { padding: 0; }
   .admin-panel.mobile .m-hide { display: none; }

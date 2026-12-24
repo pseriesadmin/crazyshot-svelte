@@ -2,6 +2,7 @@
   import { onDestroy, setContext } from 'svelte'
   import { goto, beforeNavigate, afterNavigate } from '$app/navigation'
   import { page } from '$app/state'
+  import { CMS_TABLET_MIN_PX, isTabletFluidPath, usesDeviceWidth } from '$lib/utils/cmsTabletLayout'
   import { supabase } from '$lib/services/supabase'
   import { Toaster } from 'svelte-sonner'
   import { csToast } from '$lib/utils/toast'
@@ -65,7 +66,9 @@
   $effect(() => {
     if (page.url.pathname.startsWith('/cms/mobile')) return
     const check = () => {
-      if (window.innerWidth < 1280 && !mobileToastShown) {
+      // 태블릿 배치를 지원하는 화면에서는 안내하지 않는다
+      const fluid = isTabletFluidPath(page.url.pathname) && window.innerWidth >= CMS_TABLET_MIN_PX
+      if (window.innerWidth < 1280 && !fluid && !mobileToastShown) {
         mobileToastShown = true
         csToast.info('대화면(PC)에서 접속 가능합니다.')
       }
@@ -192,6 +195,9 @@
   // PC형 CMS 화면(모바일 CMS·로그인 제외)
   const isDesktopShell = $derived(!!data.cmsRole && !page.url.pathname.startsWith('/cms/mobile'))
 
+  // 경로만 따로 둔다 — 효과가 page.url 을 직접 읽으면 쿼리만 바뀌어도 다시 돌아 확대 상태가 풀린다
+  const cmsPathname = $derived(page.url.pathname)
+
   // 태블릿에서 1280 폭 화면이 축소될 때 100vh 가 축소 전 높이로 남아 아래가 비는 것을 막는다:
   // 화면이 1280(.cms-shell min-width)보다 좁으면 기준 폭을 1280 으로 선언하고, 벗어나면 원래 값으로 되돌린다.
   $effect(() => {
@@ -212,7 +218,8 @@
       // iOS 의 screen.width 는 회전해도 바뀌지 않아 방향에 맞는 변을 고른다
       const sides = [window.screen.width, window.screen.height]
       const screenWidth = isPortrait() ? Math.min(...sides) : Math.max(...sides)
-      if (screenWidth >= 1280) {
+      // 상담 채팅은 태블릿에서 축소하지 않고 전용 배치를 쓴다
+      if (screenWidth >= 1280 || usesDeviceWidth(cmsPathname, screenWidth, Math.min(...sides))) {
         meta.setAttribute('content', original)
         return
       }
@@ -326,7 +333,7 @@
 </script>
 
 {#if isDesktopShell}
-  <div class="cms-shell">
+  <div class="cms-shell" class:cms-shell--tablet-fluid={isTabletFluidPath(page.url.pathname)}>
 
     <!-- 네비게이션 로딩 오버레이 -->
     {#if isNavigating}
@@ -517,6 +524,15 @@
     min-width: 1280px;
     background: var(--cs-lilac);
     overflow: hidden;
+  }
+
+  /* ─── 상담 채팅 태블릿 배치(744~1279) — 1280 고정을 풀고 상단 메뉴 간격만 좁힌다 ─── */
+  @media (min-width: 744px) and (max-width: 1279px) {
+    .cms-shell--tablet-fluid { min-width: 0; height: 100dvh; min-height: 100dvh; }
+    .cms-shell--tablet-fluid .cms-topbar { padding: 0 16px; }
+    .cms-shell--tablet-fluid .topbar-right { gap: 16px; min-width: 0; }
+    .cms-shell--tablet-fluid .topbar-nav { gap: 18px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+    .cms-shell--tablet-fluid .top-tab { font: var(--text-pc-body-14); font-weight: 700; flex-shrink: 0; }
   }
 
   /* ─── 탑바 래퍼 (여백 주어 pill 효과) ─── */
