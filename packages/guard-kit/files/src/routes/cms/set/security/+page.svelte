@@ -11,6 +11,7 @@
   import SecurityConsole from '$lib/components/cms/SecurityConsole.svelte'
   import ChevronIcon from '$lib/components/common/ChevronIcon.svelte'
   import { guardOffWarnings } from '$lib/utils/guardOffWarnings'
+  import { GUARD_UPDATES } from '$lib/utils/guardUpdates'
   import { agentLabel, describeAct, describeOrigin, eventDetail, gapLabel, judge, type IpEvent, type IpProfile } from '$lib/utils/securityIpProfile'
   import { csToast } from '$lib/utils/toast'
   import type { SubmitFunction } from '@sveltejs/kit'
@@ -868,6 +869,19 @@
         </form>
       </section>
     {/if}
+
+    <section class="setting-section">
+      <div class="section-head alert-head">
+        <h3 class="sub-title flat">업데이트</h3>
+        <span class="section-badge">{GUARD_UPDATES[0].version}</span>
+      </div>
+      <div class="rt-row rt-head upd-row upd-head"><span>버전</span><span>배포일</span><span>내용</span></div>
+      <div class="rt-list upd-list">
+        {#each GUARD_UPDATES as u (u.version)}
+          <div class="rt-row upd-row"><span>{u.version}</span><span>{u.date}</span><span class="upd-text">{u.items.join(' · ')}</span></div>
+        {/each}
+      </div>
+    </section>
   </div>
 </div>
 

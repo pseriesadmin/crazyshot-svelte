@@ -1,4 +1,4 @@
-# 보안 관제 키트 (guard-kit) 1.5.0
+# 보안 관제 키트 (guard-kit) 1.10.2
 
 외부 AI 에이전트·스캐너·자동화 도구의 공격을 **탐지 → 기록 → 위험 점수 누적 → 자동 임시 차단**하고, 확실한 공격 신호는 **관리자에게 푸시+문자로 즉시 경보**하며, 인증번호 발송 같은 민감한 지점에는 **서버 전체 공통의 요청 횟수 제한**을 거는 모듈입니다. 같은 스택(SvelteKit 2 + Svelte 5 + Supabase + Vercel)의 다른 프로젝트로 복사해 옮길 수 있습니다.
 
@@ -22,7 +22,7 @@
 ```bash
 node packages/guard-kit/install.mjs <호스트 루트> --dry     # 무엇이 복사되는지 먼저 본다
 node packages/guard-kit/install.mjs <호스트 루트>           # 20개 파일
-# DB: sql/001 → 002 → 003 → 004 → 005 (스테이징 먼저) → sql-tools/verify.sql
+# DB: sql/001 → 002 → … → 011 번호 순서대로 (스테이징 먼저, 판별 안내는 INSTALL.md) → sql-tools/verify.sql
 # hooks: export const handle = sequence(guardHandle, 기존 handle)
 node packages/guard-kit/doctor.mjs <호스트 루트>            # 빠진 연결을 알려준다
 ```
@@ -140,6 +140,7 @@ DB 스키마 변경 여부를 각 행에 적습니다.
 | cms·sql | 대시보드 2개 파일·`securityIpProfile.ts`(신규, +시험)·`sql/004_console_queries.sql`(신규) | **1.3.0** 접속지 행위 기록·탐지 기록 상세 펼쳐 보기, 쪽 단위 목록·정렬, 차단 기간 변경(1시간·24시간·지속) | **DB 변경 있음**: 조회 함수 2(`cms_security_top_ips`·`cms_security_ip_profile`), 표·칸 변경 없음. 대시보드를 쓰면 코드보다 먼저 004 적용. 새 호스트 의존 3개(HOST_TODO §3) |
 | 생성기·도구 | `scripts/build-guard-kit.mjs`·`sql-tools/{verify,smoke,rollback}.sql` | **1.3.0** 자동 점검 보안봇 제외(잘라 내기 + 흔적이 남으면 빌드 중단), 004 생성, 점검 71 → 77개 항목 | — |
 | core·host·sql | `learner/{behavior,response}.ts`(신규, +시험 2)·`learner/{features,store,run,eventLearning}.ts`·`guard.ts`·`types.ts`·`index.ts`·`templates/…/{handle,instance}.ts`·`sql/006` | **1.5.0** 행동 판별 학습 + 단계별 대응(관찰만 → 속도 제한 → 승인 뒤 차단), 429 응답, `learnedExemptPrefixes`, 징후 학습을 접속지 수 기준으로 |
+| cms·생성기 | `guardUpdates.ts`(신규)·대시보드 `+page.svelte`·`scripts/build-guard-kit.mjs` | **1.10.2** 관제 화면 '업데이트' 카드(버전별 내역). 생성기는 내역의 맨 위 버전이 키트 버전과 다르면 멈춘다 — 버전을 올릴 때 `guardUpdates.ts` 맨 위에 한 줄을 더한다 | DB 변경 없음 |
 | core·host | `types.ts`·`guard.ts`(+시험)·`templates/…/handle.ts` | **1.10.1** 화면 데이터 요청 표시(`RequestInfo.dataRequest` ← `event.isDataRequest`) — 로그인 전에도 200 이 나가는 화면 데이터 요청으로 '직원' 표시가 붙지 않게 한다(주소에서 `/__data.json` 이 떼어져 와 주소만으로는 가릴 수 없었다) · 직원 표시는 화면·기능을 여는 요청 방식(GET·HEAD·POST·PUT·PATCH·DELETE)의 2xx 만 본다(OPTIONS 등 제외) | DB 변경 없음. **호스트 hooks 에 `dataRequest: event.isDataRequest` 한 줄을 넣어야 적용된다**(넣지 않으면 이전과 같다) |
 | core | `chips.ts`(+시험)·`chipStore.ts`·`guard.ts`(+시험)·`learner/chipCycle.ts` | **1.10.1** 스스로 만든 주소 칩이 실제로 있는 주소를 덮으면(그 주소에서 정상 화면이 나가면) 성적의 보호 대상 횟수에 남겨 적용을 막고 끈다 — 손님이 쓰는 하위 주소에 속도 제한이 걸리는 일을 막는다 | DB 변경 없음(칩 목록 조회에 `source` 칸 추가 — 010 에 이미 있는 칸) |
 | core·host·api·cms·sql | `probes.ts`·`learner/chipCycle.ts`(신규, +시험 2)·`chips.ts`·`chipStore.ts`·`guard.ts`·`index.ts`·`security-chips` 크론(신규)·대시보드 `+page.server.ts`·`+page.svelte`·`templates/…/instance.ts`·`sql/011` | **1.10.0** 필터 칩 자가 고도화 — 없는 주소를 두드린 기록과 탐지 기록에서 칩을 스스로 만들고(항상 시험 상태), 나쁜 칩은 끈다. 자동 적용(기본 꺼짐 — 대시보드에서 켠다)을 켜면 시험 성적이 좋은 속도 제한 칩만 스스로 적용한다. 안전 차단기는 문제 칩만 끈다. 가산점은 차단 기준의 30% 까지. 대시보드에 칩 목록·적용/끄기·자동 적용 스위치. 외부 AI 를 쓰지 않는다 |

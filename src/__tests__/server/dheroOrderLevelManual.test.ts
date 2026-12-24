@@ -10,6 +10,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
  * MB-5  반품 접수: 호출 1회 + 같은 접수번호를 가진 상품 전부에 반품번호 저장
  * MB-6  형제 조회가 실패해도 요청한 예약은 처리한다(fail-soft)
  * MB-7  두발히어로 쪽에서 취소된 접수(dhero_meta.canceledAt)는 409 로 막지 않고 재접수한다
+ * MB-8  방문 수령이 섞인 주문: 연동 방식 상품만 접수·접수번호 저장(방문 상품 제외, 2026-12-24)
+ * MB-9  같은 주문 상품 정보를 하나라도 못 읽으면 접수하지 않는다(일부만 접수 방지)
+ * MB-10 취소된 상품은 접수·접수번호 저장에서 뺀다(2026-12-24)
+ * MB-11 요청한 예약 자체가 취소 상태면 접수하지 않는다
  */
 
 vi.mock('$lib/server/requireMenuAccess', () => ({ requireMenuAccessApi: vi.fn(async () => null), requireAnyMenuAccessApi: vi.fn(async () => null), requireMenuAccessAction: vi.fn(async () => null) }))
@@ -75,7 +79,7 @@ vi.mock('$lib/server/dheroAutoAdvance', () => ({ maybeAutoAdvanceOnDheroDelivere
 
 const mockGetReservation = vi.fn()
 vi.mock('$lib/server/getReservationForDhero', () => ({ getReservationForDhero: (...a: unknown[]) => mockGetReservation(...a) }))
-vi.mock('$lib/server/isDheroIntegrationMethod', () => ({ isDheroIntegrationMethod: vi.fn().mockResolvedValue(true) }))
+vi.mock('$lib/server/isDheroIntegrationMethod', () => ({ isDheroIntegrationMethod: vi.fn(async (_a: unknown, m: string) => m !== 'visit') }))
 const mockNotifyTracking = vi.fn()
 vi.mock('$lib/server/notifyTrackingRegistered', () => ({ notifyTrackingRegistered: (...a: unknown[]) => mockNotifyTracking(...a) }))
 
@@ -120,6 +124,40 @@ describe('수동 두발히어로 접수·취소·반품 — 주문 단위', () =
     expect(arg.orderIdFromCorp).toBe('CS-ORD-77')
     expect(rpcCalls('update_reservation_dhero_shipment').map((c) => [c[1].p_reservation_id, c[1].p_tracking_number])).toEqual([[1, 'BOOK-1'], [2, 'BOOK-1']])
     expect(mockNotifyTracking).toHaveBeenCalledTimes(1)
+  })
+
+  it('MB-8: 방문 수령 상품은 접수·접수번호 저장에서 뺀다', async () => {
+    mockGetReservation.mockImplementation(async (_a: unknown, id: number) => ({ ...bookRes(id), pickupMethod: id === 2 ? 'visit' : 'delivery' }))
+    const { POST } = await import('../../routes/api/cms/reservations/[id]/dhero/+server')
+    const res = (await POST(ctx(1))) as { status: number }
+    expect(res.status).toBe(200)
+    expect((mockCreateDelivery.mock.calls[0][0] as { productName: string }).productName).toBe('Sony FX3')
+    expect(rpcCalls('update_reservation_dhero_shipment').map((c) => c[1].p_reservation_id)).toEqual([1])
+  })
+
+  it('MB-9: 같은 주문 상품을 하나라도 읽지 못하면 접수하지 않는다', async () => {
+    mockGetReservation.mockImplementation(async (_a: unknown, id: number) => { if (id === 2) throw new Error('read failed'); return bookRes(id) })
+    const { POST } = await import('../../routes/api/cms/reservations/[id]/dhero/+server')
+    const res = (await POST(ctx(1))) as { status: number }
+    expect(res.status).toBe(500)
+    expect(mockCreateDelivery).not.toHaveBeenCalled()
+  })
+
+  it('MB-10: 취소된 상품은 접수·접수번호 저장에서 뺀다', async () => {
+    mockGetReservation.mockImplementation(async (_a: unknown, id: number) => ({ ...bookRes(id), status: id === 2 ? 'cancelled' : 'confirmed' }))
+    const { POST } = await import('../../routes/api/cms/reservations/[id]/dhero/+server')
+    const res = (await POST(ctx(1))) as { status: number }
+    expect(res.status).toBe(200)
+    expect((mockCreateDelivery.mock.calls[0][0] as { productName: string }).productName).toBe('Sony FX3')
+    expect(rpcCalls('update_reservation_dhero_shipment').map((c) => c[1].p_reservation_id)).toEqual([1])
+  })
+
+  it('MB-11: 요청한 예약이 취소 상태면 접수하지 않는다', async () => {
+    mockGetReservation.mockImplementation(async (_a: unknown, id: number) => ({ ...bookRes(id), status: id === 1 ? 'cancelled' : 'confirmed' }))
+    const { POST } = await import('../../routes/api/cms/reservations/[id]/dhero/+server')
+    const res = (await POST(ctx(1))) as { status: number }
+    expect(res.status).toBe(422)
+    expect(mockCreateDelivery).not.toHaveBeenCalled()
   })
 
   it('MB-2: 주문의 어느 상품에든 접수번호가 있으면 409 이고 접수하지 않는다', async () => {

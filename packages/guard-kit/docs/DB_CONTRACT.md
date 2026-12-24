@@ -209,7 +209,7 @@ SELECT day, label, events, score_sum, shadow_score FROM public.security_learn_da
 
 ## 009 — 방문 요약의 직원 접속 표시 (1.8.0)
 
-- `security_visit_summaries.staff boolean NOT NULL DEFAULT false` — 그 묶음 동안 관리 화면·관리 기능을 실제로 연(2xx) 접속지인가. 서버(`guard.ts` 의 `isStaffHit` → `learner/features.ts` 의 `markStaff`)가 판별한다.
+- `security_visit_summaries.staff boolean NOT NULL DEFAULT false` — 그 묶음 동안 관리 화면·관리 기능을 실제로 연(2xx) 접속지인가. 서버(`guard.ts` 의 `isStaffHit` → `learner/features.ts` 의 `markStaff`)가 판별한다. 1.10.1 부터 화면 데이터 요청과 화면을 열지 않는 요청 방식(OPTIONS 등)은 세지 않는다 — 그 전에 쌓인 줄에는 직원이 아닌 접속지의 표시가 섞여 있을 수 있다(보관 14일이 지나면 사라진다).
 - 표시는 12시간 이어지며, 그동안에도 요청은 손님과 똑같이 세고 행동 채점·대응도 그대로다. 관리 화면만 열고 다른 요청이 없는 묶음은 요청 수 0 + `staff = true` 인 '표시만 있는 줄'이 된다.
 - `security_visit_merge` 가 `staff` 를 받아 저장한다(같은 묶음은 한 번이라도 참이면 참). 권한은 그대로 service_role 전용.
 - 쓰임: 관제 화면 '전체 트래픽'뿐이다(`sumVisitTraffic` — 한 묶음이라도 직원 표시가 있는 접속지의 요청을 손님 몫과 실제 고객 수에서 뺀다). 학습·차단·경보에는 쓰지 않는다.
