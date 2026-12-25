@@ -236,6 +236,12 @@ describe('보안 관제 대시보드 — 권한·입력 검증', () => {
     expect(state.botCalls).toEqual(['run', 'approve:3', 'dismiss:3'])
     await run('saveBotSettings', ev({ bot_enabled: 'on' }))
     expect(state.updates[0]).toMatchObject({ enabled: true, alert_enabled: false })
+    // 문 두드리기 스위치는 화면이 그 칸을 보냈을 때만 저장한다(칸이 없는 DB 에서 저장이 통째로 실패하지 않게)
+    expect(state.updates[0]).not.toHaveProperty('probe_enabled')
+    await run('saveBotSettings', ev({ bot_enabled: 'on', bot_probe_field: '1', bot_probe: 'on' }))
+    expect(state.updates[1]).toMatchObject({ probe_enabled: true })
+    await run('saveBotSettings', ev({ bot_enabled: 'on', bot_probe_field: '1' }))
+    expect(state.updates[2]).toMatchObject({ probe_enabled: false })
   })
   it('차단 기간 변경 — 지금부터 다시 세고(줄이기도 가능), 지속은 만료 없음, 사유·점수는 그대로 둔다', async () => {
     const before = Date.now()

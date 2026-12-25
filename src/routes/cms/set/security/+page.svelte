@@ -346,7 +346,7 @@
     dragHandled = false
   }
 
-  const BOT_AREA_LABEL: Record<BotFindingRow['area'], string> = { db: 'DB 권한·노출', traffic: '트래픽', service: '서비스 흐름', guard: '방어 장치' }
+  const BOT_AREA_LABEL: Record<BotFindingRow['area'], string> = { db: 'DB 권한·노출', traffic: '트래픽', service: '서비스 흐름', guard: '방어 장치', probe: '문 두드리기' }
   const BOT_STATUS_LABEL: Record<BotFindingRow['status'], string> = { open: '확인 필요', executing: '실행 중', executed: '실행함', dismissed: '무시함', resolved: '해결됨' }
   function botActionLabel(a: NonNullable<BotFindingRow['action']>): string {
     switch (a.type) {
@@ -415,7 +415,7 @@
   let botDirty = $state(false)
   let alertDirty = $state(false)
   let defenseDirty = $state(false)
-  const botKey = $derived(JSON.stringify(view.bot ? [view.bot.enabled, view.bot.alertEnabled] : null))
+  const botKey = $derived(JSON.stringify(view.bot ? [view.bot.enabled, view.bot.alertEnabled, view.bot.probeEnabled] : null))
   const alertKey = $derived(JSON.stringify(view.alert?.settings ?? null))
   const defenseKey = $derived(JSON.stringify([data.settings ?? null, data.rateLimitEnabled, data.respondEnabled]))
 
@@ -714,6 +714,10 @@
         <form class="settings-form alert-form" method="POST" action="?/saveBotSettings" use:enhance={submit} use:trackDirty={{ key: botKey, set: (d) => (botDirty = d) }}>
           <label class="check"><input type="checkbox" name="bot_enabled" checked={view.bot.enabled} disabled={!data.canManage} /> 1시간마다 정기 점검</label>
           <label class="check"><input type="checkbox" name="bot_alert" checked={view.bot.alertEnabled} disabled={!data.canManage} /> 위험 등급이 새로 나오면 긴급 경보(푸시·문자) 발송</label>
+          {#if view.bot.probeEnabled !== null}
+            <input type="hidden" name="bot_probe_field" value="1" />
+            <label class="check"><input type="checkbox" name="bot_probe" checked={view.bot.probeEnabled} disabled={!data.canManage} /> 하루 한 번 로그인 없이 관리 화면·관리 기능 두드려 보기</label>
+          {/if}
           {#if data.canManage}
             <div class="form-actions"><button type="submit" class="btn-primary" disabled={!botDirty}>보안봇 설정 저장</button></div>
           {/if}

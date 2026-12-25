@@ -5,14 +5,21 @@ import { normalizeIp } from '$lib/server/guard/ip'
 import { fetchSettings } from '$lib/server/guard/store'
 import { fetchLatestReadiness, fetchLearningSettings } from '$lib/server/guard/learner/store'
 import type { AlertNotice, AlertOutcome } from '$lib/server/guard/alert'
-import { BOT_AREAS, evaluate, type BotArea, type BotBaseline, type BotHistoryEntry, type BotSnapshots } from './checks'
+import { BOT_AREAS, PROBE_AREA, evaluate, type BotArea, type BotBaseline, type BotHistoryEntry, type BotSnapshots } from './checks'
+import type { ProbeResult } from './probe'
 
-export interface BotSettings { enabled: boolean; alertEnabled: boolean; baseline: BotBaseline; updatedAt: number }
+export interface BotSettings {
+  enabled: boolean; alertEnabled: boolean; baseline: BotBaseline; updatedAt: number
+  /** 문 두드리기 — DB 에 스위치 칸이 아직 없으면(Migration #939 전) null: 두드리지 않는다 */
+  probe: { enabled: boolean; lastAt: number | null } | null
+}
 export type RunOutcome =
   | { status: 'done'; open: number; created: number; failedAreas: BotArea[] }
   | { status: 'disabled' | 'busy' }
 
 const HISTORY_SIZE = 24
+/** 문 두드리기 간격 — 매시간 정기 점검 가운데 하루 한 번만 */
+const PROBE_EVERY_MS = 23 * 3_600_000
 
 /** 최근 7일 안에 관리자 화면에 로그인한 접속지 — 차단 제안·실행에서 뺀다 */
 export async function fetchStaffIps(admin: SupabaseClient): Promise<string[]> {
@@ -29,10 +36,11 @@ export async function learnedBlockReady(admin: SupabaseClient, now = Date.now())
 }
 
 export async function fetchBotSettings(admin: SupabaseClient): Promise<BotSettings> {
-  const { data, error } = await admin.from('security_bot_settings').select('enabled,alert_enabled,baseline,updated_at').eq('id', 1).single()
+  const { data, error } = await admin.from('security_bot_settings').select('*').eq('id', 1).single()
   if (error) throw new Error(error.message)
-  const row = data as { enabled: boolean; alert_enabled: boolean; baseline: BotBaseline | null; updated_at: string }
-  return { enabled: row.enabled, alertEnabled: row.alert_enabled, baseline: row.baseline ?? {}, updatedAt: new Date(row.updated_at).getTime() }
+  const row = data as { enabled: boolean; alert_enabled: boolean; baseline: BotBaseline | null; updated_at: string; probe_enabled?: boolean; probe_last_at?: string | null }
+  const probe = typeof row.probe_enabled === 'boolean' ? { enabled: row.probe_enabled, lastAt: row.probe_last_at ? new Date(row.probe_last_at).getTime() : null } : null
+  return { enabled: row.enabled, alertEnabled: row.alert_enabled, baseline: row.baseline ?? {}, updatedAt: new Date(row.updated_at).getTime(), probe }
 }
 
 async function fetchHistory(admin: SupabaseClient): Promise<BotHistoryEntry[]> {
@@ -45,7 +53,7 @@ async function fetchHistory(admin: SupabaseClient): Promise<BotHistoryEntry[]> {
 /** 아직 알리지 않은 위험 결과를 한 번에 알린다. 한 명이라도 실제로 받았을 때만 '알림'으로 기록해, 막히거나 아무도 못 받거나 다른 경보 요약으로 바뀌면 다음 점검이 다시 보낸다. 실패해도 점검 결과는 유지한다 */
 async function alertSevere(admin: SupabaseClient, severe: Array<{ id: number; title: string }>, runId: number, notify: (n: AlertNotice) => Promise<AlertOutcome>): Promise<void> {
   try {
-    // 받는 사람에 매니저도 있어 내용은 넣지 않는다(무엇인지는 마스터만 화면에서 본다)
+    // 알림 문구에는 내용을 넣지 않는다 — 무엇인지는 관제 화면에서 본다(열람은 매니저 이상, 문 두드리기의 열린 주소 포함 — Stephen 확정 2026-12-24)
     const outcome = await notify({
       subject: `run:${runId}`, reason: 'security_bot', pushTitle: '보안봇 위험 감지', pushBody: `위험 ${severe.length}건 — CMS 보안관제 확인`,
       smsText: '[크레이지샷] 보안봇: 위험 감지. CMS 보안관제 확인',
@@ -63,7 +71,11 @@ async function alertSevere(admin: SupabaseClient, severe: Array<{ id: number; ti
 
 export async function runSecurityBot(
   admin: SupabaseClient,
-  opts: { trigger: 'cron' | 'manual'; by: string | null; notify?: (n: AlertNotice) => Promise<AlertOutcome> },
+  opts: {
+    trigger: 'cron' | 'manual'; by: string | null; notify?: (n: AlertNotice) => Promise<AlertOutcome>
+    /** 문 두드리기 실행기 — 로그인 정보 없이 서버 자신을 부른다. 없으면 두드리지 않는다 */
+    probe?: () => Promise<ProbeResult>
+  },
 ): Promise<RunOutcome> {
   // 끊긴 실행 복구·보관 기간 정리는 점검이 꺼져 있어도 한다
   const { error: maintainError } = await admin.rpc('security_bot_maintain')
@@ -78,7 +90,10 @@ export async function runSecurityBot(
   try {
     const now = Date.now()
     const snapshots: BotSnapshots = { db: null, traffic: null, service: null, guard: null }
-    const [results, customer, history, staffIps, guardSettings, learning] = await Promise.all([
+    // 문 두드리기: 스위치가 켜져 있고, '지금 점검'이거나 마지막으로 두드린 지 하루가 됐을 때만
+    const probeDue = Boolean(opts.probe && settings.probe?.enabled && (opts.trigger === 'manual' || settings.probe.lastAt === null || now - settings.probe.lastAt >= PROBE_EVERY_MS))
+    const [probed, results, customer, history, staffIps, guardSettings, learning] = await Promise.all([
+      probeDue && opts.probe ? opts.probe().catch((e: unknown) => { console.error('[securityBot] 문 두드리기 실행 오류', e instanceof Error ? e.message : e); return null }) : null,
       Promise.all(BOT_AREAS.map((area) => admin.rpc('security_bot_snapshot', { p_area: area }))),
       admin.rpc('security_bot_customer_guard'),
       fetchHistory(admin),
@@ -99,12 +114,25 @@ export async function runSecurityBot(
       }
     })
 
+    // 열린 곳은 끝내지 못한 점검에서도 확실한 증거라 그대로 알린다.
+    // 끝까지 두드리지 못했으면 '읽지 못한 영역'으로 둔다 — 열린 곳이 더 없다고 단정하지 않고, 보이지 않은 기존 결과를 해결로 닫지 않는다
+    if (probeDue) {
+      if (probed) snapshots.probe = { open: probed.open }
+      if (!probed?.complete) {
+        failed.push(PROBE_AREA)
+        // 같은 곳에서 계속 막히는지 볼 수 있게 수와 앞 몇 곳을 남긴다(열린 곳이 아니라 응답을 받지 못한 곳)
+        console.error(`[securityBot] 문 두드리기를 끝내지 못함${probed ? ` — ${probed.missed}곳${probed.missedLate > 0 ? `(시간이 끝나 두드리지 못한 곳 ${probed.missedLate})` : ''}: ${probed.missedAt.join(', ')}` : ''}`)
+      }
+    }
+
     const { findings, baseline } = evaluate(snapshots, { now, history, baseline: settings.baseline, allowIps: guardSettings.allowIps, staffIps, learning })
     const tables = Object.fromEntries(Object.entries(snapshots.traffic?.tables ?? {}).map(([k, t]) => [k, { r: t.r, w: t.w }]))
     // 이력에는 비교에 쓰는 숫자만 남긴다(직원 이름은 남기지 않는다)
     const service = Object.fromEntries(Object.entries(snapshots.service ?? {}).filter(([, v]) => typeof v === 'number'))
     const { data, error } = await admin.rpc('security_bot_finish_run', {
-      p_run: runId, p_findings: findings, p_metrics: { service, tables }, p_failed: failed, p_baseline: baseline,
+      p_run: runId, p_findings: findings, p_metrics: { service, tables, ...(probed?.complete ? { probe: { pages: probed.pages, apis: probed.apis, open: probed.open.length, unclear: probed.unclear, unclearAt: probed.unclearAt, ms: probed.ms } } : {}) }, p_failed: failed, p_baseline: baseline,
+      // 스위치 칸이 없는 DB(#939 전)에는 옛 방식 그대로 부른다
+      ...(settings.probe ? { p_skipped: probeDue ? [] : [PROBE_AREA] } : {}),
     })
     if (error) throw new Error(error.message)
     const r = data as { open: number; new: number; severe: Array<{ id: number; title: string }> }

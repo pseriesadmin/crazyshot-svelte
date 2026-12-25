@@ -3,9 +3,13 @@
 // 판정은 정해진 규칙으로만 한다(AI 호출 없음). 접속지·이름 등 외부에서 온 글자는 자료로만 쓰고 형식이 맞지 않으면 버린다.
 import { createHash } from 'node:crypto'
 import { isPrivateIp, normalizeIp } from '$lib/server/guard/ip'
+import type { ProbeOpen } from './probe'
 
+/** DB 에서 자료를 읽어 오는 영역 */
 export const BOT_AREAS = ['db', 'traffic', 'service', 'guard'] as const
-export type BotArea = (typeof BOT_AREAS)[number]
+/** 문 두드리기 — DB 자료가 아니라 서버가 자기 화면·기능을 직접 두드려 얻는다(하루 1회) */
+export const PROBE_AREA = 'probe'
+export type BotArea = (typeof BOT_AREAS)[number] | typeof PROBE_AREA
 
 const SETTING_KEYS = ['enabled', 'auto_block', 'rate_limit_enabled', 'alert_enabled'] as const
 const BASELINE_KEYS = ['definer_public', 'public_buckets', 'public_views', 'customer_rules', 'cron_jobs'] as const
@@ -52,6 +56,8 @@ export interface BotSnapshots {
     repeat_blocked: Array<{ ip: string; times: number }>
     active_blocks: string[]; cron_jobs: string[]; cron_failed: Record<string, number>
   } | null
+  /** 문 두드리기 결과 — 이번에 두드리지 않았으면 없음(판정하지 않는다). 끝내지 못한 점검도 그때까지 확인된 열린 곳은 싣는다(닫는 판단은 실행 쪽이 '읽지 못한 영역'으로 미룬다) */
+  probe?: { open: ProbeOpen[] } | null
 }
 
 /** 앞 정기 점검이 남긴 숫자 — 최근 것부터('지금 점검'은 간격이 들쭉날쭉해 넣지 않는다) */
@@ -273,6 +279,25 @@ function checkGuard(g: NonNullable<BotSnapshots['guard']>, ctx: BotContext): Bot
   return out
 }
 
+const MAX_PROBE_FINDINGS = 40
+
+function checkProbe(p: NonNullable<BotSnapshots['probe']>): BotFinding[] {
+  const shown = p.open.slice(0, MAX_PROBE_FINDINGS).map((o) => {
+    const fp = `probe:${o.kind}:${o.path}`
+    return state({
+      fingerprint: fp.length <= 160 ? fp : `probe:${o.kind}:${digest([o.path])}`, area: PROBE_AREA, severity: 3,
+      title: o.kind === 'page' ? '로그인 없이 내용이 나가는 관리 화면이 있습니다' : '로그인 없이 응답하는 관리 기능이 있습니다',
+      detail: `${o.path.slice(0, 300)} — 로그인하지 않은 요청에 ${o.kind === 'page' ? '화면 내용' : '정상 응답'}이 나갔습니다. 코드에서 권한 확인을 넣어야 닫힙니다.`,
+      action: null,
+    })
+  })
+  // 한도를 넘은 나머지는 수만 알린다 — 보이는 목록이 전부인 것처럼 읽히지 않게.
+  // 규모 값은 두지 않는다 — 끝내지 못한 회차에서 나머지 수가 줄었다 늘면 '규모가 커짐'으로 같은 경보가 다시 울린다
+  const rest = p.open.length - shown.length
+  if (rest > 0) shown.push(state({ fingerprint: 'probe:more', area: PROBE_AREA, severity: 3, title: '로그인 없이 열린 곳이 더 있습니다', detail: `목록에 싣지 못한 곳이 ${rest}곳 더 있습니다. 위 항목을 닫은 뒤 다시 점검하면 이어서 나옵니다.`, action: null }))
+  return shown
+}
+
 /** 점검 자료 → 결과. 읽지 못한 영역(null)은 판정하지 않는다 */
 export function evaluate(s: BotSnapshots, ctx: BotContext): BotEvaluation {
   const findings = [
@@ -280,6 +305,7 @@ export function evaluate(s: BotSnapshots, ctx: BotContext): BotEvaluation {
     ...(s.traffic ? checkTraffic(s.traffic, ctx) : []),
     ...(s.service ? checkService(s.service, ctx) : []),
     ...(s.guard ? checkGuard(s.guard, ctx) : []),
+    ...(s.probe ? checkProbe(s.probe) : []),
   ]
   // 지금 도는 작업만 넘긴다 — 기존 기준과 합치는 일은 DB 가 한 번에 한다
   return { findings, baseline: s.guard ? { cron_jobs: s.guard.cron_jobs } : null }

@@ -10,6 +10,7 @@ import { requireTrueSuperadmin } from '$lib/server/requireTrueSuperadmin'
 import { approveFinding, dismissFinding } from '$lib/server/securityBot/actions'
 import { parseAction, type BotAction, type BotArea } from '$lib/server/securityBot/checks'
 import { fetchBotSettings, runSecurityBot } from '$lib/server/securityBot/run'
+import { probeSelf } from '$lib/server/securityBot/probeTargets'
 import { ROLE_LEVEL, getRoleLevel, hasSettingsAccess } from '$lib/utils/cmsPermissions'
 import type { DetectionRow, IpProfile } from '$lib/utils/securityIpProfile'
 import { learningStatus, type LearnModelRow, type LearningStatus } from '$lib/utils/securityConsole'
@@ -114,6 +115,8 @@ export interface BotPanel {
   lastRun: { at: string; status: 'ok' | 'partial' | 'failed' } | null
   /** 정기 점검이 켜져 있는데 3시간 넘게 돌지 않음 */
   stale: boolean
+  /** 문 두드리기 스위치 — DB 에 칸이 없으면(Migration #939 전) null: 화면에 내지 않는다 */
+  probeEnabled: boolean | null
 }
 
 const BOT_COLUMNS = 'id,area,severity,title,detail,action,status,last_seen_at,cleared_at,decided_at,error'
@@ -147,6 +150,7 @@ async function loadBotPanel(admin: NonNullable<ReturnType<typeof getGuardAdmin>>
       findings: rows.map((f) => ({ ...f, action: parseAction(f.action) })),
       lastRun: run ? { at: run.finished_at, status: run.status } : null,
       stale: settings.enabled && Date.now() - since > BOT_STALE_MS,
+      probeEnabled: settings.probe ? settings.probe.enabled : null,
     }
   } catch {
     return null
@@ -522,11 +526,11 @@ export const actions: Actions = {
   },
 
   /** 보안봇 지금 점검 — 화면을 보고 있으므로 긴급 알림은 보내지 않는다 */
-  botRun: async ({ locals }) => {
+  botRun: async ({ locals, fetch }) => {
     const g = await gate(locals)
     if ('error' in g) return fail(403, { error: g.error })
     try {
-      const r = await runSecurityBot(g.admin, { trigger: 'manual', by: g.actorId })
+      const r = await runSecurityBot(g.admin, { trigger: 'manual', by: g.actorId, probe: probeSelf(fetch) })
       if (r.status !== 'done') return fail(409, { error: '이미 점검이 진행 중입니다. 잠시 뒤 다시 눌러 주세요.' })
       if (r.failedAreas.length > 0) return fail(500, { error: '일부 항목을 점검하지 못했습니다.' })
       return { ok: true, message: `점검을 마쳤습니다. 확인 필요 ${r.open}건` }
@@ -575,7 +579,8 @@ export const actions: Actions = {
     const g = await gate(locals)
     if ('error' in g) return fail(403, { error: g.error })
     const form = await request.formData()
-    const row = { enabled: form.get('bot_enabled') === 'on', alert_enabled: form.get('bot_alert') === 'on' }
+    // 문 두드리기 스위치는 화면이 그 칸을 보냈을 때만 저장한다(칸이 없는 DB 에서 저장이 통째로 실패하지 않게)
+    const row = { enabled: form.get('bot_enabled') === 'on', alert_enabled: form.get('bot_alert') === 'on', ...(form.get('bot_probe_field') === '1' ? { probe_enabled: form.get('bot_probe') === 'on' } : {}) }
     const { error } = await g.admin.from('security_bot_settings').update({ ...row, updated_at: new Date().toISOString(), updated_by: g.actorId }).eq('id', 1)
     if (error) {
       console.error('[cms/set/security] 보안봇 설정 저장 실패:', error.message)
