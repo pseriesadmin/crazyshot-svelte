@@ -31,6 +31,7 @@
   let bgColor = $state(initial?.bg_color || '#3B2F8A')
   let linkType = $state<DetailBannerLinkType>(initial?.link_type ?? 'internal')
   let link = $state(initial?.link ?? '')
+  let newTab = $state(initial?.new_tab ?? false)
   let mode = $state<DetailBannerMode>((() => savedMode)())
 
   type Slot = 'pc' | 'mobile'
@@ -98,6 +99,7 @@
     <input type="hidden" name="text_color" value={textColor} />
     <input type="hidden" name="bg_color" value={bgColor} />
     <input type="hidden" name="link_type" value={linkType} />
+    <input type="hidden" name="new_tab" value={String(newTab)} />
     <input type="hidden" name="mode" value={mode} />
 
     <div class="modal-body">
@@ -169,6 +171,12 @@
           <button type="button" class="chip" class:on={linkType === 'external'} aria-pressed={linkType === 'external'} onclick={() => (linkType = 'external')}>외부</button>
         </div>
         <input class="f-input" name="link" bind:value={link} maxlength={DETAIL_BANNER_LINK_MAX} aria-label="링크 주소" placeholder={linkType === 'internal' ? '/products' : 'https://'} />
+        {#if linkType === 'internal'}
+          <div class="chips" role="group" aria-label="열기 방식">
+            <button type="button" class="chip" class:on={!newTab} aria-pressed={!newTab} onclick={() => (newTab = false)}>현재 창</button>
+            <button type="button" class="chip" class:on={newTab} aria-pressed={newTab} onclick={() => (newTab = true)}>새 탭으로 열기</button>
+          </div>
+        {/if}
       </div>
 
       <div class="field">
