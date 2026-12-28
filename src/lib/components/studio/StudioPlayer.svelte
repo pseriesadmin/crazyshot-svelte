@@ -271,7 +271,6 @@
     <div
       class="stage"
       class:stage--dark={mode === 'video' || mode === 'busy'}
-      data-guide="add"
       ondragover={(e) => { e.preventDefault(); dragOver = true }}
       ondragleave={() => (dragOver = false)}
       ondrop={onDrop}
@@ -301,8 +300,10 @@
         <label class="doc-file-label" class:drag-over={dragOver}>
           <input type="file" class="sr-only" accept={MEDIA_ACCEPT} multiple onchange={pick} />
           <span class="doc-file-btn">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="16 16 12 12 8 16" /><line x1="12" y1="12" x2="12" y2="21" /><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" /></svg>
-            <span>파일 추가 (Click or Drag &amp; Drop)</span>
+            <span class="pick" data-guide="add">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="16 16 12 12 8 16" /><line x1="12" y1="12" x2="12" y2="21" /><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" /></svg>
+              <span>파일 추가 (Click or Drag &amp; Drop)</span>
+            </span>
             <span class="doc-file-hint">영상 MTS · MXF · MP4 등 / 오디오 MP3 · WAV · M4A 등 · 여러 개 선택 가능 · 올린 순서대로 변환</span>
           </span>
         </label>
@@ -396,6 +397,7 @@
   /* 파일등록 드롭존 — front-uiux §22 표준값 */
   .doc-file-label { cursor: pointer; display: block; width: 100%; align-self: stretch; }
   .doc-file-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 100%; min-height: 360px; background: #f6f6f6; border: 2px dashed #d0ceea; border-radius: 20px; padding: 16px; font-family: 'Noto Sans KR', sans-serif; font-size: 14px; color: #888; transition: border-color 0.15s, background 0.15s; cursor: pointer; text-align: center; }
+  .pick { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 14px; }
   .doc-file-btn:hover, .doc-file-label.drag-over .doc-file-btn { border-color: #3B2F8A; background: #f0eff8; color: #3B2F8A; }
   .doc-file-label:focus-within .doc-file-btn { outline: 2px solid var(--cs-purple); outline-offset: 2px; }
   .doc-file-hint { font-size: 12px; color: #999; letter-spacing: -0.3px; }
