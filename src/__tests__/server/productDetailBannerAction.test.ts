@@ -47,4 +47,8 @@ describe('상품상세 배너 액션', () => {
     await run('saveDetailBanner', { name: '스튜디오', type: 'text', text: '영상 변환', text_color: '#FFFFFF', bg_color: '#3B2F8A', link_type: 'internal', link: '/studio', new_tab: 'true' })
     expect(write.mock.calls[0][0].items[0]).toMatchObject({ link: '/studio', new_tab: true })
   })
+  it('아이콘 이미지와 위치를 함께 저장한다', async () => {
+    await run('saveDetailBanner', { name: '스튜디오', type: 'text', text: '영상 변환', text_color: '#FFFFFF', bg_color: '#3B2F8A', link_type: 'internal', link: '/studio', icon_url: 'https://x.test/icon.webp', icon_position: 'after' })
+    expect(write.mock.calls[0][0].items[0]).toMatchObject({ icon_url: 'https://x.test/icon.webp', icon_position: 'after' })
+  })
 })

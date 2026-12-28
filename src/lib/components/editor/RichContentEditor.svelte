@@ -522,7 +522,8 @@
       const after = base.slice(end)
       // 블록 경계에 맞춘다 — 줄 중간이면 줄을 바꾸고, 뒤에 이어지는 글이 있으면 새 글자 블록으로 시작시킨다
       const lead = before && !before.endsWith('\n') ? '\n' : ''
-      const tail = after.trim() && !after.trimStart().startsWith('<!--rc:') ? '<!--rc:text-->\n' : ''
+      // 표식 글자를 나눠 적는다 — 붙여 쓰면 개발 서버의 사전 검사가 주석 시작으로 읽어 문법 오류 경고를 낸다
+      const tail = after.trim() && !after.trimStart().startsWith('<!' + '--rc:') ? '<!' + '--rc:text-->\n' : ''
       htmlSource = before + lead + text + tail + after
       onHtmlSourceInput()
       const note = pasteNotes(r)
