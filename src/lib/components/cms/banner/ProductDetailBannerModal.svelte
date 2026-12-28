@@ -7,7 +7,7 @@
   import { shrinkImageToLimit } from '$lib/utils/imageResize'
   import {
     DETAIL_BANNER_LINK_MAX, DETAIL_BANNER_NAME_MAX, DETAIL_BANNER_TEXT_MAX,
-    type DetailBannerLinkType, type DetailBannerMode, type DetailBannerType, type ProductDetailBanner,
+    type DetailBannerIconPosition, type DetailBannerLinkType, type DetailBannerMode, type DetailBannerType, type ProductDetailBanner,
   } from '$lib/utils/productDetailBanner'
 
   interface Props {
@@ -29,16 +29,19 @@
   let text = $state(initial?.text ?? '')
   let textColor = $state(initial?.text_color || '#FFFFFF')
   let bgColor = $state(initial?.bg_color || '#3B2F8A')
+  let iconUrl = $state(initial?.icon_url ?? '')
+  let iconPosition = $state<DetailBannerIconPosition>(initial?.icon_position ?? 'before')
   let linkType = $state<DetailBannerLinkType>(initial?.link_type ?? 'internal')
   let link = $state(initial?.link ?? '')
   let newTab = $state(initial?.new_tab ?? false)
   let mode = $state<DetailBannerMode>((() => savedMode)())
 
-  type Slot = 'pc' | 'mobile'
+  type Slot = 'pc' | 'mobile' | 'icon'
   let uploading = $state<Slot | null>(null)
   let saving = $state(false)
   let pcFileEl = $state<HTMLInputElement | null>(null)
   let mobileFileEl = $state<HTMLInputElement | null>(null)
+  let iconFileEl = $state<HTMLInputElement | null>(null)
 
   async function upload(file: File, slot: Slot): Promise<void> {
     if (uploading) return
@@ -55,7 +58,8 @@
       if (!res.ok) throw new Error('upload_failed')
       const url = ((await res.json()) as { url: string }).url
       if (slot === 'pc') imageUrl = url
-      else mobileUrl = url
+      else if (slot === 'mobile') mobileUrl = url
+      else iconUrl = url
     } catch {
       csToast.error('이미지 업로드에 실패했어요. 잠시 후 다시 시도해 주세요.')
     } finally {
@@ -98,6 +102,8 @@
     <input type="hidden" name="image_url_mobile" value={mobileUrl} />
     <input type="hidden" name="text_color" value={textColor} />
     <input type="hidden" name="bg_color" value={bgColor} />
+    <input type="hidden" name="icon_url" value={iconUrl} />
+    <input type="hidden" name="icon_position" value={iconPosition} />
     <input type="hidden" name="link_type" value={linkType} />
     <input type="hidden" name="new_tab" value={String(newTab)} />
     <input type="hidden" name="mode" value={mode} />
@@ -153,7 +159,30 @@
           <span class="label">배너 문구</span>
           <input class="f-input" name="text" bind:value={text} maxlength={DETAIL_BANNER_TEXT_MAX} />
         </label>
-        <div class="preview preview--text" style="background:{bgColor};color:{textColor}">{text}</div>
+        <div class="preview preview--text" style="background:{bgColor};color:{textColor}">
+          {#if iconUrl && iconPosition === 'before'}<img class="preview-icon" src={iconUrl} alt="아이콘 미리보기" />{/if}
+          <span>{text}</span>
+          {#if iconUrl && iconPosition === 'after'}<img class="preview-icon" src={iconUrl} alt="아이콘 미리보기" />{/if}
+        </div>
+        <div class="field">
+          <span class="label">아이콘 이미지 (선택)</span>
+          <button
+            type="button"
+            class="drop-zone"
+            disabled={uploading !== null}
+            onclick={() => iconFileEl?.click()}
+            ondragover={(e) => e.preventDefault()}
+            ondrop={(e) => { e.preventDefault(); const f = e.dataTransfer?.files?.[0]; if (f) void upload(f, 'icon') }}
+          >{uploading === 'icon' ? '업로드 중...' : iconUrl ? '이미지를 드래그하거나 클릭하여 변경' : '이미지를 드래그하거나 클릭하여 업로드'}</button>
+          <input bind:this={iconFileEl} type="file" accept="image/png,image/jpeg,image/webp,image/heif,image/heic" hidden onchange={(e) => onFile(e, 'icon')} />
+          {#if iconUrl}
+            <div class="chips" role="group" aria-label="아이콘 위치">
+              <button type="button" class="chip" class:on={iconPosition === 'before'} aria-pressed={iconPosition === 'before'} onclick={() => (iconPosition = 'before')}>문구 앞</button>
+              <button type="button" class="chip" class:on={iconPosition === 'after'} aria-pressed={iconPosition === 'after'} onclick={() => (iconPosition = 'after')}>문구 뒤</button>
+              <button type="button" class="chip" onclick={() => (iconUrl = '')}>아이콘 삭제</button>
+            </div>
+          {/if}
+        </div>
         <div class="field">
           <span class="label">글자색</span>
           <CmsColorPicker bind:value={textColor} id="pdb-text-color" presets={COLORS} />
@@ -225,7 +254,9 @@
   .preview--image { object-fit: cover; }
   .preview--mobile { width: 325px; max-width: 100%; height: 48px; object-fit: cover; }
   .remove { align-self: flex-start; }
-  .preview--text { display: flex; align-items: center; justify-content: center; padding: 0 12px; overflow: hidden; white-space: nowrap; font: var(--text-pc-body-14); }
+  .preview--text { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; overflow: hidden; white-space: nowrap; font: var(--text-pc-body-14); }
+  .preview--text span { overflow: hidden; text-overflow: ellipsis; }
+  .preview-icon { height: 40px; width: auto; max-width: 100px; flex-shrink: 0; object-fit: contain; border-radius: var(--radius-sm); }
   .drop-zone { min-height: 48px; padding: 10px 20px; border: 2px dashed var(--cs-border); border-radius: var(--cms-radius-sm); background: var(--cs-surface-gray); color: var(--cs-text-mid); font: var(--text-pc-body-14); cursor: pointer; }
   .drop-zone:hover { border-color: var(--cs-purple); }
   .drop-zone:disabled { opacity: 0.6; cursor: default; }

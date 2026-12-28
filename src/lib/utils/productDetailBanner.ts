@@ -14,6 +14,7 @@ export const DETAIL_BANNER_LINK_MAX = 300
 export type DetailBannerMode = 'random' | 'fixed'
 export type DetailBannerType = 'text' | 'image'
 export type DetailBannerLinkType = 'internal' | 'external'
+export type DetailBannerIconPosition = 'before' | 'after'
 
 export interface ProductDetailBanner {
   id: string
@@ -25,6 +26,9 @@ export interface ProductDetailBanner {
   text: string
   text_color: string
   bg_color: string
+  /** 텍스트형 문구 옆에 붙이는 썸네일·아이콘 이미지(선택) */
+  icon_url: string
+  icon_position: DetailBannerIconPosition
   link_type: DetailBannerLinkType
   link: string
   /** 내부 링크를 새 탭으로 열기 — 외부 링크는 이 값과 무관하게 항상 새 탭 */
@@ -63,6 +67,8 @@ export function checkDetailBanner(raw: unknown): DetailBannerCheck {
   const text = str(o.text)
   const textColor = str(o.text_color)
   const bgColor = str(o.bg_color)
+  const iconUrl = type === 'text' ? str(o.icon_url) : ''
+  const iconPosition: DetailBannerIconPosition = iconUrl && o.icon_position === 'after' ? 'after' : 'before'
   const rawLink = str(o.link)
 
   if (!id) return { ok: false, error: '배너를 찾을 수 없어요.' }
@@ -74,6 +80,7 @@ export function checkDetailBanner(raw: unknown): DetailBannerCheck {
     if (!text) return { ok: false, error: '배너 문구를 입력해 주세요.' }
     if (Array.from(text).length > DETAIL_BANNER_TEXT_MAX) return { ok: false, error: `배너 문구는 ${DETAIL_BANNER_TEXT_MAX}자 이하로 입력해 주세요.` }
     if (!isHexColor(textColor) || !isHexColor(bgColor)) return { ok: false, error: '글자색과 배경색을 선택해 주세요.' }
+    if (iconUrl && !iconUrl.startsWith('https://')) return { ok: false, error: '아이콘 이미지를 다시 올려 주세요.' }
   }
   const link = rawLink ? checkDetailBannerLink(linkType, rawLink) : ''
   if (link === null) {
@@ -91,6 +98,8 @@ export function checkDetailBanner(raw: unknown): DetailBannerCheck {
       text: type === 'text' ? text : '',
       text_color: type === 'text' ? textColor : '',
       bg_color: type === 'text' ? bgColor : '',
+      icon_url: iconUrl,
+      icon_position: iconPosition,
       link_type: linkType,
       link,
       new_tab: link !== '' && linkType === 'internal' && (o.new_tab === true || o.new_tab === 'true'),

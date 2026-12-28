@@ -73,3 +73,25 @@ describe('상품상세 배너 새 탭 열기', () => {
     expect(settings.items[0].new_tab).toBe(true)
   })
 })
+
+describe('상품상세 배너 텍스트형 아이콘 이미지', () => {
+  const icon = 'https://x.test/icon.webp'
+  const banner = (v: Record<string, unknown>) => {
+    const c = checkDetailBanner(v)
+    return c.ok ? c.banner : null
+  }
+  it('값이 없던 기존 배너는 아이콘 없이 그대로 통과한다', () => {
+    expect(banner(text)).toMatchObject({ icon_url: '', icon_position: 'before' })
+  })
+  it('아이콘은 문구 앞이 기본이고 뒤를 고를 수 있다', () => {
+    expect(banner({ ...text, icon_url: icon })).toMatchObject({ icon_url: icon, icon_position: 'before' })
+    expect(banner({ ...text, icon_url: icon, icon_position: 'after' })?.icon_position).toBe('after')
+    expect(banner({ ...text, icon_url: icon, icon_position: 'middle' })?.icon_position).toBe('before')
+  })
+  it('https 가 아닌 아이콘 주소는 거절한다', () => {
+    expect(checkDetailBanner({ ...text, icon_url: 'javascript:alert(1)' }).ok).toBe(false)
+  })
+  it('이미지형은 아이콘을 저장하지 않는다', () => {
+    expect(banner({ ...image, icon_url: icon, icon_position: 'after' })).toMatchObject({ icon_url: '', icon_position: 'before' })
+  })
+})

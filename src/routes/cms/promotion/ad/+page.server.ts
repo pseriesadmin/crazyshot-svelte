@@ -307,7 +307,7 @@ export const actions: Actions = {
       const checked = checkDetailBanner({
         id: id || crypto.randomUUID(),
         is_active: old?.is_active ?? true,
-        ...Object.fromEntries(['name', 'type', 'image_url', 'image_url_mobile', 'text', 'text_color', 'bg_color', 'link_type', 'link', 'new_tab'].map((k) => [k, String(f.get(k) ?? '')])),
+        ...Object.fromEntries(['name', 'type', 'image_url', 'image_url_mobile', 'text', 'text_color', 'bg_color', 'icon_url', 'icon_position', 'link_type', 'link', 'new_tab'].map((k) => [k, String(f.get(k) ?? '')])),
       })
       if (!checked.ok) return checked.error
       const items = old ? current.items.map((b) => (b.id === id ? checked.banner : b)) : [...current.items, checked.banner]
