@@ -18,6 +18,8 @@ function ensureDevEnvFirst(): Plugin {
 
 export default defineConfig({
 	plugins: [ensureDevEnvFirst(), sveltekit()],
+	// 크레이지 스튜디오(/studio) 변환 엔진은 내부에서 Web Worker 를 만들므로 개발 서버의 사전 번들 대상에서 뺀다(빼지 않으면 worker.js 를 못 찾는다).
+	optimizeDeps: { exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'] },
 	server: {
 		port: 5173,
 		host: 'localhost'

@@ -43,4 +43,8 @@ describe('상품상세 배너 액션', () => {
     expect(res.data.ok).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
+  it('새 탭 선택을 함께 저장한다', async () => {
+    await run('saveDetailBanner', { name: '스튜디오', type: 'text', text: '영상 변환', text_color: '#FFFFFF', bg_color: '#3B2F8A', link_type: 'internal', link: '/studio', new_tab: 'true' })
+    expect(write.mock.calls[0][0].items[0]).toMatchObject({ link: '/studio', new_tab: true })
+  })
 })

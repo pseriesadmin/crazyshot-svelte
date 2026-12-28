@@ -27,6 +27,8 @@ export interface ProductDetailBanner {
   bg_color: string
   link_type: DetailBannerLinkType
   link: string
+  /** 내부 링크를 새 탭으로 열기 — 외부 링크는 이 값과 무관하게 항상 새 탭 */
+  new_tab: boolean
   is_active: boolean
 }
 
@@ -91,9 +93,15 @@ export function checkDetailBanner(raw: unknown): DetailBannerCheck {
       bg_color: type === 'text' ? bgColor : '',
       link_type: linkType,
       link,
+      new_tab: link !== '' && linkType === 'internal' && (o.new_tab === true || o.new_tab === 'true'),
       is_active: o.is_active !== false,
     },
   }
+}
+
+/** 고객 화면에서 새 탭으로 여는 배너인가 */
+export function opensInNewTab(banner: ProductDetailBanner): boolean {
+  return banner.link !== '' && (banner.link_type === 'external' || banner.new_tab)
 }
 
 /** 저장값 → 안전한 설정(깨진 항목은 버린다) */

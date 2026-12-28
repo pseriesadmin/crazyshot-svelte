@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  checkDetailBanner, checkDetailBannerLink, normalizeDetailBanner, pickDetailBanner,
+  checkDetailBanner, checkDetailBannerLink, normalizeDetailBanner, opensInNewTab, pickDetailBanner,
 } from '$lib/utils/productDetailBanner'
 
 const text = { id: 'a', name: '행사', type: 'text', text: '세일', text_color: '#FFFFFF', bg_color: '#3B2F8A', link_type: 'internal', link: '/products' }
@@ -45,4 +45,31 @@ describe('상품상세 배너 노출 선택', () => {
     expect(pickDetailBanner({ ...settings, mode: 'random' }, () => 0.99)?.id).toBe('c')
   })
   it('노출 중인 배너가 없으면 null', () => expect(pickDetailBanner(normalizeDetailBanner(null))).toBeNull())
+})
+
+describe('상품상세 배너 새 탭 열기', () => {
+  const made = (v: Record<string, unknown>) => {
+    const r = checkDetailBanner(v)
+    if (!r.ok) throw new Error(r.error)
+    return r.banner
+  }
+  it('값이 없던 기존 배너는 그대로 — 내부는 현재 창, 외부는 새 탭', () => {
+    expect(made(text).new_tab).toBe(false)
+    expect(opensInNewTab(made(text))).toBe(false)
+    expect(opensInNewTab(made(image))).toBe(true)
+  })
+  it.each([true, 'true'])('내부 링크는 선택하면 새 탭으로 연다 (%s)', (v) => {
+    const banner = made({ ...text, link: '/studio', new_tab: v })
+    expect(banner.new_tab).toBe(true)
+    expect(opensInNewTab(banner)).toBe(true)
+  })
+  it('링크가 없으면 새 탭 선택을 저장하지 않는다', () => {
+    const banner = made({ ...text, link: '', new_tab: true })
+    expect(banner.new_tab).toBe(false)
+    expect(opensInNewTab(banner)).toBe(false)
+  })
+  it('저장값을 다시 읽어도 선택이 남는다', () => {
+    const settings = normalizeDetailBanner({ mode: 'fixed', items: [{ ...text, link: '/studio', new_tab: true }] })
+    expect(settings.items[0].new_tab).toBe(true)
+  })
 })

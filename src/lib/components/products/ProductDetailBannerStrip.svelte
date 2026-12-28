@@ -1,11 +1,11 @@
 <script lang="ts">
   // 상품상세 배너 띠 — 상품설명 영역 폭 100%, 높이 PC 60px · 모바일 48px
-  import type { ProductDetailBanner } from '$lib/utils/productDetailBanner'
+  import { opensInNewTab, type ProductDetailBanner } from '$lib/utils/productDetailBanner'
 
   interface Props { banner: ProductDetailBanner }
   let { banner }: Props = $props()
 
-  const external = $derived(banner.link_type === 'external')
+  const newTab = $derived(opensInNewTab(banner))
 </script>
 
 <svelte:element
@@ -14,8 +14,8 @@
   class:pdb--text={banner.type === 'text'}
   style={banner.type === 'text' ? `background:${banner.bg_color};color:${banner.text_color}` : undefined}
   href={banner.link || undefined}
-  target={banner.link && external ? '_blank' : undefined}
-  rel={banner.link && external ? 'noopener noreferrer' : undefined}
+  target={newTab ? '_blank' : undefined}
+  rel={newTab ? 'noopener noreferrer' : undefined}
 >
   {#if banner.type === 'image'}
     <picture>
