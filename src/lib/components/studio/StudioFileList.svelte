@@ -38,7 +38,7 @@
   }
 </script>
 
-<section class="cs-card list" aria-label="파일 목록" data-guide="list">
+<section class="cs-card list" aria-label="파일 목록">
   <div class="qh">
     <div>
       <h2>파일 목록 ({studio.items.length}개)</h2>
@@ -56,7 +56,7 @@
     </div>
     <p class="note">MTS·MXF 같은 형식은 정상이어도 <b>코덱_미호환</b>으로 표시돼요. 변환하면 재생돼요.</p>
   {:else}
-    <p class="empty">불러온 영상이 없습니다. 영상 재생 화면에 파일을 추가하세요.</p>
+    <p class="empty" data-guide="list">불러온 영상이 없습니다. 영상 재생 화면에 파일을 추가하세요.</p>
   {/if}
 
   {#if studio.rawNames.some(isRawFile)}
@@ -68,7 +68,7 @@
     </div>
   {/if}
 
-  <ul class="items">
+  <ul class="items" data-guide="list">
     {#each studio.items as it, index (it.id)}
       {@const health = studio.health(it)}
       <li class="pl" class:on={it.id === studio.currentId}>
