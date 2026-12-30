@@ -102,6 +102,12 @@
     goto(`/cms/promotion/ad?tab=${t}`, { replaceState: true })
   }
 
+  // 슬롯 현황의 공지배너 카드에서 여는 등록 — 슬롯을 '공지배너'로 선택해 둔다
+  function openNoticeCreate(): void {
+    slotKey = NOTICE_SLOT
+    switchTab('create')
+  }
+
   let creating = $state(false)
   // 배너 등록 — 선택한 슬롯 / 공지배너 에디터 입력값
   let slotKey = $state<string | null>('hero_pc')
@@ -403,7 +409,7 @@
           {#if slotBanners.length === 0}
             <div class="slot-empty">
               <p class="empty-msg">등록된 배너 없음</p>
-              <button class="btn-ghost btn-sm" onclick={() => switchTab('create')}>배너 등록</button>
+              <button class="btn-ghost btn-sm" onclick={() => (slot.key === NOTICE_SLOT ? openNoticeCreate() : switchTab('create'))}>배너 등록</button>
             </div>
           {:else}
             <div class="slot-banners">
@@ -435,6 +441,11 @@
                 </div>
               {/each}
             </div>
+            {#if slot.key === NOTICE_SLOT}
+              <div class="slot-add">
+                <button type="button" class="btn-action-save" onclick={openNoticeCreate}>배너 등록</button>
+              </div>
+            {/if}
           {/if}
         </div>
       {/each}
@@ -628,6 +639,14 @@
   .banner-title { font: var(--text-pc-body-14); color: var(--cs-text); margin: 0 0 2px; truncate: clip; }
   .banner-meta { font: var(--text-pc-script-12); color: var(--cs-text-mid); margin: 0; }
   .slot-banner-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .slot-add { display: flex; justify-content: flex-end; margin-top: 12px; }
+  /* 액션 소형 actionSave (cms-uiux.md §0-10) */
+  .btn-action-save {
+    height: 34px; padding: 10px 20px; display: inline-flex; align-items: center;
+    background: var(--cs-dark); color: var(--cs-white); border: none; border-radius: var(--cms-radius-sm);
+    font: var(--text-pc-script-12); font-weight: 700; cursor: pointer; transition: background 0.12s;
+  }
+  .btn-action-save:hover, .btn-action-save:active { background: var(--cs-purple); }
 
   /* 전체 목록 */
   .section-card {

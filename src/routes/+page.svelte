@@ -390,6 +390,7 @@
     md: ['.mobile-wrap .md-picks-section'],
     helphero: ['.mh-hero'],
     gnbbadge: ['.gnb-mobile-nav'],   // 고정 GNB — 화면 맨 위로 이동(모바일 폭에서만 보임)
+    notice: [],                      // 팝업이라 홈 안에 대응 위치가 없음
   }
   function landHome(section: HomeSettingsSection): void {
     for (const sel of HOME_LAND_SELECTORS[section]) {

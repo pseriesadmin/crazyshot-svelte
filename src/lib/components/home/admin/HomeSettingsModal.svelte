@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** 통합 모달의 설정 섹션 — 값은 홈 화면에서 그 기능이 적용된 위치를 찾는 키로도 쓰인다 */
-  export type HomeSettingsSection = 'banner' | 'theme' | 'category' | 'catproducts' | 'md' | 'helphero' | 'gnbbadge'
+  export type HomeSettingsSection = 'banner' | 'theme' | 'category' | 'catproducts' | 'md' | 'helphero' | 'gnbbadge' | 'notice'
 </script>
 
 <script lang="ts">
@@ -16,6 +16,7 @@
   import ProductMdPickModal from '$lib/components/products/admin/ProductMdPickModal.svelte'
   import HelpHeroBgModal from '$lib/components/help/admin/HelpHeroBgModal.svelte'
   import GnbBadgeModal from './GnbBadgeModal.svelte'
+  import HomeNoticeBannerSection from './HomeNoticeBannerSection.svelte'
 
   type Strip<P> = Omit<P, 'onclose' | 'embedded'>
 
@@ -44,6 +45,7 @@
     { key: 'md', title: '모바일 초기 추천 (미·칠 PICK)' },
     { key: 'helphero', title: '헬프센터 히어로' },
     { key: 'gnbbadge', title: 'GNB 배지 배너' },
+    { key: 'notice', title: '공지배너' },
   ]
 
   function saved(title: string): void {
@@ -73,8 +75,10 @@
       <ProductMdPickModal {...md} embedded onclose={() => saved(title)} />
     {:else if key === 'helphero'}
       <HelpHeroBgModal {...helpHero} embedded onclose={() => saved(title)} />
-    {:else}
+    {:else if key === 'gnbbadge'}
       <GnbBadgeModal {...gnbBadge} embedded onclose={() => saved(title)} />
+    {:else}
+      <HomeNoticeBannerSection />
     {/if}
   {/snippet}
 </SettingsPanel>
