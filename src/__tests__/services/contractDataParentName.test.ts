@@ -93,3 +93,16 @@ describe('[TDD] contract-data API — 상품명은 부모 이름', () => {
     expect(text).toContain(soloName)
   })
 })
+
+describe('[TDD] contract-data API — 주문서 항목은 ?sheet=1 에서만', () => {
+  it('CD-3 기존 호출에는 주문서 항목이 없고, sheet=1 이면 상품코드가 담긴 주문서가 온다', async () => {
+    const solo = await makeProduct({ name: `주문서-${tag()}` })
+    const rid = await makeReservation(solo)
+    expect(await contractData(rid)).not.toContain('"주문서"')
+    const url = new URL('http://localhost/?sheet=1')
+    const res = await GET({ params: { id: String(rid) }, locals: {}, url } as Parameters<typeof GET>[0])
+    const body = (await res.json()) as { 주문서?: { 항목: { rows: { codes: string[] }[] }[] } }
+    expect(body.주문서?.항목).toHaveLength(1)
+    expect(Array.isArray(body.주문서?.항목[0].rows[0].codes)).toBe(true)
+  })
+})

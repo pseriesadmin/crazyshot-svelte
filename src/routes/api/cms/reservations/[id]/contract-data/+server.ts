@@ -14,6 +14,7 @@ import { applyParentFieldsInPlace } from '$lib/server/products/resolveParentProd
 import { formatKstDateDot } from '$lib/utils/kstDate'
 import { calcRentalMinutes, calcRentalPeriodParts } from '$lib/utils/cartRentalFee'
 import type { ReservationMainProduct } from '$lib/utils/contractLineItems'
+import { buildOrderSheetItems } from '$lib/utils/orderSheetItems'
 import { getServiceInfoSettings } from '$lib/services/serviceInfoSettings'
 
 // cart/+page.svelte DUR_TYPES · ProductDetailPanel.svelte "24시간(1일)" 표기 관례와 동일
@@ -123,7 +124,7 @@ function buildPriceInfo(
 // 이 엔드포인트는 더 이상 재계산하지 않고 그 저장값을 그대로 읽기만 한다(아래 orderData
 // 조회의 coupon_discount_amount 컬럼).
 
-export const GET: RequestHandler = async ({ params, locals }) => {
+export const GET: RequestHandler = async ({ params, locals, url }) => {
   const denied = await requireMenuAccessApi(locals, 'rental.reservation')
   if (denied) return denied
   const cmsRole = await getCmsRoleForAction(locals)
@@ -131,6 +132,9 @@ export const GET: RequestHandler = async ({ params, locals }) => {
   if (!cmsRole || !hasSettingsAccess(cmsRole)) {
     return json({ error: '권한 없음' }, { status: 403 })
   }
+
+  // 주문서 인쇄 전용(?sheet=1) — 상품코드가 필요한 조회는 이때만 한다
+  const forSheet = url?.searchParams.get('sheet') === '1'
 
   const reservationId = Number(params.id)
   if (!Number.isInteger(reservationId) || reservationId <= 0) {
@@ -251,6 +255,34 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     }
     for (const [k, v] of Object.entries(codes)) byOpt[Number(k)] = v.join(', ')
     return byOpt
+  }
+
+  // 주문서 전용 — 패키지 옵션 구성품에 배정된 실물 품번(옵션 행 → 구성 상품 → "A, B"). 계약서 응답에는 쓰지 않는다.
+  async function resolveAssignedPartCodes(optionRowIds: number[]): Promise<Record<number, Record<string, string>>> {
+    const byOpt: Record<number, Record<string, string>> = {}
+    if (!forSheet || optionRowIds.length === 0) return byOpt
+    const { data, error: assetErr } = await admin
+      .from('reservation_option_assets')
+      .select('id, reservation_option_id, option_product_id, asset:products!reservation_option_assets_asset_product_id_fkey(product_code)')
+      .in('reservation_option_id', optionRowIds)
+      .not('via_package_product_id', 'is', null)
+      .order('id', { ascending: true })
+    // 코드가 빠진 주문서가 인쇄되지 않도록 실패 처리한다
+    if (assetErr) error(500, '패키지 구성품의 상품코드를 불러오지 못했습니다.')
+    for (const row of data ?? []) {
+      const a = Array.isArray(row.asset) ? row.asset[0] : row.asset
+      const code = (a?.product_code as string | null | undefined) ?? null
+      if (!code) continue
+      const parts = (byOpt[row.reservation_option_id as number] ??= {})
+      const key = row.option_product_id as string
+      parts[key] = parts[key] ? `${parts[key]}, ${code}` : code
+    }
+    return byOpt
+  }
+
+  function withPartCodes<T extends { bundles: BundleLink[] }>(codes: Record<string, string> | undefined, option: T): T {
+    if (!codes) return option
+    return { ...option, bundles: option.bundles.map(b => ({ ...b, product_code: codes[b.bundle_product_id] ?? null })) }
   }
 
   // ── 1. 기본 예약 정보 조회 (16개 스칼라 필드의 기준 reservation) ────────────
@@ -465,6 +497,8 @@ export const GET: RequestHandler = async ({ params, locals }) => {
         })),
       )
 
+      const assignedPartCodes = await resolveAssignedPartCodes((allOptions ?? []).map(o => o.id as number))
+
       // reservation_id → options 맵
       const optionsByResId: Record<number, typeof allOptions> = {}
       for (const opt of allOptions ?? []) {
@@ -505,7 +539,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
           returnTime: row.return_time as string | null,
           deliveryLocked: row.pickup_method ? (siblingDeliveryByMethod.get(row.pickup_method as string) ?? false) : false,
         })
-        const opts = (optionsByResId[row.id as number] ?? []).map(o => ({
+        const opts = (optionsByResId[row.id as number] ?? []).map(o => withPartCodes(assignedPartCodes[o.id as number], {
           option_name:  o.option_name as string,
           qty:          o.qty as number,
           unit_price:   o.unit_price as number,
@@ -551,6 +585,8 @@ export const GET: RequestHandler = async ({ params, locals }) => {
       })),
     )
 
+    const soloAssignedPartCodes = await resolveAssignedPartCodes((soloOptions ?? []).map(o => o.id as number))
+
     // 결합상품 조회 — 단독 예약: 자식 id → 부모 id 해석(resolveBundlesMap)
     const soloPid = res.product_id as string | null
     const soloAssigned = (await resolveAssignedBundles([reservationId]))[reservationId]
@@ -594,7 +630,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
           brand:        (productRes.data?.brand as string | null) ?? null,
           components:   mainComponentsResolved,
         },
-        options: (soloOptions ?? []).map(o => ({
+        options: (soloOptions ?? []).map(o => withPartCodes(soloAssignedPartCodes[o.id as number], {
           option_name:  o.option_name as string,
           qty:          o.qty as number,
           unit_price:   o.unit_price as number,
@@ -755,6 +791,18 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     임대인대표자명: serviceInfo.ceo_name,
     임대인사업자번호: serviceInfo.biz_reg_no,
     임대인사업장주소: serviceInfo.biz_address,
+  }
+
+  // 주문서 인쇄 전용(?sheet=1) — 상품코드와 대표 연락처. 계약서 호출의 응답은 바뀌지 않는다
+  if (forSheet) {
+    return json({
+      ...data,
+      주문서: {
+        항목: buildOrderSheetItems(lineItemReservations),
+        대표번호: serviceInfo.cs_phone,
+        대표메일: serviceInfo.ceo_email,
+      },
+    })
   }
 
   return json(data)
