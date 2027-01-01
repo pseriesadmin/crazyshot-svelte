@@ -168,6 +168,23 @@ function formatUnitPriceLabel(p: ReservationMainProduct): string {
  * @returns 평탄화된 ContractLineItem 배열
  */
 export function buildLineItems(reservations: ReservationForLineItems[]): ContractLineItem[] {
+  return buildLineItemsWithCodes(reservations).map((line) => line.item)
+}
+
+/** 품목 1줄과 그 줄에 묶인 실물 상품코드 — 계약서는 코드를 쓰지 않고, 주문서 인쇄만 쓴다. */
+export interface ContractLineWithCodes {
+  item: ContractLineItem
+  codes: string[]
+}
+
+const optionSignature = (o: ReservationOption): string =>
+  `${o.option_name}|${o.qty}|${o.unit_price}|${(o.bundles ?? []).map((b) => b.bundle_product_id).sort().join(',')}`
+
+function uniqueCodes(codes: (string | null | undefined)[]): string[] {
+  return [...new Set(codes.filter((c): c is string => !!c))]
+}
+
+export function buildLineItemsWithCodes(reservations: ReservationForLineItems[]): ContractLineWithCodes[] {
   interface MainGroup {
     name: string
     category: string
@@ -179,6 +196,8 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
     options: ReservationOption[]
     bundles: BundleLink[]
     order: number
+    /** 이 그룹에 묶인 예약들 — 줄마다 상품코드를 모을 때 쓴다 */
+    members: ReservationForLineItems[]
   }
 
   const groups = new Map<string, MainGroup>()
@@ -192,16 +211,14 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
       return true
     })
     const priceLabel = formatUnitPriceLabel(r.mainProduct)
-    const optSig = r.options
-      .map((o) => `${o.option_name}|${o.qty}|${o.unit_price}|${(o.bundles ?? []).map((b) => b.bundle_product_id).sort().join(',')}`)
-      .sort()
-      .join(';')
+    const optSig = r.options.map(optionSignature).sort().join(';')
     const bundleSig = bundles.map((b) => b.bundle_product_id).sort().join(';')
     const key = [r.mainProduct.name, priceLabel, optSig, bundleSig].join('\u0001')
 
     const group = groups.get(key)
     if (group) {
       group.count += 1
+      group.members.push(r)
       continue
     }
     groups.set(key, {
@@ -214,6 +231,7 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
       options: r.options,
       bundles,
       order: groups.size,
+      members: [r],
     })
   }
 
@@ -237,12 +255,14 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
     )
   })
 
-  const items: ContractLineItem[] = []
+  const lines: ContractLineWithCodes[] = []
   let no = 0
 
   for (const group of sorted) {
     no += 1
-    items.push({
+    const add = (codes: (string | null | undefined)[], item: ContractLineItem) =>
+      lines.push({ item, codes: uniqueCodes(codes) })
+    add(group.members.map((r) => r.mainProduct.product_code), {
       상품명: group.name,
       // 자산코드는 계약서에 표시하지 않는다(''를 명시해야 치환 로직이 최상위 {{상품코드}}로 폴백하지 않음)
       상품코드: '',
@@ -254,7 +274,10 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
 
     // 결합상품 행 — 패키지 1건 = 결합 1세트라 수량은 묶인 건수와 같다
     for (const bundle of group.bundles) {
-      items.push({
+      const assigned = group.members.flatMap((r) =>
+        (r.bundles ?? []).filter((b) => b.bundle_product_id === bundle.bundle_product_id).map((b) => b.product_code),
+      )
+      add(assigned, {
         상품명: `┖[결합] ${bundle.bundle_name}`,
         상품코드: '',
         수량: String(group.count),
@@ -265,8 +288,14 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
     }
 
     // 옵션상품 행 — 단가(1개 기준) 표기, 수량은 옵션 qty × 묶인 건수
+    const seenOptions = new Map<string, number>()
     for (const opt of group.options) {
-      items.push({
+      // 같은 구성의 옵션이 한 예약에 두 번 있으면 차례대로 짝짓는다
+      const signature = optionSignature(opt)
+      const nth = seenOptions.get(signature) ?? 0
+      seenOptions.set(signature, nth + 1)
+      const matched = group.members.map((r) => r.options.filter((o) => optionSignature(o) === signature)[nth])
+      add(matched.map((o) => o?.product_code), {
         상품명: `┖[옵션] ${opt.option_name}`,
         상품코드: '',
         수량: String(opt.qty * group.count),
@@ -277,7 +306,10 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
       // 패키지 옵션의 구성품 — 패키지 1개 = 구성품 1개씩이라 수량은 옵션 수량과 같다.
       // 앞의 전각 공백은 옵션 하위 줄임을 보이기 위한 들여쓰기(HTML에서 접히지 않는다)
       for (const part of opt.bundles ?? []) {
-        items.push({
+        const partCodes = matched.flatMap((o) =>
+          (o?.bundles ?? []).filter((b) => b.bundle_product_id === part.bundle_product_id).map((b) => b.product_code),
+        )
+        add(partCodes, {
           상품명: `\u3000┖[구성] ${part.bundle_name}`,
           상품코드: '',
           수량: String(opt.qty * group.count),
@@ -289,5 +321,5 @@ export function buildLineItems(reservations: ReservationForLineItems[]): Contrac
     }
   }
 
-  return items
+  return lines
 }
